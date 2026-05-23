@@ -1,24 +1,14 @@
-.logo.vite:hover {
-  filter: drop-shadow(0 0 2em #747bff);
-}
-
-.logo.react:hover {
-  filter: drop-shadow(0 0 2em #61dafb);
-}
 :root {
   font-family: Inter, Avenir, Helvetica, Arial, sans-serif;
   font-size: 16px;
   line-height: 24px;
   font-weight: 400;
-
   color: #0f0f0f;
   background-color: #f6f6f6;
-
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  -webkit-text-size-adjust: 100%;
 }
 
 .container {
@@ -26,73 +16,430 @@
   padding-top: 10vh;
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  align-items: center;
   text-align: center;
-}
-
-.logo {
-  height: 6em;
-  padding: 1.5em;
-  will-change: filter;
-  transition: 0.75s;
-}
-
-.logo.tauri:hover {
-  filter: drop-shadow(0 0 2em #24c8db);
-}
-
-.row {
-  display: flex;
-  justify-content: center;
-}
-
-a {
-  font-weight: 500;
-  color: #646cff;
-  text-decoration: inherit;
-}
-
-a:hover {
-  color: #535bf2;
 }
 
 h1 {
-  text-align: center;
+  font-size: 2.4em;
+  margin-bottom: 0;
 }
 
-input,
+.subtitle {
+  color: #666;
+  margin-top: 4px;
+  margin-bottom: 2em;
+}
+
+.button-row {
+  display: flex;
+  gap: 12px;
+}
+
 button {
   border-radius: 8px;
   border: 1px solid transparent;
-  padding: 0.6em 1.2em;
+  padding: 0.6em 1.6em;
   font-size: 1em;
   font-weight: 500;
   font-family: inherit;
-  color: #0f0f0f;
-  background-color: #ffffff;
-  transition: border-color 0.25s;
-  box-shadow: 0 2px 2px rgba(0, 0, 0, 0.2);
-}
-
-button {
+  color: #fff;
+  background-color: #396cd8;
   cursor: pointer;
+  transition: background-color 0.2s;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
 }
 
 button:hover {
-  border-color: #396cd8;
+  background-color: #2a53b8;
 }
+
 button:active {
-  border-color: #396cd8;
-  background-color: #e8e8e8;
+  background-color: #1e3f8f;
 }
 
-input,
-button {
-  outline: none;
+button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
-#greet-input {
-  margin-right: 5px;
+.error {
+  color: #d32f2f;
+  margin-top: 1em;
+}
+
+/* Backend status card */
+.card {
+  margin-top: 2em;
+  background: #fff;
+  border-radius: 10px;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.1);
+  padding: 1.5em 2em;
+  min-width: 320px;
+  text-align: left;
+}
+
+.card-row {
+  display: flex;
+  justify-content: space-between;
+  padding: 0.5em 0;
+  border-bottom: 1px solid #eee;
+}
+
+.card-row:last-child {
+  border-bottom: none;
+}
+
+.label {
+  font-weight: 600;
+  color: #555;
+}
+
+.value {
+  color: #0f0f0f;
+}
+
+.status-ok {
+  color: #2e7d32;
+  font-weight: 600;
+}
+
+/* Toolchain table */
+.tool-table-wrap {
+  margin-top: 2em;
+  width: 100%;
+  max-width: 720px;
+  overflow-x: auto;
+}
+
+.tool-table {
+  width: 100%;
+  border-collapse: collapse;
+  background: #fff;
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.1);
+}
+
+.tool-table th,
+.tool-table td {
+  padding: 0.6em 1em;
+  text-align: left;
+  border-bottom: 1px solid #eee;
+}
+
+.tool-table thead th {
+  background: #f0f0f0;
+  font-weight: 600;
+  font-size: 0.9em;
+  color: #555;
+}
+
+.tool-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.tool-table .cmd {
+  font-family: monospace;
+  font-size: 0.85em;
+  color: #666;
+}
+
+.tool-table .detail {
+  font-size: 0.85em;
+  max-width: 260px;
+  word-break: break-word;
+  white-space: pre-line;
+}
+
+.badge-ok {
+  display: inline-block;
+  padding: 0.15em 0.6em;
+  border-radius: 4px;
+  font-size: 0.85em;
+  font-weight: 600;
+  background: #e8f5e9;
+  color: #2e7d32;
+}
+
+.badge-missing {
+  display: inline-block;
+  padding: 0.15em 0.6em;
+  border-radius: 4px;
+  font-size: 0.85em;
+  font-weight: 600;
+  background: #ffebee;
+  color: #c62828;
+}
+
+/* OpenOCD panel */
+.section-title {
+  margin-top: 2.5em;
+  margin-bottom: 0.5em;
+  font-size: 1.4em;
+}
+
+.ocd-preset-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: center;
+  margin-bottom: 0.8em;
+}
+
+.ocd-preset-row label {
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  font-size: 0.85em;
+  font-weight: 600;
+  color: #555;
+}
+
+.ocd-preset-row select {
+  margin-top: 4px;
+  border-radius: 6px;
+  border: 1px solid #ccc;
+  padding: 0.5em 0.8em;
+  font-size: 1em;
+  font-family: inherit;
+  background: #fff;
+  color: #0f0f0f;
+  min-width: 220px;
+  cursor: pointer;
+}
+
+.preset-desc {
+  font-size: 0.8em;
+  color: #888;
+  max-width: 300px;
+}
+
+.ocd-config {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  justify-content: center;
+  margin-bottom: 1em;
+}
+
+.ocd-config label {
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  font-size: 0.85em;
+  font-weight: 600;
+  color: #555;
+}
+
+.ocd-config input {
+  margin-top: 4px;
+  border-radius: 6px;
+  border: 1px solid #ccc;
+  padding: 0.5em 0.8em;
+  font-size: 1em;
+  font-family: inherit;
+  background: #fff;
+  color: #0f0f0f;
+  min-width: 160px;
+}
+
+.ocd-status-grid {
+  margin-top: 1.2em;
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 8px 20px;
+  background: #fff;
+  border-radius: 10px;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.1);
+  padding: 1em 1.5em;
+  max-width: 560px;
+  width: 100%;
+  text-align: left;
+}
+
+.ocd-status-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0.3em 0;
+}
+
+.ocd-status-row.full-width {
+  grid-column: 1 / -1;
+}
+
+.mono {
+  font-family: "Cascadia Code", "Fira Code", "Consolas", monospace;
+  font-size: 0.85em;
+}
+
+.ocd-msg {
+  font-size: 0.85em;
+  color: #666;
+}
+
+.btn-secondary {
+  background-color: #888;
+}
+.btn-secondary:hover {
+  background-color: #666;
+}
+
+/* GDB panel */
+.gdb-config {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  justify-content: center;
+  margin-bottom: 1em;
+}
+
+.gdb-config label {
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  font-size: 0.85em;
+  font-weight: 600;
+  color: #555;
+  min-width: 320px;
+}
+
+.gdb-config input {
+  margin-top: 4px;
+  border-radius: 6px;
+  border: 1px solid #ccc;
+  padding: 0.5em 0.8em;
+  font-size: 1em;
+  font-family: inherit;
+  background: #fff;
+  color: #0f0f0f;
+}
+
+.mi-input-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin-top: 0.8em;
+  width: 100%;
+  max-width: 720px;
+}
+
+.mi-input {
+  flex: 1;
+  border-radius: 6px;
+  border: 1px solid #ccc;
+  padding: 0.5em 0.8em;
+  font-size: 0.9em;
+  font-family: "Cascadia Code", "Fira Code", "Consolas", monospace;
+  background: #fff;
+  color: #0f0f0f;
+}
+
+.btn-accent {
+  background-color: #2e7d32;
+}
+.btn-accent:hover {
+  background-color: #1b5e20;
+}
+.btn-accent:disabled {
+  background-color: #888;
+}
+
+/* Evaluate expression */
+.sub-section-title {
+  margin-top: 2em;
+  margin-bottom: 0.5em;
+  font-size: 1.1em;
+  font-weight: 600;
+  color: #555;
+}
+
+.eval-input-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  max-width: 720px;
+}
+
+.eval-input {
+  flex: 1;
+  border-radius: 6px;
+  border: 1px solid #ccc;
+  padding: 0.5em 0.8em;
+  font-size: 0.9em;
+  font-family: "Cascadia Code", "Fira Code", "Consolas", monospace;
+  background: #fff;
+  color: #0f0f0f;
+}
+
+.eval-result-card {
+  margin-top: 1em;
+  background: #fff;
+  border-radius: 10px;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.1);
+  padding: 1em 1.5em;
+  max-width: 720px;
+  width: 100%;
+  text-align: left;
+}
+
+.eval-value {
+  font-size: 1.1em;
+  font-weight: 600;
+  color: #2e7d32;
+  word-break: break-all;
+}
+
+.eval-error-text {
+  color: #c62828;
+  font-size: 0.85em;
+  word-break: break-word;
+}
+
+.eval-raw {
+  font-size: 0.8em;
+  color: #888;
+  word-break: break-all;
+  white-space: pre-wrap;
+}
+
+/* Log window */
+.log-window {
+  margin-top: 1.2em;
+  width: 100%;
+  max-width: 720px;
+  height: 280px;
+  overflow-y: auto;
+  background: #1a1a1a;
+  border-radius: 8px;
+  padding: 0.8em 1em;
+  text-align: left;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.15);
+}
+
+.log-empty {
+  color: #666;
+  font-style: italic;
+  font-size: 0.9em;
+}
+
+.log-line {
+  font-family: "Cascadia Code", "Fira Code", "Consolas", monospace;
+  font-size: 0.8em;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.log-stderr {
+  color: #e0e0e0;
+}
+
+.log-stdout {
+  color: #90caf9;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -101,16 +448,137 @@ button {
     background-color: #2f2f2f;
   }
 
-  a:hover {
-    color: #24c8db;
+  .subtitle {
+    color: #aaa;
   }
 
-  input,
   button {
-    color: #ffffff;
-    background-color: #0f0f0f98;
+    color: #fff;
+    background-color: #396cd8;
   }
-  button:active {
-    background-color: #0f0f0f69;
+
+  .card,
+  .tool-table {
+    background: #1e1e1e;
+    box-shadow: 0 2px 12px rgba(0, 0, 0, 0.3);
+  }
+
+  .card-row {
+    border-bottom-color: #333;
+  }
+
+  .label {
+    color: #aaa;
+  }
+
+  .value {
+    color: #f6f6f6;
+  }
+
+  .tool-table th {
+    background: #2a2a2a;
+    color: #aaa;
+  }
+
+  .tool-table td {
+    border-bottom-color: #333;
+  }
+
+  .tool-table .cmd {
+    color: #999;
+  }
+
+  .badge-ok {
+    background: #1b5e20;
+    color: #a5d6a7;
+  }
+
+  .badge-missing {
+    background: #4a1414;
+    color: #ef9a9a;
+  }
+
+  .ocd-config label {
+    color: #aaa;
+  }
+
+  .ocd-config input,
+  .ocd-preset-row select {
+    background: #1e1e1e;
+    border-color: #444;
+    color: #f6f6f6;
+  }
+
+  .ocd-preset-row label {
+    color: #aaa;
+  }
+
+  .preset-desc {
+    color: #888;
+  }
+
+  .ocd-status-grid {
+    background: #1e1e1e;
+    box-shadow: 0 2px 12px rgba(0, 0, 0, 0.3);
+  }
+
+  .ocd-msg {
+    color: #aaa;
+  }
+
+  .section-title {
+    color: #f6f6f6;
+  }
+
+  .btn-secondary {
+    background-color: #555;
+  }
+  .btn-secondary:hover {
+    background-color: #444;
+  }
+
+  .gdb-config label {
+    color: #aaa;
+  }
+
+  .gdb-config input,
+  .mi-input {
+    background: #1e1e1e;
+    border-color: #444;
+    color: #f6f6f6;
+  }
+
+  .btn-accent {
+    background-color: #2e7d32;
+  }
+  .btn-accent:hover {
+    background-color: #1b5e20;
+  }
+
+  .sub-section-title {
+    color: #ccc;
+  }
+
+  .eval-input {
+    background: #1e1e1e;
+    border-color: #444;
+    color: #f6f6f6;
+  }
+
+  .eval-result-card {
+    background: #1e1e1e;
+    box-shadow: 0 2px 12px rgba(0, 0, 0, 0.3);
+  }
+
+  .eval-value {
+    color: #a5d6a7;
+  }
+
+  .eval-error-text {
+    color: #ef9a9a;
+  }
+
+  .eval-raw {
+    color: #888;
   }
 }
