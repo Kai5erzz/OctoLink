@@ -280,11 +280,27 @@ button:disabled {
   color: #666;
 }
 
+.ocd-error-text {
+  font-size: 0.85em;
+  color: #c62828;
+  word-break: break-word;
+}
+
 .btn-secondary {
   background-color: #888;
 }
 .btn-secondary:hover {
   background-color: #666;
+}
+
+.btn-danger {
+  background-color: #c62828;
+}
+.btn-danger:hover {
+  background-color: #b71c1c;
+}
+.btn-danger:disabled {
+  background-color: #888;
 }
 
 /* GDB panel */
@@ -393,6 +409,12 @@ button:disabled {
   word-break: break-all;
 }
 
+.eval-hex {
+  font-size: 1em;
+  font-weight: 600;
+  color: #1565c0;
+}
+
 .eval-error-text {
   color: #c62828;
   font-size: 0.85em;
@@ -440,6 +462,11 @@ button:disabled {
 
 .log-stdout {
   color: #90caf9;
+}
+
+.log-octolink {
+  color: #ce93d8;
+  font-style: italic;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -526,6 +553,10 @@ button:disabled {
     color: #aaa;
   }
 
+  .ocd-error-text {
+    color: #ef9a9a;
+  }
+
   .section-title {
     color: #f6f6f6;
   }
@@ -535,6 +566,13 @@ button:disabled {
   }
   .btn-secondary:hover {
     background-color: #444;
+  }
+
+  .btn-danger {
+    background-color: #c62828;
+  }
+  .btn-danger:hover {
+    background-color: #e53935;
   }
 
   .gdb-config label {
@@ -574,11 +612,19 @@ button:disabled {
     color: #a5d6a7;
   }
 
+  .eval-hex {
+    color: #90caf9;
+  }
+
   .eval-error-text {
     color: #ef9a9a;
   }
 
   .eval-raw {
     color: #888;
+  }
+
+  .log-octolink {
+    color: #ce93d8;
   }
 }

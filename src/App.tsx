@@ -39,9 +39,15 @@ interface OpenOcdPreset {
 interface OpenOcdStatus {
   running: boolean;
   pid?: number | null;
-  gdb_port_ready: boolean;
-  telnet_port_ready: boolean;
-  tcl_port_ready: boolean;
+  gdb_port_occupied: boolean;
+  telnet_port_occupied: boolean;
+  tcl_port_occupied: boolean;
+  gdb_server_ready: boolean;
+  telnet_server_ready: boolean;
+  tcl_server_ready: boolean;
+  target_ready: boolean;
+  target_info?: string | null;
+  last_error?: string | null;
   last_exit_code?: number | null;
   message: string;
 }
@@ -77,6 +83,15 @@ interface GdbCommandResult {
   message: string;
 }
 
+interface ConnectGdbResult {
+  sent: boolean;
+  command: string;
+  success: boolean;
+  status: GdbStatus;
+  message: string;
+  raw_response?: string | null;
+}
+
 interface EvaluateExpressionRequest {
   expression: string;
   timeout_ms?: number | null;
@@ -87,6 +102,25 @@ interface EvaluateExpressionResult {
   success: boolean;
   value?: string | null;
   raw_response: string;
+  error?: string | null;
+}
+
+interface ReadMemoryBytesResult {
+  address: string;
+  length: number;
+  success: boolean;
+  raw_response: string;
+  contents_hex?: string | null;
+  bytes?: number[] | null;
+  u32_le?: number | null;
+  error?: string | null;
+}
+
+interface OpenOcdMonitorResult {
+  command: string;
+  success: boolean;
+  raw_response: string;
+  parsed_value?: string | null;
   error?: string | null;
 }
 
@@ -116,9 +150,15 @@ function App() {
   const [ocdStatus, setOcdStatus] = useState<OpenOcdStatus>({
     running: false,
     pid: null,
-    gdb_port_ready: false,
-    telnet_port_ready: false,
-    tcl_port_ready: false,
+    gdb_port_occupied: false,
+    telnet_port_occupied: false,
+    tcl_port_occupied: false,
+    gdb_server_ready: false,
+    telnet_server_ready: false,
+    tcl_server_ready: false,
+    target_ready: false,
+    target_info: null,
+    last_error: null,
     last_exit_code: null,
     message: "OpenOCD is not running",
   });
@@ -149,6 +189,8 @@ function App() {
   const [expression, setExpression] = useState("uwTick");
   const [evalLoading, setEvalLoading] = useState(false);
   const [evalResult, setEvalResult] = useState<EvaluateExpressionResult | null>(null);
+  const [memBytesResult, setMemBytesResult] = useState<ReadMemoryBytesResult | null>(null);
+  const [monitorResult, setMonitorResult] = useState<OpenOcdMonitorResult | null>(null);
   const [evalError, setEvalError] = useState("");
 
   // ── Load presets on mount ───────────────────────────────────────────────
@@ -165,6 +207,23 @@ function App() {
     const unlisten = listen<OpenOcdLogEvent>("openocd-log", (event) => {
       const { stream, line } = event.payload;
       setOcdLogs((prev) => [...prev, `[${stream}] ${line}`]);
+    });
+    return () => {
+      unlisten.then((fn) => fn());
+    };
+  }, []);
+
+  // ── Auto-refresh OpenOCD status when log parsing detects changes ──────
+
+  const lastOcdRefresh = useRef(0);
+  useEffect(() => {
+    const unlisten = listen("openocd-status-updated", () => {
+      const now = Date.now();
+      if (now - lastOcdRefresh.current < 500) return; // throttle 500ms
+      lastOcdRefresh.current = now;
+      invoke<OpenOcdStatus>("get_openocd_status")
+        .then(setOcdStatus)
+        .catch(() => {});
     });
     return () => {
       unlisten.then((fn) => fn());
@@ -282,6 +341,39 @@ function App() {
     setOcdLogs([]);
   }
 
+  async function killAllOpenOcd() {
+    if (!window.confirm("This will kill ALL openocd.exe processes on this computer. Continue?")) return;
+    setOcdLoading(true);
+    setOcdError("");
+    try {
+      const msg = await invoke<string>("kill_all_openocd_processes");
+      // Refresh status after kill
+      const result = await invoke<OpenOcdStatus>("get_openocd_status");
+      setOcdStatus(result);
+      alert(msg);
+    } catch (e) {
+      setOcdError(String(e));
+    } finally {
+      setOcdLoading(false);
+    }
+  }
+
+  async function killAllGdb() {
+    if (!window.confirm("This will kill ALL arm-none-eabi-gdb.exe processes on this computer. Continue?")) return;
+    setGdbLoading(true);
+    setGdbError("");
+    try {
+      const msg = await invoke<string>("kill_all_gdb_processes");
+      const result = await invoke<GdbStatus>("get_gdb_status");
+      setGdbStatus(result);
+      alert(msg);
+    } catch (e) {
+      setGdbError(String(e));
+    } finally {
+      setGdbLoading(false);
+    }
+  }
+
   // ── GDB handlers ────────────────────────────────────────────────────────
 
   async function startGdb() {
@@ -324,12 +416,28 @@ function App() {
 
   async function connectToOpenOcd() {
     setGdbError("");
+    // Gate: warn if current OpenOCD hasn't reported GDB server ready
+    if (!ocdStatus.gdb_server_ready) {
+      if (!window.confirm(
+        "Current OctoLink OpenOCD has not reported GDB server ready. " +
+        "You may connect to a stale OpenOCD process. Continue?"
+      )) return;
+    }
+    if (!ocdStatus.target_ready) {
+      if (!window.confirm(
+        "OpenOCD GDB server may be ready, but MCU target is not ready. " +
+        "Memory reads may be invalid. Continue?"
+      )) return;
+    }
     try {
-      const result = await invoke<GdbCommandResult>("connect_gdb_to_openocd");
-      if (result.sent) {
-        setGdbStatus((prev) => ({ ...prev, connected_to_target: true }));
+      const result = await invoke<ConnectGdbResult>("connect_gdb_to_openocd");
+      // Use the full status returned from backend
+      setGdbStatus(result.status);
+      if (!result.success) {
+        setGdbError(result.message);
       }
     } catch (e) {
+      setGdbStatus((prev) => ({ ...prev, connected_to_target: false }));
       setGdbError(String(e));
     }
   }
@@ -365,8 +473,71 @@ function App() {
     }
   }
 
+  async function readCpuid() {
+    setEvalLoading(true);
+    setEvalError("");
+    setEvalResult(null);
+    setMemBytesResult(null);
+    setMonitorResult(null);
+    try {
+      const result = await invoke<EvaluateExpressionResult>("read_memory_u32", {
+        address: "0xE000ED00",
+      });
+      setEvalResult(result);
+    } catch (e) {
+      setEvalError(String(e));
+    } finally {
+      setEvalLoading(false);
+    }
+  }
+
+  async function readCpuidByBytes() {
+    setEvalLoading(true);
+    setEvalError("");
+    setEvalResult(null);
+    setMemBytesResult(null);
+    setMonitorResult(null);
+    try {
+      const result = await invoke<ReadMemoryBytesResult>("read_memory_bytes", {
+        address: "0xE000ED00",
+        length: 4,
+      });
+      setMemBytesResult(result);
+    } catch (e) {
+      setEvalError(String(e));
+    } finally {
+      setEvalLoading(false);
+    }
+  }
+
+  async function readCpuidByMdw() {
+    setEvalLoading(true);
+    setEvalError("");
+    setEvalResult(null);
+    setMemBytesResult(null);
+    setMonitorResult(null);
+    try {
+      const result = await invoke<OpenOcdMonitorResult>("monitor_mdw", {
+        address: "0xE000ED00",
+        count: 1,
+      });
+      setMonitorResult(result);
+    } catch (e) {
+      setEvalError(String(e));
+    } finally {
+      setEvalLoading(false);
+    }
+  }
+
   function clearGdbLogs() {
     setGdbLogs([]);
+  }
+
+  function toHex(value: string | null | undefined): string | null {
+    if (!value) return null;
+    const n = Number(value);
+    if (!Number.isFinite(n) || n < 0) return null;
+    return "0x" + Math.floor(n).toString(16).toUpperCase();
   }
 
   // ── Render ──────────────────────────────────────────────────────────────
@@ -523,6 +694,12 @@ function App() {
         <button onClick={clearOcdLogs} className="btn-secondary">
           Clear Log
         </button>
+        <button onClick={killAllOpenOcd} className="btn-danger">
+          Kill All OpenOCD
+        </button>
+        <button onClick={killAllGdb} className="btn-danger">
+          Kill All GDB
+        </button>
       </div>
 
       {ocdError && <p className="error">{ocdError}</p>}
@@ -541,23 +718,57 @@ function App() {
           </span>
         </div>
         <div className="ocd-status-row">
-          <span className="label">GDB :3333</span>
-          <span className={ocdStatus.gdb_port_ready ? "badge-ok" : "badge-missing"}>
-            {ocdStatus.gdb_port_ready ? "Ready" : "Not Ready"}
+          <span className="label">Port :3333 Occupied</span>
+          <span className={ocdStatus.gdb_port_occupied ? "badge-ok" : "badge-missing"}>
+            {ocdStatus.gdb_port_occupied ? "Yes" : "No"}
           </span>
         </div>
         <div className="ocd-status-row">
-          <span className="label">Telnet :4444</span>
-          <span className={ocdStatus.telnet_port_ready ? "badge-ok" : "badge-missing"}>
-            {ocdStatus.telnet_port_ready ? "Ready" : "Not Ready"}
+          <span className="label">GDB Server Ready</span>
+          <span className={ocdStatus.gdb_server_ready ? "badge-ok" : "badge-missing"}>
+            {ocdStatus.gdb_server_ready ? "Yes" : "No"}
           </span>
         </div>
         <div className="ocd-status-row">
-          <span className="label">TCL :6666</span>
-          <span className={ocdStatus.tcl_port_ready ? "badge-ok" : "badge-missing"}>
-            {ocdStatus.tcl_port_ready ? "Ready" : "Not Ready"}
+          <span className="label">Port :4444 Occupied</span>
+          <span className={ocdStatus.telnet_port_occupied ? "badge-ok" : "badge-missing"}>
+            {ocdStatus.telnet_port_occupied ? "Yes" : "No"}
           </span>
         </div>
+        <div className="ocd-status-row">
+          <span className="label">Telnet Server Ready</span>
+          <span className={ocdStatus.telnet_server_ready ? "badge-ok" : "badge-missing"}>
+            {ocdStatus.telnet_server_ready ? "Yes" : "No"}
+          </span>
+        </div>
+        <div className="ocd-status-row">
+          <span className="label">Port :6666 Occupied</span>
+          <span className={ocdStatus.tcl_port_occupied ? "badge-ok" : "badge-missing"}>
+            {ocdStatus.tcl_port_occupied ? "Yes" : "No"}
+          </span>
+        </div>
+        <div className="ocd-status-row">
+          <span className="label">TCL Server Ready</span>
+          <span className={ocdStatus.tcl_server_ready ? "badge-ok" : "badge-missing"}>
+            {ocdStatus.tcl_server_ready ? "Yes" : "No"}
+          </span>
+        </div>
+        <div className="ocd-status-row">
+          <span className="label">Target Ready</span>
+          <span className={ocdStatus.target_ready ? "badge-ok" : "badge-missing"}>
+            {ocdStatus.target_ready ? "Yes" : "No"}
+          </span>
+        </div>
+        <div className="ocd-status-row full-width">
+          <span className="label">Target Info</span>
+          <span className="ocd-msg">{ocdStatus.target_info ?? "—"}</span>
+        </div>
+        {ocdStatus.last_error && (
+          <div className="ocd-status-row full-width">
+            <span className="label">Last Error</span>
+            <span className="ocd-error-text">{ocdStatus.last_error}</span>
+          </div>
+        )}
         <div className="ocd-status-row">
           <span className="label">Exit Code</span>
           <span className="value mono">
@@ -663,7 +874,7 @@ function App() {
         <div className="ocd-status-row">
           <span className="label">Target</span>
           <span className={gdbStatus.connected_to_target ? "badge-ok" : "badge-missing"}>
-            {gdbStatus.connected_to_target ? "Connected" : "Disconnected"}
+            {gdbStatus.connected_to_target ? "Connected" : "Disconnected / Unknown"}
           </span>
         </div>
         <div className="ocd-status-row">
@@ -686,7 +897,7 @@ function App() {
         {gdbLogs.map((line, i) => (
           <div
             key={i}
-            className={`log-line ${line.startsWith("[stderr]") ? "log-stderr" : "log-stdout"}`}
+            className={`log-line ${line.startsWith("[octolink]") ? "log-octolink" : line.startsWith("[stderr]") ? "log-stderr" : "log-stdout"}`}
           >
             {line}
           </div>
@@ -710,6 +921,18 @@ function App() {
         </button>
       </div>
 
+      <div className="eval-input-row" style={{ marginTop: '0.5em' }}>
+        <button onClick={readCpuid} disabled={evalLoading || !gdbStatus.running} className="btn-accent">
+          Read CPUID by Expression
+        </button>
+        <button onClick={readCpuidByBytes} disabled={evalLoading || !gdbStatus.running} className="btn-accent">
+          Read CPUID by Memory Bytes
+        </button>
+        <button onClick={readCpuidByMdw} disabled={evalLoading || !gdbStatus.running} className="btn-accent">
+          Read CPUID by OpenOCD mdw
+        </button>
+      </div>
+
       {evalError && <p className="error">{evalError}</p>}
 
       {evalResult && (
@@ -725,10 +948,18 @@ function App() {
             </span>
           </div>
           {evalResult.success && (
-            <div className="card-row">
-              <span className="label">Value</span>
-              <span className="value mono eval-value">{evalResult.value ?? "—"}</span>
-            </div>
+            <>
+              <div className="card-row">
+                <span className="label">Value</span>
+                <span className="value mono eval-value">{evalResult.value ?? "—"}</span>
+              </div>
+              {toHex(evalResult.value) && (
+                <div className="card-row">
+                  <span className="label">Hex Value</span>
+                  <span className="value mono eval-hex">{toHex(evalResult.value)}</span>
+                </div>
+              )}
+            </>
           )}
           {!evalResult.success && evalResult.error && (
             <div className="card-row">
@@ -739,6 +970,88 @@ function App() {
           <div className="card-row full-width">
             <span className="label">Raw MI</span>
             <span className="value mono eval-raw">{evalResult.raw_response}</span>
+          </div>
+        </div>
+      )}
+
+      {memBytesResult && (
+        <div className="eval-result-card">
+          <div className="card-row">
+            <span className="label">Address</span>
+            <span className="value mono">{memBytesResult.address}</span>
+          </div>
+          <div className="card-row">
+            <span className="label">Length</span>
+            <span className="value mono">{memBytesResult.length}</span>
+          </div>
+          <div className="card-row">
+            <span className="label">Success</span>
+            <span className={memBytesResult.success ? "badge-ok" : "badge-missing"}>
+              {memBytesResult.success ? "Yes" : "No"}
+            </span>
+          </div>
+          {memBytesResult.success && (
+            <>
+              <div className="card-row">
+                <span className="label">Contents Hex</span>
+                <span className="value mono eval-hex">{memBytesResult.contents_hex ?? "—"}</span>
+              </div>
+              <div className="card-row">
+                <span className="label">Bytes</span>
+                <span className="value mono">{memBytesResult.bytes?.map(b => b.toString(16).padStart(2, '0')).join(' ') ?? "—"}</span>
+              </div>
+              <div className="card-row">
+                <span className="label">U32 LE</span>
+                <span className="value mono eval-value">{memBytesResult.u32_le ?? "—"}</span>
+              </div>
+              {memBytesResult.u32_le != null && toHex(String(memBytesResult.u32_le)) && (
+                <div className="card-row">
+                  <span className="label">U32 LE Hex</span>
+                  <span className="value mono eval-hex">{toHex(String(memBytesResult.u32_le))}</span>
+                </div>
+              )}
+            </>
+          )}
+          {!memBytesResult.success && memBytesResult.error && (
+            <div className="card-row">
+              <span className="label">Error</span>
+              <span className="value eval-error-text">{memBytesResult.error}</span>
+            </div>
+          )}
+          <div className="card-row full-width">
+            <span className="label">Raw MI</span>
+            <span className="value mono eval-raw">{memBytesResult.raw_response}</span>
+          </div>
+        </div>
+      )}
+
+      {monitorResult && (
+        <div className="eval-result-card">
+          <div className="card-row">
+            <span className="label">Command</span>
+            <span className="value mono">{monitorResult.command}</span>
+          </div>
+          <div className="card-row">
+            <span className="label">Success</span>
+            <span className={monitorResult.success ? "badge-ok" : "badge-missing"}>
+              {monitorResult.success ? "Yes" : "No"}
+            </span>
+          </div>
+          {monitorResult.success && monitorResult.parsed_value && (
+            <div className="card-row">
+              <span className="label">Parsed Value</span>
+              <span className="value mono eval-hex">{monitorResult.parsed_value}</span>
+            </div>
+          )}
+          {!monitorResult.success && monitorResult.error && (
+            <div className="card-row">
+              <span className="label">Error</span>
+              <span className="value eval-error-text">{monitorResult.error}</span>
+            </div>
+          )}
+          <div className="card-row full-width">
+            <span className="label">Raw Response</span>
+            <span className="value mono eval-raw">{monitorResult.raw_response}</span>
           </div>
         </div>
       )}
