@@ -375,6 +375,14 @@ fn start_openocd(
     ) {
         let lower = line.to_lowercase();
 
+        // Skip noise from port probing or existing GDB connections
+        if lower.contains("bad file descriptor")
+            || lower.contains("attempted 'gdb' connection rejected")
+            || lower.contains("rejected 'gdb' connection")
+        {
+            return;
+        }
+
         // Server ready
         if lower.contains("listening on port 3333") || lower.contains("starting gdb server on 3333") {
             if let Ok(mut r) = gdb.lock() { *r = true; }
