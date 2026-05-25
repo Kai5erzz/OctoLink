@@ -191,11 +191,34 @@ fn escape_mi_string(s: &str) -> String {
 // ── Demo 3 & 4: OpenOCD Subprocess ──────────────────────────────────────────
 
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct OpenOcdConfig {
-    interface_cfg: String,
-    target_cfg: String,
-    adapter_speed: u32,
-    extra_args: Option<Vec<String>>,
+    mode: String, // "split" | "custom"
+
+    // executable
+    executable_path: Option<String>,
+
+    // script search path (-s)
+    scripts_dir: Option<String>,
+
+    // old split mode fields
+    interface_cfg: Option<String>,
+    target_cfg: Option<String>,
+    adapter_speed: Option<u32>,
+
+    // new custom mode: list of full cfg file paths (-f)
+    cfg_files: Option<Vec<String>>,
+
+    // extra -c commands
+    commands: Option<Vec<String>>,
+
+    // disable telnet/tcl ports to avoid log spam
+    #[serde(default = "default_true")]
+    disable_telnet_tcl: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Clone, Serialize)]
@@ -298,6 +321,81 @@ fn openocd_port_error(port: u16) -> String {
     )
 }
 
+/// Build OpenOCD args based on config mode.
+fn build_openocd_args(config: &OpenOcdConfig) -> Vec<String> {
+    let mut args: Vec<String> = Vec::new();
+
+    // Scripts dir (-s)
+    if let Some(ref scripts) = config.scripts_dir {
+        if !scripts.trim().is_empty() {
+            args.push("-s".into());
+            args.push(scripts.trim().to_string());
+        }
+    }
+
+    match config.mode.as_str() {
+        "custom" => {
+            // Custom mode: use cfg_files as-is (full paths)
+            if let Some(ref cfgs) = config.cfg_files {
+                for cfg in cfgs {
+                    let trimmed = cfg.trim();
+                    if !trimmed.is_empty() {
+                        args.push("-f".into());
+                        args.push(trimmed.to_string());
+                    }
+                }
+            }
+            // Extra -c commands
+            if let Some(ref cmds) = config.commands {
+                for cmd in cmds {
+                    let trimmed = cmd.trim();
+                    if !trimmed.is_empty() {
+                        args.push("-c".into());
+                        args.push(trimmed.to_string());
+                    }
+                }
+            }
+        }
+        _ => {
+            // Split mode: interface/xxx.cfg, target/xxx.cfg
+            if let Some(ref iface) = config.interface_cfg {
+                if !iface.trim().is_empty() {
+                    args.push("-f".into());
+                    args.push(format!("interface/{}", iface.trim()));
+                }
+            }
+            if let Some(ref target) = config.target_cfg {
+                if !target.trim().is_empty() {
+                    args.push("-f".into());
+                    args.push(format!("target/{}", target.trim()));
+                }
+            }
+            if let Some(speed) = config.adapter_speed {
+                args.push("-c".into());
+                args.push(format!("adapter speed {}", speed));
+            }
+        }
+    }
+
+    // Disable telnet/tcl ports if requested (avoids log spam from port probing)
+    if config.disable_telnet_tcl {
+        args.push("-c".into());
+        args.push("tcl_port disabled; telnet_port disabled".into());
+    }
+
+    args
+}
+
+/// Resolve the OpenOCD executable path.
+fn resolve_openocd_exe(config: &OpenOcdConfig) -> String {
+    config
+        .executable_path
+        .as_ref()
+        .filter(|p| !p.trim().is_empty())
+        .map(|p| p.trim().to_string())
+        .unwrap_or_else(|| "openocd".to_string())
+}
+
 #[tauri::command]
 fn start_openocd(
     config: OpenOcdConfig,
@@ -320,24 +418,38 @@ fn start_openocd(
         return Err("OpenOCD is already running (tracked by OctoLink)".to_string());
     }
 
-    let mut args: Vec<String> = vec![
-        "-f".into(),
-        format!("interface/{}", config.interface_cfg),
-        "-f".into(),
-        format!("target/{}", config.target_cfg),
-        "-c".into(),
-        format!("adapter speed {}", config.adapter_speed),
-    ];
-    if let Some(extra) = &config.extra_args {
-        args.extend(extra.iter().cloned());
+    let exe = resolve_openocd_exe(&config);
+    let args = build_openocd_args(&config);
+
+    // Build full command string for logging
+    let mut cmd_display = exe.clone();
+    for arg in &args {
+        cmd_display.push(' ');
+        if arg.contains(' ') {
+            cmd_display.push('"');
+            cmd_display.push_str(arg);
+            cmd_display.push('"');
+        } else {
+            cmd_display.push_str(arg);
+        }
     }
 
-    let mut child = Command::new("openocd")
+    // Emit the full command to openocd-log before starting
+    let _ = app.emit(
+        "openocd-log",
+        &OpenOcdLogEvent {
+            stream: "octolink".to_string(),
+            line: format!("[octolink -> openocd] {}", cmd_display),
+            timestamp_ms: timestamp_ms(),
+        },
+    );
+
+    let mut child = Command::new(&exe)
         .args(&args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Failed to start openocd: {}", e))?;
+        .map_err(|e| format!("Failed to start openocd ({}): {}", exe, e))?;
 
     let pid = child.id();
     let stdout = child.stdout.take();
@@ -379,6 +491,8 @@ fn start_openocd(
         if lower.contains("bad file descriptor")
             || lower.contains("attempted 'gdb' connection rejected")
             || lower.contains("rejected 'gdb' connection")
+            || lower.contains("dropped 'telnet' connection")
+            || lower.contains("dropped 'tcl' connection")
         {
             return;
         }
@@ -637,6 +751,7 @@ fn get_openocd_status(state: tauri::State<'_, OpenOcdProcessState>) -> OpenOcdSt
 #[derive(Clone, Serialize, Deserialize)]
 struct GdbConfig {
     elf_path: Option<String>,
+    gdb_path: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -645,6 +760,8 @@ struct GdbStatus {
     pid: Option<u32>,
     elf_path: Option<String>,
     connected_to_target: bool,
+    target_state: String,
+    last_stop_reason: Option<String>,
     last_exit_code: Option<i32>,
     message: String,
 }
@@ -697,10 +814,17 @@ struct GdbProcessState {
     stdin: Mutex<Option<ChildStdin>>,
     elf_path: Mutex<Option<String>>,
     connected_to_target: Arc<Mutex<bool>>,
+    target_state: Arc<Mutex<String>>,
+    last_stop_reason: Arc<Mutex<Option<String>>>,
     last_exit_code: Mutex<Option<i32>>,
     next_token: Mutex<u64>,
     pending_responses: PendingResponses,
     pending_accumulators: PendingAccumulators,
+    command_lock: Mutex<()>,
+    watch_poll_lock: Mutex<()>,
+    target_running_seq: Arc<Mutex<u64>>,
+    target_stopped_seq: Arc<Mutex<u64>>,
+    display_watch_map: Mutex<HashMap<u32, String>>,
 }
 
 #[tauri::command]
@@ -721,7 +845,13 @@ fn start_gdb(
         }
     }
 
-    let mut child = Command::new("arm-none-eabi-gdb")
+    let gdb_exe = config.gdb_path
+        .as_ref()
+        .filter(|p| !p.trim().is_empty())
+        .map(|p| p.trim().to_string())
+        .unwrap_or_else(|| "arm-none-eabi-gdb".to_string());
+
+    let mut child = Command::new(&gdb_exe)
         .args(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -755,6 +885,16 @@ fn start_gdb(
         *ct = false;
     }
 
+    {
+        let mut ts = state.target_state.lock().map_err(|e| e.to_string())?;
+        *ts = "unknown".to_string();
+    }
+
+    {
+        let mut ls = state.last_stop_reason.lock().map_err(|e| e.to_string())?;
+        *ls = None;
+    }
+
     // Reset token counter and pending responses
     {
         let mut tok = state.next_token.lock().map_err(|e| e.to_string())?;
@@ -772,8 +912,12 @@ fn start_gdb(
     let pending_for_thread = state.pending_responses.clone();
     let accumulators_for_thread = state.pending_accumulators.clone();
     let connected_for_thread = Arc::clone(&state.connected_to_target);
+    let target_state_for_thread = Arc::clone(&state.target_state);
+    let last_stop_reason_for_thread = Arc::clone(&state.last_stop_reason);
+    let running_seq_for_thread = Arc::clone(&state.target_running_seq);
+    let stopped_seq_for_thread = Arc::clone(&state.target_stopped_seq);
 
-    // Spawn stdout reader with token parsing and accumulator
+    // Spawn stdout reader with token parsing, accumulator, and target state
     if let Some(stdout) = stdout {
         let app_clone = app.clone();
         std::thread::spawn(move || {
@@ -794,6 +938,40 @@ fn start_gdb(
                         if let Ok(mut accs) = accumulators_for_thread.lock() {
                             for acc in accs.values_mut() {
                                 acc.push(line_str.clone());
+                            }
+                        }
+
+                        // Parse target state from REAL GDB/MI async records only
+                        // *running / ^running → running + increment seq
+                        if line_str.contains("*running") || line_str.contains("^running") {
+                            if let Ok(mut ts) = target_state_for_thread.lock() {
+                                *ts = "running".to_string();
+                            }
+                            if let Ok(mut seq) = running_seq_for_thread.lock() {
+                                *seq += 1;
+                            }
+                        }
+                        // *stopped / stopped-threads → stopped + increment seq
+                        if line_str.contains("*stopped") || line_str.contains("stopped-threads") {
+                            if let Ok(mut ts) = target_state_for_thread.lock() {
+                                *ts = "stopped".to_string();
+                            }
+                            if let Ok(mut ls) = last_stop_reason_for_thread.lock() {
+                                *ls = Some(line_str.trim().to_string());
+                            }
+                            if let Ok(mut seq) = stopped_seq_for_thread.lock() {
+                                *seq += 1;
+                            }
+                        }
+                        // Monitor halt responses: update state but do NOT increment seq
+                        if line_str.contains("target halted")
+                            || line_str.contains("@\"target halted")
+                            || line_str.contains("halted")
+                        {
+                            if let Ok(mut ts) = target_state_for_thread.lock() {
+                                if *ts != "stopped" {
+                                    *ts = "stopped".to_string();
+                                }
                             }
                         }
 
@@ -839,6 +1017,9 @@ fn start_gdb(
                             if let Ok(mut ct) = connected_for_thread.lock() {
                                 *ct = false;
                             }
+                            if let Ok(mut ts) = target_state_for_thread.lock() {
+                                *ts = "unknown".to_string();
+                            }
                         }
                     }
                     Err(_) => break,
@@ -875,6 +1056,8 @@ fn start_gdb(
         pid: Some(pid),
         elf_path: config.elf_path,
         connected_to_target: false,
+        target_state: "unknown".to_string(),
+        last_stop_reason: None,
         last_exit_code: None,
         message: format!("GDB started (pid {})", pid),
     })
@@ -917,6 +1100,8 @@ fn stop_gdb(state: tauri::State<'_, GdbProcessState>) -> Result<GdbStatus, Strin
             pid: None,
             elf_path: None,
             connected_to_target: false,
+            target_state: "unknown".to_string(),
+            last_stop_reason: None,
             last_exit_code: exit_code,
             message: format!("GDB stopped (was pid {})", pid),
         })
@@ -926,6 +1111,8 @@ fn stop_gdb(state: tauri::State<'_, GdbProcessState>) -> Result<GdbStatus, Strin
             pid: None,
             elf_path: None,
             connected_to_target: false,
+            target_state: "unknown".to_string(),
+            last_stop_reason: None,
             last_exit_code: None,
             message: "GDB is not running".to_string(),
         })
@@ -948,11 +1135,23 @@ fn get_gdb_status(state: tauri::State<'_, GdbProcessState>) -> GdbStatus {
             } else {
                 "not connected"
             };
+            let ts = state
+                .target_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let ls = state
+                .last_stop_reason
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             GdbStatus {
                 running: true,
                 pid: Some(child.id()),
                 elf_path: ep.clone(),
                 connected_to_target: *ct,
+                target_state: ts,
+                last_stop_reason: ls,
                 last_exit_code: None,
                 message: format!("GDB is running ({})", ct_msg),
             }
@@ -983,6 +1182,8 @@ fn get_gdb_status(state: tauri::State<'_, GdbProcessState>) -> GdbStatus {
                 pid: None,
                 elf_path: None,
                 connected_to_target: false,
+                target_state: "unknown".to_string(),
+                last_stop_reason: None,
                 last_exit_code: exit_code,
                 message: format!("GDB exited (exit code: {:?})", exit_code),
             }
@@ -997,6 +1198,8 @@ fn get_gdb_status(state: tauri::State<'_, GdbProcessState>) -> GdbStatus {
             pid: None,
             elf_path: None,
             connected_to_target: false,
+            target_state: "unknown".to_string(),
+            last_stop_reason: None,
             last_exit_code: *ec,
             message: "GDB is not running".to_string(),
         }
@@ -1045,10 +1248,11 @@ fn connect_gdb_to_openocd(
     app: AppHandle,
     state: tauri::State<'_, GdbProcessState>,
 ) -> Result<ConnectGdbResult, String> {
+    let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
     let cmd_body = "-target-select extended-remote localhost:3333";
     let timeout_ms: u64 = 8000;
 
-    let result = send_gdb_mi_command_wait(cmd_body, timeout_ms, &state, Some(&app));
+    let result = send_gdb_mi_command_wait(cmd_body, timeout_ms, &state, Some(&app), true);
 
     match result {
         Ok((_token, raw)) => {
@@ -1061,8 +1265,21 @@ fn connect_gdb_to_openocd(
                 *ct = connected;
             }
 
+            // Auto-resume target after successful connection
+            if connected {
+                let _ = send_gdb_mi_command_no_wait(
+                    "-interpreter-exec console \"monitor resume\"",
+                    &state,
+                    Some(&app),
+                    true,
+                );
+                if let Ok(mut ts) = state.target_state.lock() {
+                    *ts = "running".to_string();
+                }
+            }
+
             let message = if connected {
-                "Connected to OpenOCD localhost:3333".to_string()
+                "Connected to OpenOCD; target resumed by monitor resume".to_string()
             } else if raw.contains("^error") {
                 let msg = extract_mi_string_field(&raw, "msg").unwrap_or_else(|| raw.clone());
                 format!("Connection failed: {}", msg)
@@ -1076,11 +1293,15 @@ fn connect_gdb_to_openocd(
                 let guard = state.child.lock().unwrap_or_else(|e| e.into_inner());
                 guard.as_ref().map(|c| c.id())
             };
+            let ts = state.target_state.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let ls = state.last_stop_reason.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let status = GdbStatus {
                 running: true,
                 pid,
                 elf_path: ep.clone(),
                 connected_to_target: connected,
+                target_state: ts,
+                last_stop_reason: ls,
                 last_exit_code: None,
                 message: message.clone(),
             };
@@ -1105,11 +1326,15 @@ fn connect_gdb_to_openocd(
                 let guard = state.child.lock().unwrap_or_else(|e| e.into_inner());
                 guard.as_ref().map(|c| c.id())
             };
+            let ts = state.target_state.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let ls = state.last_stop_reason.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let status = GdbStatus {
                 running: true,
                 pid,
                 elf_path: ep.clone(),
                 connected_to_target: *ct,
+                target_state: ts,
+                last_stop_reason: ls,
                 last_exit_code: None,
                 message: e.clone(),
             };
@@ -1126,13 +1351,65 @@ fn connect_gdb_to_openocd(
     }
 }
 
+/// Send a MI command without token wait. For -exec-continue / -exec-interrupt
+/// that rely on async records (*running, *stopped) rather than token responses.
+fn send_gdb_mi_command_no_wait(
+    command_body: &str,
+    state: &GdbProcessState,
+    app: Option<&AppHandle>,
+    emit_debug_log: bool,
+) -> Result<(), String> {
+    // Check GDB is running
+    {
+        let mut guard = state.child.lock().map_err(|e| e.to_string())?;
+        if let Some(child) = guard.as_mut() {
+            if !check_child_alive(child) {
+                return Err("GDB is not running".to_string());
+            }
+        } else {
+            return Err("GDB is not running".to_string());
+        }
+    }
+
+    let full_cmd = format!("{}\n", command_body);
+
+    if emit_debug_log {
+        if let Some(app_handle) = app {
+            let debug_line = format!("[octolink -> gdb no-wait] {}", command_body);
+            let _ = app_handle.emit(
+                "gdb-log",
+                &GdbLogEvent {
+                    stream: "octolink".to_string(),
+                    line: debug_line,
+                    timestamp_ms: timestamp_ms(),
+                },
+            );
+        }
+    }
+
+    let mut si = state.stdin.lock().map_err(|e| e.to_string())?;
+    if let Some(ref mut stdin) = *si {
+        stdin
+            .write_all(full_cmd.as_bytes())
+            .map_err(|e| format!("Failed to write to GDB stdin: {}", e))?;
+        stdin
+            .flush()
+            .map_err(|e| format!("Failed to flush: {}", e))?;
+    } else {
+        return Err("GDB stdin not available".to_string());
+    }
+    Ok(())
+}
+
 /// Internal: send a token-prefixed MI command and wait for the result line.
 /// `command_body` must include the leading dash, e.g. "-data-evaluate-expression \"uwTick\""
+/// `emit_debug_log` controls whether to emit [octolink -> gdb] to frontend log.
 fn send_gdb_mi_command_wait(
     command_body: &str,
     timeout_ms: u64,
     state: &GdbProcessState,
     app: Option<&AppHandle>,
+    emit_debug_log: bool,
 ) -> Result<(u64, String), String> {
     // Check GDB is running
     {
@@ -1166,17 +1443,19 @@ fn send_gdb_mi_command_wait(
         accs.insert(token, Vec::new());
     }
 
-    // Debug: emit what we're actually sending
-    if let Some(app_handle) = app {
-        let debug_line = format!("[octolink -> gdb] {}{}", token, command_body);
-        let _ = app_handle.emit(
-            "gdb-log",
-            &GdbLogEvent {
-                stream: "octolink".to_string(),
-                line: debug_line,
-                timestamp_ms: timestamp_ms(),
-            },
-        );
+    // Debug: emit what we're actually sending (only if requested)
+    if emit_debug_log {
+        if let Some(app_handle) = app {
+            let debug_line = format!("[octolink -> gdb] {}{}", token, command_body);
+            let _ = app_handle.emit(
+                "gdb-log",
+                &GdbLogEvent {
+                    stream: "octolink".to_string(),
+                    line: debug_line,
+                    timestamp_ms: timestamp_ms(),
+                },
+            );
+        }
     }
 
     // Send
@@ -1228,11 +1507,13 @@ fn send_gdb_mi_command_wait(
 }
 
 /// Unified expression evaluation — used by both evaluate_expression and read_memory_u32.
+/// `emit_debug_log` controls whether to emit [octolink -> gdb] to frontend log.
 fn evaluate_expression_inner(
     expression: &str,
     timeout_ms: u64,
     state: &GdbProcessState,
     app: Option<&AppHandle>,
+    emit_debug_log: bool,
 ) -> EvaluateExpressionResult {
     let expr = expression.trim();
     if expr.is_empty() {
@@ -1248,7 +1529,7 @@ fn evaluate_expression_inner(
     let escaped = escape_mi_string(expr);
     let command_body = format!("-data-evaluate-expression \"{}\"", escaped);
 
-    let result = send_gdb_mi_command_wait(&command_body, timeout_ms, state, app);
+    let result = send_gdb_mi_command_wait(&command_body, timeout_ms, state, app, emit_debug_log);
 
     match result {
         Ok((_token, raw)) => {
@@ -1297,8 +1578,594 @@ fn evaluate_expression(
     app: AppHandle,
     state: tauri::State<'_, GdbProcessState>,
 ) -> Result<EvaluateExpressionResult, String> {
+    let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
     let timeout = request.timeout_ms.unwrap_or(2000);
-    Ok(evaluate_expression_inner(&request.expression, timeout, &state, Some(&app)))
+    Ok(evaluate_expression_inner(&request.expression, timeout, &state, Some(&app), true))
+}
+
+/// Internal batch evaluate — caller must hold command_lock.
+fn batch_evaluate_expressions_inner(
+    expressions: &[String],
+    timeout_ms: u64,
+    state: &GdbProcessState,
+    app: Option<&AppHandle>,
+) -> BatchEvaluateResult {
+    let start = timestamp_ms();
+    let mut results = Vec::with_capacity(expressions.len());
+    let mut success_count = 0usize;
+    let mut error_count = 0usize;
+
+    for expr in expressions {
+        let r = evaluate_expression_inner(expr, timeout_ms, state, app, false);
+        if r.success {
+            success_count += 1;
+        } else {
+            error_count += 1;
+        }
+        results.push(WatchExpressionResult {
+            expression: r.expression,
+            success: r.success,
+            value: r.value,
+            error: r.error,
+            raw_response: r.raw_response,
+            timestamp_ms: timestamp_ms(),
+        });
+    }
+
+    let elapsed = timestamp_ms() - start;
+
+    BatchEvaluateResult {
+        results,
+        success_count,
+        error_count,
+        elapsed_ms: elapsed,
+    }
+}
+
+#[tauri::command]
+fn batch_evaluate_expressions(
+    request: WatchExpressionRequest,
+    app: AppHandle,
+    state: tauri::State<'_, GdbProcessState>,
+) -> Result<BatchEvaluateResult, String> {
+    let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
+
+    // Check GDB is running
+    {
+        let mut guard = state.child.lock().map_err(|e| e.to_string())?;
+        if let Some(child) = guard.as_mut() {
+            if !check_child_alive(child) {
+                return Err("GDB is not running".to_string());
+            }
+        } else {
+            return Err("GDB is not running".to_string());
+        }
+    }
+
+    if request.expressions.is_empty() {
+        return Err("Expression list is empty".to_string());
+    }
+    if request.expressions.len() > 32 {
+        return Err("Too many expressions (max 32)".to_string());
+    }
+
+    let timeout = request.timeout_ms.unwrap_or(500);
+    Ok(batch_evaluate_expressions_inner(&request.expressions, timeout, &state, Some(&app)))
+}
+
+// ── Demo 7.5: GDB Target Control ───────────────────────────────────────────
+
+/// Wait for target_running_seq to exceed seq_before.
+/// This means a REAL *running or ^running was received from GDB.
+fn wait_for_new_running(
+    state: &GdbProcessState,
+    seq_before: u64,
+    timeout_ms: u64,
+) -> Result<u64, String> {
+    let deadline = SystemTime::now() + Duration::from_millis(timeout_ms);
+    while SystemTime::now() < deadline {
+        let seq = *state.target_running_seq.lock().unwrap_or_else(|e| e.into_inner());
+        if seq > seq_before {
+            return Ok(seq);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let seq = *state.target_running_seq.lock().unwrap_or_else(|e| e.into_inner());
+    let ts = state.target_state.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    Err(format!(
+        "Timeout waiting for new *running (seq before={}, now={}, state='{}')",
+        seq_before, seq, ts
+    ))
+}
+
+/// Wait for target_stopped_seq to exceed seq_before.
+/// This means a REAL *stopped or stopped-threads was received from GDB.
+fn wait_for_new_stopped(
+    state: &GdbProcessState,
+    seq_before: u64,
+    timeout_ms: u64,
+) -> Result<u64, String> {
+    let deadline = SystemTime::now() + Duration::from_millis(timeout_ms);
+    while SystemTime::now() < deadline {
+        let seq = *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
+        if seq > seq_before {
+            return Ok(seq);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let seq = *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
+    let ts = state.target_state.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    Err(format!(
+        "Timeout waiting for new *stopped (seq before={}, now={}, state='{}')",
+        seq_before, seq, ts
+    ))
+}
+
+/// Send Ctrl-C (0x03) to GDB stdin to interrupt the target.
+/// This often produces a real *stopped async record.
+fn send_gdb_ctrl_c(
+    state: &GdbProcessState,
+    app: Option<&AppHandle>,
+    emit_debug_log: bool,
+) -> Result<(), String> {
+    if emit_debug_log {
+        if let Some(app_handle) = app {
+            let _ = app_handle.emit(
+                "gdb-log",
+                &GdbLogEvent {
+                    stream: "octolink".to_string(),
+                    line: "[octolink -> gdb ctrl-c] 0x03".to_string(),
+                    timestamp_ms: timestamp_ms(),
+                },
+            );
+        }
+    }
+    let mut si = state.stdin.lock().map_err(|e| e.to_string())?;
+    if let Some(ref mut stdin) = *si {
+        stdin
+            .write_all(&[0x03])
+            .map_err(|e| format!("Failed to write Ctrl-C: {}", e))?;
+        stdin
+            .flush()
+            .map_err(|e| format!("Failed to flush Ctrl-C: {}", e))?;
+    } else {
+        return Err("GDB stdin not available".to_string());
+    }
+    Ok(())
+}
+
+/// Emit a watch-step debug log line.
+fn emit_watch_step(app: &AppHandle, msg: &str) {
+    let _ = app.emit(
+        "gdb-log",
+        &GdbLogEvent {
+            stream: "octolink".to_string(),
+            line: format!("[watch-step] {}", msg),
+            timestamp_ms: timestamp_ms(),
+        },
+    );
+}
+
+/// Internal continue_target — caller must hold command_lock.
+/// Sends -exec-continue and waits for a NEW *running event from GDB.
+fn continue_target_inner(
+    app: &AppHandle,
+    state: &GdbProcessState,
+    emit_debug_log: bool,
+) -> Result<(), String> {
+    let running_seq_before = *state.target_running_seq.lock().unwrap_or_else(|e| e.into_inner());
+
+    send_gdb_mi_command_no_wait("-exec-continue", state, Some(app), emit_debug_log)?;
+
+    // Wait for a new *running event
+    match wait_for_new_running(state, running_seq_before, 1500) {
+        Ok(seq) => {
+            if emit_debug_log {
+                emit_watch_step(app, &format!("running confirmed seq={}", seq));
+            }
+            Ok(())
+        }
+        Err(_e) => {
+            // Fallback: monitor resume
+            let escaped = escape_mi_string("monitor resume");
+            let cmd_body = format!("-interpreter-exec console \"{}\"", escaped);
+            let _ = send_gdb_mi_command_wait(&cmd_body, 1500, state, Some(app), emit_debug_log);
+            // monitor resume may not produce *running, so manually set state
+            if let Ok(mut ts) = state.target_state.lock() {
+                *ts = "running".to_string();
+            }
+            if emit_debug_log {
+                emit_watch_step(app, "continue: fallback monitor resume (no fresh *running)");
+            }
+            // Return Ok even if no fresh *running — resume is best-effort
+            Ok(())
+        }
+    }
+}
+
+#[tauri::command]
+fn continue_target(
+    app: AppHandle,
+    state: tauri::State<'_, GdbProcessState>,
+) -> Result<GdbCommandResult, String> {
+    let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
+    continue_target_inner(&app, &state, true)?;
+    Ok(GdbCommandResult {
+        sent: true,
+        command: "-exec-continue".to_string(),
+        message: "Target continued and running".to_string(),
+    })
+}
+
+/// Internal interrupt_target — caller must hold command_lock.
+/// Multi-level halt strategy, each level requires a FRESH *stopped event.
+fn interrupt_target_inner(
+    app: &AppHandle,
+    state: &GdbProcessState,
+    emit_debug_log: bool,
+) -> Result<(), String> {
+    // Level 1: -exec-interrupt --all
+    let stop_seq_before = *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = send_gdb_mi_command_no_wait("-exec-interrupt --all", state, Some(app), emit_debug_log);
+    if wait_for_new_stopped(state, stop_seq_before, 1000).is_ok() {
+        if emit_debug_log {
+            let seq = *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
+            emit_watch_step(app, &format!("stopped via exec-interrupt --all seq={}", seq));
+        }
+        return Ok(());
+    }
+
+    // Level 2: -exec-interrupt
+    let stop_seq_before = *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = send_gdb_mi_command_no_wait("-exec-interrupt", state, Some(app), emit_debug_log);
+    if wait_for_new_stopped(state, stop_seq_before, 1000).is_ok() {
+        if emit_debug_log {
+            let seq = *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
+            emit_watch_step(app, &format!("stopped via exec-interrupt seq={}", seq));
+        }
+        return Ok(());
+    }
+
+    // Level 3: Ctrl-C
+    let stop_seq_before = *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = send_gdb_ctrl_c(state, Some(app), emit_debug_log);
+    if wait_for_new_stopped(state, stop_seq_before, 1500).is_ok() {
+        if emit_debug_log {
+            let seq = *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
+            emit_watch_step(app, &format!("stopped via ctrl-c seq={}", seq));
+        }
+        return Ok(());
+    }
+
+    // Level 4: monitor halt + ctrl-c (monitor halt may not produce *stopped itself)
+    let escaped_halt = escape_mi_string("monitor halt");
+    let cmd_halt = format!("-interpreter-exec console \"{}\"", escaped_halt);
+    let _ = send_gdb_mi_command_wait(&cmd_halt, 1500, state, Some(app), emit_debug_log);
+
+    let escaped_wait = escape_mi_string("monitor wait_halt 1000");
+    let cmd_wait = format!("-interpreter-exec console \"{}\"", escaped_wait);
+    let _ = send_gdb_mi_command_wait(&cmd_wait, 1500, state, Some(app), emit_debug_log);
+
+    // After monitor halt, try ctrl-c again to get GDB to produce *stopped
+    let stop_seq_before = *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = send_gdb_ctrl_c(state, Some(app), emit_debug_log);
+    if wait_for_new_stopped(state, stop_seq_before, 1500).is_ok() {
+        if emit_debug_log {
+            let seq = *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
+            emit_watch_step(app, &format!("stopped via monitor halt + ctrl-c seq={}", seq));
+        }
+        return Ok(());
+    }
+
+    let current = state.target_state.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let seq = *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
+    Err(format!(
+        "Target may be halted by OpenOCD, but GDB did not report a fresh *stopped event; cannot evaluate expressions safely. state='{}', stopped_seq={}",
+        current, seq
+    ))
+}
+
+#[tauri::command]
+fn interrupt_target(
+    app: AppHandle,
+    state: tauri::State<'_, GdbProcessState>,
+) -> Result<GdbCommandResult, String> {
+    let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
+    interrupt_target_inner(&app, &state, true)?;
+    Ok(GdbCommandResult {
+        sent: true,
+        command: "-exec-interrupt".to_string(),
+        message: "Target interrupted and stopped".to_string(),
+    })
+}
+
+#[tauri::command]
+fn reset_halt_target(
+    app: AppHandle,
+    state: tauri::State<'_, GdbProcessState>,
+) -> Result<GdbCommandResult, String> {
+    let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
+    let escaped = escape_mi_string("monitor reset halt");
+    let cmd_body = format!("-interpreter-exec console \"{}\"", escaped);
+    let result = send_gdb_mi_command_wait(&cmd_body, 3000, &state, Some(&app), true);
+    if let Ok(mut ts) = state.target_state.lock() {
+        *ts = "stopped".to_string();
+    }
+    match result {
+        Ok((_token, raw)) => Ok(GdbCommandResult {
+            sent: true,
+            command: "monitor reset halt".to_string(),
+            message: format!("Reset halt sent. {}", raw.lines().next().unwrap_or("")),
+        }),
+        Err(e) => Ok(GdbCommandResult {
+            sent: true,
+            command: "monitor reset halt".to_string(),
+            message: format!("Reset halt sent (timeout/ack): {}", e),
+        }),
+    }
+}
+
+#[tauri::command]
+fn reset_run_target(
+    app: AppHandle,
+    state: tauri::State<'_, GdbProcessState>,
+) -> Result<GdbCommandResult, String> {
+    let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
+    let escaped = escape_mi_string("monitor reset run");
+    let cmd_body = format!("-interpreter-exec console \"{}\"", escaped);
+    let result = send_gdb_mi_command_wait(&cmd_body, 3000, &state, Some(&app), true);
+    if let Ok(mut ts) = state.target_state.lock() {
+        *ts = "running".to_string();
+    }
+    match result {
+        Ok((_token, raw)) => Ok(GdbCommandResult {
+            sent: true,
+            command: "monitor reset run".to_string(),
+            message: format!("Reset run sent. {}", raw.lines().next().unwrap_or("")),
+        }),
+        Err(e) => Ok(GdbCommandResult {
+            sent: true,
+            command: "monitor reset run".to_string(),
+            message: format!("Reset run sent (timeout/ack): {}", e),
+        }),
+    }
+}
+
+// ── Demo 7.5: Watch Poll with mode ─────────────────────────────────────────
+
+#[derive(Clone, Serialize, Deserialize)]
+struct WatchPollRequest {
+    expressions: Vec<String>,
+    timeout_ms: Option<u64>,
+    mode: String,
+    run_before_halt_ms: Option<u64>,
+}
+
+#[derive(Clone, Serialize)]
+struct WatchPollResult {
+    mode: String,
+    target_state_before: String,
+    target_state_after: String,
+    resumed: bool,
+    batch: Option<BatchEvaluateResult>,
+    warning: Option<String>,
+    error: Option<String>,
+    elapsed_ms: u128,
+    steps: Vec<String>,
+    running_seq_before: u64,
+    running_seq_after: u64,
+    stopped_seq_before: u64,
+    stopped_seq_after: u64,
+}
+
+#[tauri::command]
+fn watch_poll(
+    request: WatchPollRequest,
+    app: AppHandle,
+    state: tauri::State<'_, GdbProcessState>,
+) -> Result<WatchPollResult, String> {
+    // Re-entry guard: prevent overlapping watch polls
+    let _watch_guard = match state.watch_poll_lock.try_lock() {
+        Ok(guard) => guard,
+        Err(_) => return Err("Watch poll is already running".to_string()),
+    };
+
+    let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
+
+    // Check GDB running
+    {
+        let mut guard = state.child.lock().map_err(|e| e.to_string())?;
+        if let Some(child) = guard.as_mut() {
+            if !check_child_alive(child) {
+                return Err("GDB is not running".to_string());
+            }
+        } else {
+            return Err("GDB is not running".to_string());
+        }
+    }
+
+    if request.expressions.is_empty() {
+        return Err("Expression list is empty".to_string());
+    }
+    if request.expressions.len() > 32 {
+        return Err("Too many expressions (max 32)".to_string());
+    }
+
+    let timeout = request.timeout_ms.unwrap_or(500);
+    let target_state_before = state.target_state.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let mut resumed = false;
+    let mut warning: Option<String> = None;
+    let run_delay = request.run_before_halt_ms.unwrap_or(100);
+
+    // Emit one summary log line instead of per-command logs
+    {
+        let _ = app.emit(
+            "gdb-log",
+            &GdbLogEvent {
+                stream: "octolink".to_string(),
+                line: format!(
+                    "[watch] poll mode={} exprs={} run_delay={}ms",
+                    request.mode,
+                    request.expressions.len(),
+                    run_delay
+                ),
+                timestamp_ms: timestamp_ms(),
+            },
+        );
+    }
+
+    let poll_start = timestamp_ms();
+    let running_seq_before = *state.target_running_seq.lock().unwrap_or_else(|e| e.into_inner());
+    let stopped_seq_before = *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
+    let mut steps: Vec<String> = vec!["poll_start".to_string()];
+
+    emit_watch_step(&app, &format!(
+        "poll_start running_seq={} stopped_seq={} state='{}'",
+        running_seq_before, stopped_seq_before, target_state_before
+    ));
+
+    // Helper macro to build WatchPollResult with seq diagnostics
+    macro_rules! build_result {
+        ($mode:expr, $before:expr, $resumed:expr, $batch:expr, $warn:expr, $err:expr, $steps:expr) => {{
+            WatchPollResult {
+                mode: $mode.to_string(),
+                target_state_before: $before,
+                target_state_after: state.target_state.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+                resumed: $resumed,
+                batch: $batch,
+                warning: $warn,
+                error: $err,
+                elapsed_ms: timestamp_ms() - poll_start,
+                steps: $steps,
+                running_seq_before,
+                running_seq_after: *state.target_running_seq.lock().unwrap_or_else(|e| e.into_inner()),
+                stopped_seq_before,
+                stopped_seq_after: *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner()),
+            }
+        }};
+    }
+
+    let result = match request.mode.as_str() {
+        "halted_snapshot" => {
+            if target_state_before != "stopped" {
+                warning = Some("Target is not stopped; GDB expression reads may fail or be stale.".to_string());
+            }
+            steps.push("batch_read".to_string());
+            let batch = batch_evaluate_expressions_inner(&request.expressions, timeout, &state, Some(&app));
+            steps.push("poll_done".to_string());
+            build_result!(&request.mode, target_state_before, false, Some(batch), warning, None, steps)
+        }
+        "sample_running" => {
+            // Step: ensure running before sample
+            if target_state_before != "running" {
+                steps.push("resume_before_sample_start".to_string());
+                emit_watch_step(&app, "continue_start (pre-sample)");
+                if let Err(e) = continue_target_inner(&app, &state, false) {
+                    steps.push("resume_before_sample_failed".to_string());
+                    return Ok(build_result!(&request.mode, target_state_before, false, None, None,
+                        Some(format!("Resume before sample failed: {}", e)), steps));
+                }
+                steps.push("running_confirmed_before_sample".to_string());
+            } else {
+                steps.push("already_running_before_sample".to_string());
+            }
+
+            // Step: let firmware run
+            steps.push(format!("ran_for_{}ms", run_delay));
+            emit_watch_step(&app, &format!("ran_for_{}ms", run_delay));
+            std::thread::sleep(Duration::from_millis(run_delay));
+
+            // Step: halt target — MUST get fresh *stopped
+            steps.push("halt_start".to_string());
+            emit_watch_step(&app, "halt_start");
+            match interrupt_target_inner(&app, &state, false) {
+                Ok(()) => {
+                    let seq = *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
+                    steps.push("halt_confirmed_by_gdb_stopped_event".to_string());
+                    emit_watch_step(&app, &format!("halt_confirmed stopped_seq={}", seq));
+                }
+                Err(e) => {
+                    steps.push("halt_failed_no_fresh_stopped".to_string());
+                    emit_watch_step(&app, &format!("halt_failed: {}", e));
+                    return Ok(build_result!(&request.mode, target_state_before, false, None, None,
+                        Some(format!("Halt failed — {}", e)), steps));
+                }
+            }
+
+            // Step: batch read (only because we have a confirmed fresh stopped)
+            steps.push("batch_read_start".to_string());
+            emit_watch_step(&app, "batch_read_start");
+            let batch = batch_evaluate_expressions_inner(&request.expressions, timeout, &state, Some(&app));
+            steps.push("batch_read_done".to_string());
+
+            // Log per-expression results
+            for r in &batch.results {
+                emit_watch_step(&app, &format!(
+                    "expr {} {}",
+                    r.expression,
+                    if r.success { format!("value={:?}", r.value) } else { format!("error={:?}", r.error) }
+                ));
+            }
+
+            if batch.error_count > 0 {
+                warning = Some(format!("{} of {} expressions failed; see per-variable errors.",
+                    batch.error_count, batch.results.len()));
+            }
+
+            // Step: resume after read
+            steps.push("resume_after_read_start".to_string());
+            emit_watch_step(&app, "resume_after_read_start");
+            match continue_target_inner(&app, &state, false) {
+                Ok(()) => {
+                    let seq = *state.target_running_seq.lock().unwrap_or_else(|e| e.into_inner());
+                    steps.push("resume_after_read_confirmed".to_string());
+                    emit_watch_step(&app, &format!("resume_confirmed running_seq={}", seq));
+                    resumed = true;
+                }
+                Err(e) => {
+                    steps.push("resume_after_read_failed".to_string());
+                    emit_watch_step(&app, &format!("resume_failed: {}", e));
+                    warning = Some(format!("Resume after read failed: {}", e));
+                }
+            }
+
+            steps.push("poll_done".to_string());
+            build_result!(&request.mode, target_state_before, resumed, Some(batch), warning, None, steps)
+        }
+        "halt_read_resume" => {
+            if target_state_before == "running" {
+                let _ = interrupt_target_inner(&app, &state, false);
+                steps.push("interrupted".to_string());
+            }
+            steps.push("batch_read".to_string());
+            let batch = batch_evaluate_expressions_inner(&request.expressions, timeout, &state, Some(&app));
+            steps.push("batch_read_done".to_string());
+            if target_state_before == "running" {
+                let _ = continue_target_inner(&app, &state, false);
+                resumed = true;
+                steps.push("resumed".to_string());
+            }
+            steps.push("poll_done".to_string());
+            build_result!(&request.mode, target_state_before, resumed, Some(batch), warning, None, steps)
+        }
+        "running_read" => {
+            warning = Some("Running read is experimental and may not work with GDB expression evaluation.".to_string());
+            steps.push("batch_read".to_string());
+            let batch = batch_evaluate_expressions_inner(&request.expressions, timeout, &state, Some(&app));
+            steps.push("poll_done".to_string());
+            build_result!(&request.mode, target_state_before, false, Some(batch), warning, None, steps)
+        }
+        "openocd_memory_sample" => {
+            // This mode should not be handled via watch_poll — it uses openocd_sample_memory directly.
+            // Return an error directing the frontend to use the dedicated command.
+            return Err("openocd_memory_sample mode should use openocd_sample_memory command directly".to_string());
+        }
+        _ => {
+            return Err(format!("Unknown watch mode: {}", request.mode));
+        }
+    };
+
+    Ok(result)
 }
 
 fn validate_address(addr: &str) -> Result<String, String> {
@@ -1325,9 +2192,36 @@ fn read_memory_u32(
     app: AppHandle,
     state: tauri::State<'_, GdbProcessState>,
 ) -> Result<EvaluateExpressionResult, String> {
+    let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
     let valid_addr = validate_address(&address)?;
     let expr = format!("*((unsigned int*){})", valid_addr);
-    Ok(evaluate_expression_inner(&expr, 3000, &state, Some(&app)))
+    Ok(evaluate_expression_inner(&expr, 3000, &state, Some(&app), true))
+}
+
+// ── Demo 7: Watch Variables ─────────────────────────────────────────────────
+
+#[derive(Clone, Serialize, Deserialize)]
+struct WatchExpressionRequest {
+    expressions: Vec<String>,
+    timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Serialize)]
+struct WatchExpressionResult {
+    expression: String,
+    success: bool,
+    value: Option<String>,
+    error: Option<String>,
+    raw_response: String,
+    timestamp_ms: u128,
+}
+
+#[derive(Clone, Serialize)]
+struct BatchEvaluateResult {
+    results: Vec<WatchExpressionResult>,
+    success_count: usize,
+    error_count: usize,
+    elapsed_ms: u128,
 }
 
 // ── Demo 6.8: Memory Bytes & Monitor ────────────────────────────────────────
@@ -1364,13 +2258,14 @@ fn read_memory_bytes(
     app: AppHandle,
     state: tauri::State<'_, GdbProcessState>,
 ) -> Result<ReadMemoryBytesResult, String> {
+    let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
     let valid_addr = validate_address(&address)?;
     if length == 0 || length > 1024 {
         return Err("length must be 1..1024".to_string());
     }
 
     let command_body = format!("-data-read-memory-bytes {} {}", valid_addr, length);
-    let result = send_gdb_mi_command_wait(&command_body, 5000, &state, Some(&app));
+    let result = send_gdb_mi_command_wait(&command_body, 5000, &state, Some(&app), true);
 
     match result {
         Ok((_token, raw)) => {
@@ -1472,6 +2367,7 @@ fn monitor_mdw(
     app: AppHandle,
     state: tauri::State<'_, GdbProcessState>,
 ) -> Result<OpenOcdMonitorResult, String> {
+    let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
     let valid_addr = validate_address(&address)?;
     if count == 0 || count > 64 {
         return Err("count must be 1..64".to_string());
@@ -1479,7 +2375,7 @@ fn monitor_mdw(
 
     let escaped_cmd = escape_mi_string(&format!("monitor mdw {} {}", valid_addr, count));
     let command_body = format!("-interpreter-exec console \"{}\"", escaped_cmd);
-    let result = send_gdb_mi_command_wait(&command_body, 5000, &state, Some(&app));
+    let result = send_gdb_mi_command_wait(&command_body, 5000, &state, Some(&app), true);
 
     let addr_lower = valid_addr.to_lowercase();
 
@@ -1510,6 +2406,70 @@ fn monitor_mdw(
             parsed_value: None,
             error: Some(e),
         }),
+    }
+}
+
+#[tauri::command]
+fn flash_with_openocd(
+    config: OpenOcdConfig,
+    elf_path: String,
+    app: AppHandle,
+) -> Result<String, String> {
+    let exe = resolve_openocd_exe(&config);
+    let mut args = build_openocd_args(&config);
+
+    // Add flash command
+    args.push("-c".into());
+    args.push(format!("program {} verify reset exit", elf_path.trim()));
+
+    // Build full command string for logging
+    let mut cmd_display = exe.clone();
+    for arg in &args {
+        cmd_display.push(' ');
+        if arg.contains(' ') {
+            cmd_display.push('"');
+            cmd_display.push_str(arg);
+            cmd_display.push('"');
+        } else {
+            cmd_display.push_str(arg);
+        }
+    }
+
+    let _ = app.emit(
+        "openocd-log",
+        &OpenOcdLogEvent {
+            stream: "octolink".to_string(),
+            line: format!("[octolink -> flash] {}", cmd_display),
+            timestamp_ms: timestamp_ms(),
+        },
+    );
+
+    let output = Command::new(&exe)
+        .args(&args)
+        .output()
+        .map_err(|e| format!("Failed to run openocd flash ({}): {}", exe, e))?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let combined = format!("{}{}", stdout, stderr);
+
+    let _ = app.emit(
+        "openocd-log",
+        &OpenOcdLogEvent {
+            stream: "flash".to_string(),
+            line: combined.clone(),
+            timestamp_ms: timestamp_ms(),
+        },
+    );
+
+    if output.status.success() {
+        Ok(format!("Flash succeeded.\n{}", combined))
+    } else {
+        Err(format!(
+            "Flash failed (exit code: {:?}).\n{}",
+            output.status.code(),
+            combined
+        ))
     }
 }
 
@@ -1566,12 +2526,1464 @@ fn kill_all_gdb_processes() -> Result<String, String> {
     }
 }
 
+// ── Demo 7.9: OpenOCD Memory Sample Watch ───────────────────────────────────
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ResolvedWatchExpression {
+    expression: String,
+    address: u64,
+    size: u32,
+    value_type: String,
+    address_raw: String,
+    size_raw: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ResolveWatchRequest {
+    expression: String,
+    value_type: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenOcdSampleRequest {
+    watches: Vec<ResolvedWatchExpression>,
+    run_before_halt_ms: Option<u64>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenOcdSampleValue {
+    expression: String,
+    address: u64,
+    size: u32,
+    value_type: String,
+    success: bool,
+    value: Option<String>,
+    raw_bytes_hex: Option<String>,
+    raw_response: String,
+    error: Option<String>,
+    timestamp_ms: u128,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenOcdSampleResult {
+    success: bool,
+    values: Vec<OpenOcdSampleValue>,
+    warning: Option<String>,
+    error: Option<String>,
+    elapsed_ms: u128,
+    steps: Vec<String>,
+}
+
+/// Parse an integer-like value from GDB output.
+/// Handles: "0x24000000", "(uint32_t *) 0x24000000", "604000256", etc.
+fn parse_gdb_integer_like_value(value: &str) -> Option<u64> {
+    let trimmed = value.trim();
+    // Try to find 0x... hex prefix
+    if let Some(pos) = trimmed.find("0x") {
+        let hex_part = &trimmed[pos + 2..];
+        let hex_digits: String = hex_part.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+        if !hex_digits.is_empty() {
+            return u64::from_str_radix(&hex_digits, 16).ok();
+        }
+    }
+    // Try to find 0X... hex prefix
+    if let Some(pos) = trimmed.find("0X") {
+        let hex_part = &trimmed[pos + 2..];
+        let hex_digits: String = hex_part.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+        if !hex_digits.is_empty() {
+            return u64::from_str_radix(&hex_digits, 16).ok();
+        }
+    }
+    // Try decimal digits
+    let digits: String = trimmed.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if !digits.is_empty() {
+        return digits.parse::<u64>().ok();
+    }
+    None
+}
+
+/// Read until we see an OpenOCD ">" prompt or short timeout.
+/// Returns all lines read (excluding the prompt itself).
+fn read_until_prompt(
+    reader: &mut BufReader<&TcpStream>,
+    per_read_timeout_ms: u64,
+) -> String {
+    let mut response = String::new();
+    let deadline = SystemTime::now() + Duration::from_millis(per_read_timeout_ms);
+    loop {
+        if SystemTime::now() >= deadline {
+            break;
+        }
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {
+                let trimmed = line.trim_end();
+                if trimmed == ">" || trimmed.ends_with("> ") {
+                    break;
+                }
+                response.push_str(trimmed);
+                response.push('\n');
+            }
+            Err(ref e)
+                if e.kind() == std::io::ErrorKind::TimedOut
+                    || e.kind() == std::io::ErrorKind::WouldBlock =>
+            {
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+    response
+}
+
+/// Send a single command to OpenOCD via telnet (port 4444) and return the response.
+fn openocd_telnet_command(command: &str, timeout_ms: u64) -> Result<String, String> {
+    let addr: SocketAddr = "127.0.0.1:4444"
+        .parse()
+        .map_err(|e| format!("Failed to parse address: {}", e))?;
+
+    let stream = TcpStream::connect_timeout(&addr, Duration::from_millis(timeout_ms))
+        .map_err(|e| format!("Failed to connect to OpenOCD telnet: {}", e))?;
+
+    stream
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .map_err(|e| format!("Failed to set read timeout: {}", e))?;
+    stream
+        .set_write_timeout(Some(Duration::from_millis(timeout_ms)))
+        .map_err(|e| format!("Failed to set write timeout: {}", e))?;
+
+    let mut reader = BufReader::new(&stream);
+    let mut writer = &stream;
+
+    // Read initial banner/prompt (best effort, short timeout)
+    let _ = read_until_prompt(&mut reader, 200);
+
+    // Send command
+    let cmd_line = format!("{}\n", command);
+    writer
+        .write_all(cmd_line.as_bytes())
+        .map_err(|e| format!("Failed to write command: {}", e))?;
+    writer.flush().map_err(|e| format!("Failed to flush: {}", e))?;
+
+    // Read response
+    Ok(read_until_prompt(&mut reader, timeout_ms))
+}
+
+/// Send multiple commands over a SINGLE telnet connection to OpenOCD.
+/// This avoids repeated connect/disconnect cycles that cause log spam and slowness.
+fn openocd_telnet_commands(commands: &[&str], timeout_ms: u64) -> Result<String, String> {
+    let addr: SocketAddr = "127.0.0.1:4444"
+        .parse()
+        .map_err(|e| format!("Failed to parse address: {}", e))?;
+
+    let stream = TcpStream::connect_timeout(&addr, Duration::from_millis(timeout_ms))
+        .map_err(|e| format!("Failed to connect to OpenOCD telnet: {}", e))?;
+
+    stream
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .map_err(|e| format!("Failed to set read timeout: {}", e))?;
+    stream
+        .set_write_timeout(Some(Duration::from_millis(timeout_ms)))
+        .map_err(|e| format!("Failed to set write timeout: {}", e))?;
+
+    let mut reader = BufReader::new(&stream);
+    let mut writer = &stream;
+
+    // Read initial banner/prompt (best effort, short timeout)
+    let _ = read_until_prompt(&mut reader, 200);
+
+    let mut all_response = String::new();
+    let per_cmd_timeout = Duration::from_millis(200);
+
+    for cmd in commands {
+        let cmd_line = format!("{}\n", cmd);
+        writer
+            .write_all(cmd_line.as_bytes())
+            .map_err(|e| format!("Failed to write '{}': {}", cmd, e))?;
+        writer.flush().map_err(|e| format!("Failed to flush: {}", e))?;
+
+        // Short sleep to let OpenOCD process
+        std::thread::sleep(Duration::from_millis(50));
+
+        // Read response for this command
+        let resp = read_until_prompt(&mut reader, per_cmd_timeout.as_millis() as u64);
+        if !resp.is_empty() {
+            all_response.push_str(&resp);
+        }
+    }
+
+    Ok(all_response)
+}
+
+#[tauri::command]
+fn resolve_watch_expression(
+    request: ResolveWatchRequest,
+    app: AppHandle,
+    state: tauri::State<'_, GdbProcessState>,
+) -> Result<ResolvedWatchExpression, String> {
+    let expr = request.expression.trim().to_string();
+    if expr.is_empty() {
+        return Err("Expression is empty".to_string());
+    }
+    let value_type = request.value_type.trim().to_string();
+
+    let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
+
+    // Resolve address: (unsigned long)&<expr>
+    let addr_expr = format!("(unsigned long)&{}", expr);
+    let addr_result = evaluate_expression_inner(&addr_expr, 3000, &state, Some(&app), true);
+    if !addr_result.success {
+        return Err(format!(
+            "Failed to resolve address for '{}': {}",
+            expr,
+            addr_result.error.unwrap_or_else(|| "Unknown error".to_string())
+        ));
+    }
+    let address_raw = addr_result.value.unwrap_or_default();
+    let address = parse_gdb_integer_like_value(&address_raw)
+        .ok_or_else(|| format!("Could not parse address from GDB response: '{}'", address_raw))?;
+
+    // Resolve size: sizeof(<expr>)
+    let size_expr = format!("sizeof({})", expr);
+    let size_result = evaluate_expression_inner(&size_expr, 3000, &state, Some(&app), true);
+    if !size_result.success {
+        return Err(format!(
+            "Failed to resolve size for '{}': {}",
+            expr,
+            size_result.error.unwrap_or_else(|| "Unknown error".to_string())
+        ));
+    }
+    let size_raw = size_result.value.unwrap_or_default();
+    let size = parse_gdb_integer_like_value(&size_raw)
+        .ok_or_else(|| format!("Could not parse size from GDB response: '{}'", size_raw))?
+        as u32;
+
+    Ok(ResolvedWatchExpression {
+        expression: expr,
+        address,
+        size,
+        value_type,
+        address_raw,
+        size_raw,
+    })
+}
+
+#[tauri::command]
+fn openocd_sample_memory(
+    request: OpenOcdSampleRequest,
+    _app: AppHandle,
+) -> Result<OpenOcdSampleResult, String> {
+    let poll_start = timestamp_ms();
+    let mut steps: Vec<String> = vec!["poll_start".to_string()];
+    let warning: Option<String> = None;
+
+    let run_delay = request.run_before_halt_ms.unwrap_or(100);
+
+    // Step: let firmware run
+    if run_delay > 0 {
+        steps.push(format!("ran_for_{}ms", run_delay));
+        std::thread::sleep(Duration::from_millis(run_delay));
+    }
+
+    // Build batch command list — single connection, all commands
+    let mut commands: Vec<String> = Vec::new();
+    commands.push("halt".to_string());
+    steps.push("openocd_halt_sent".to_string());
+
+    commands.push("wait_halt 1000".to_string());
+    steps.push("openocd_wait_halt_sent".to_string());
+
+    for watch in &request.watches {
+        let mdw = format!("mdw 0x{:x} 1", watch.address);
+        steps.push(format!("mdw_0x{:x}", watch.address));
+        commands.push(mdw);
+    }
+
+    commands.push("resume".to_string());
+    steps.push("openocd_resume_sent".to_string());
+
+    steps.push("openocd_batch_telnet_start".to_string());
+
+    // Execute all commands over a single telnet connection
+    let cmd_refs: Vec<&str> = commands.iter().map(|s| s.as_str()).collect();
+    let raw = openocd_telnet_commands(&cmd_refs, 3000)?;
+
+    steps.push("openocd_batch_telnet_done".to_string());
+
+    // Parse each watch from the shared raw response
+    let mut values: Vec<OpenOcdSampleValue> = Vec::new();
+    let ts = timestamp_ms();
+
+    for watch in &request.watches {
+        let addr_prefix = format!("0x{:x}", watch.address);
+        let hex_val = extract_monitor_hex_value(&raw, &addr_prefix);
+
+        if let Some(ref hv) = hex_val {
+            let word = u32::from_str_radix(hv.trim_start_matches("0x"), 16).unwrap_or(0);
+            let display_value = match watch.value_type.as_str() {
+                "u32" => Some(word.to_string()),
+                "i32" => Some((word as i32).to_string()),
+                "float" => {
+                    let f = f32::from_bits(word);
+                    Some(format!("{:.6}", f))
+                }
+                "u16" => Some(((word & 0xFFFF) as u16).to_string()),
+                "i16" => Some(((word & 0xFFFF) as i16).to_string()),
+                "u8" => Some(((word & 0xFF) as u8).to_string()),
+                "i8" => Some(((word & 0xFF) as i8).to_string()),
+                "raw" => Some(format!("0x{:08X}", word)),
+                _ => Some(word.to_string()),
+            };
+            values.push(OpenOcdSampleValue {
+                expression: watch.expression.clone(),
+                address: watch.address,
+                size: watch.size,
+                value_type: watch.value_type.clone(),
+                success: true,
+                value: display_value,
+                raw_bytes_hex: Some(format!("0x{:08X}", word)),
+                raw_response: raw.clone(),
+                error: None,
+                timestamp_ms: ts,
+            });
+        } else {
+            values.push(OpenOcdSampleValue {
+                expression: watch.expression.clone(),
+                address: watch.address,
+                size: watch.size,
+                value_type: watch.value_type.clone(),
+                success: false,
+                value: None,
+                raw_bytes_hex: None,
+                raw_response: raw.clone(),
+                error: Some(format!("Could not parse mdw response for {}", addr_prefix)),
+                timestamp_ms: ts,
+            });
+        }
+    }
+
+    steps.push("poll_done".to_string());
+
+    let error_count = values.iter().filter(|v| !v.success).count();
+
+    Ok(OpenOcdSampleResult {
+        success: error_count == 0,
+        values,
+        warning,
+        error: None,
+        elapsed_ms: timestamp_ms() - poll_start,
+        steps,
+    })
+}
+
+// ── Demo 9.0: GDB Display Poll (LinkScope-style) ───────────────────────────
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DisplayWatchConfigRequest {
+    expressions: Vec<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DisplayWatchItem {
+    index: u32,
+    expression: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DisplayWatchConfigResult {
+    success: bool,
+    display_map: Vec<DisplayWatchItem>,
+    raw_response: String,
+    error: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DisplayPollRequest {
+    timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DisplayPollValue {
+    index: u32,
+    expression: String,
+    success: bool,
+    value: Option<String>,
+    raw_line: String,
+    error: Option<String>,
+    timestamp_ms: u128,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DisplayPollResult {
+    success: bool,
+    values: Vec<DisplayPollValue>,
+    raw_response: String,
+    elapsed_ms: u128,
+    error: Option<String>,
+}
+
+/// Extract text content from GDB console stream lines (~"..." format).
+fn extract_gdb_console_text(raw: &str) -> String {
+    let mut result = String::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        // Match ~"..." pattern
+        if trimmed.starts_with("~\"") {
+            let inner = &trimmed[2..];
+            // Find closing quote (unescaped)
+            let mut chars = inner.chars().peekable();
+            let mut text = String::new();
+            while let Some(c) = chars.next() {
+                match c {
+                    '"' => break,
+                    '\\' => {
+                        if let Some(next) = chars.next() {
+                            match next {
+                                'n' => text.push('\n'),
+                                't' => text.push('\t'),
+                                '"' => text.push('"'),
+                                '\\' => text.push('\\'),
+                                _ => {
+                                    text.push('\\');
+                                    text.push(next);
+                                }
+                            }
+                        }
+                    }
+                    _ => text.push(c),
+                }
+            }
+            result.push_str(&text);
+        }
+    }
+    result
+}
+
+/// Parse display output lines like "1: uwTick = 12345"
+fn parse_display_line(line: &str) -> Option<(u32, String, String)> {
+    let trimmed = line.trim();
+    // Find index: at the start
+    let colon_pos = trimmed.find(':')?;
+    let index: u32 = trimmed[..colon_pos].trim().parse().ok()?;
+    let rest = trimmed[colon_pos + 1..].trim();
+    // Find = separator
+    let eq_pos = rest.find('=')?;
+    let expr_part = rest[..eq_pos].trim().to_string();
+    let value_part = rest[eq_pos + 1..].trim().to_string();
+    Some((index, expr_part, value_part))
+}
+
+#[tauri::command]
+fn configure_gdb_display_watch(
+    request: DisplayWatchConfigRequest,
+    app: AppHandle,
+    state: tauri::State<'_, GdbProcessState>,
+) -> Result<DisplayWatchConfigResult, String> {
+    let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
+
+    // Check GDB running
+    {
+        let mut guard = state.child.lock().map_err(|e| e.to_string())?;
+        if let Some(child) = guard.as_mut() {
+            if !check_child_alive(child) {
+                return Err("GDB is not running".to_string());
+            }
+        } else {
+            return Err("GDB is not running".to_string());
+        }
+    }
+
+    if request.expressions.is_empty() {
+        return Err("Expression list is empty".to_string());
+    }
+    if request.expressions.len() > 32 {
+        return Err("Too many expressions (max 32)".to_string());
+    }
+
+    let mut all_raw = String::new();
+    let mut display_map: Vec<DisplayWatchItem> = Vec::new();
+
+    // Clear existing displays
+    let clear_cmd = "-interpreter-exec console \"delete display\"";
+    let (_, raw) = send_gdb_mi_command_wait(clear_cmd, 2000, &state, Some(&app), true)?;
+    all_raw.push_str(&raw);
+    all_raw.push('\n');
+
+    // Add each expression
+    for expr in &request.expressions {
+        let escaped = escape_mi_string(expr);
+        let cmd = format!("-interpreter-exec console \"display {}\"", escaped);
+        let (_, raw) = send_gdb_mi_command_wait(&cmd, 2000, &state, Some(&app), true)?;
+        all_raw.push_str(&raw);
+        all_raw.push('\n');
+
+        // Parse the display index from console output
+        // Try to extract from ~"N: expr = value"
+        let console_text = extract_gdb_console_text(&raw);
+        let mut found = false;
+        for line in console_text.lines() {
+            if let Some((idx, parsed_expr, _)) = parse_display_line(line) {
+                display_map.push(DisplayWatchItem {
+                    index: idx,
+                    expression: if parsed_expr.is_empty() {
+                        expr.clone()
+                    } else {
+                        parsed_expr
+                    },
+                });
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            // Fallback: use sequential index
+            let idx = display_map.len() as u32 + 1;
+            display_map.push(DisplayWatchItem {
+                index: idx,
+                expression: expr.clone(),
+            });
+        }
+    }
+
+    // Store the display map
+    {
+        let mut map = state
+            .display_watch_map
+            .lock()
+            .map_err(|e| e.to_string())?;
+        map.clear();
+        for item in &display_map {
+            map.insert(item.index, item.expression.clone());
+        }
+    }
+
+    Ok(DisplayWatchConfigResult {
+        success: true,
+        display_map,
+        raw_response: all_raw,
+        error: None,
+    })
+}
+
+#[tauri::command]
+fn poll_gdb_display(
+    request: DisplayPollRequest,
+    app: AppHandle,
+    state: tauri::State<'_, GdbProcessState>,
+) -> Result<DisplayPollResult, String> {
+    let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
+
+    // Check GDB running
+    {
+        let mut guard = state.child.lock().map_err(|e| e.to_string())?;
+        if let Some(child) = guard.as_mut() {
+            if !check_child_alive(child) {
+                return Err("GDB is not running".to_string());
+            }
+        } else {
+            return Err("GDB is not running".to_string());
+        }
+    }
+
+    let timeout = request.timeout_ms.unwrap_or(500);
+    let poll_start = timestamp_ms();
+
+    // Send "display" command to refresh all display items
+    let cmd = "-interpreter-exec console \"display\"";
+    let (_, raw) = send_gdb_mi_command_wait(cmd, timeout, &state, Some(&app), false)?;
+
+    let console_text = extract_gdb_console_text(&raw);
+    let display_map = state
+        .display_watch_map
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
+    let mut values: Vec<DisplayPollValue> = Vec::new();
+
+    for line in console_text.lines() {
+        if let Some((index, parsed_expr, value)) = parse_display_line(line) {
+            let expression = display_map
+                .get(&index)
+                .cloned()
+                .unwrap_or_else(|| parsed_expr.clone());
+
+            values.push(DisplayPollValue {
+                index,
+                expression,
+                success: true,
+                value: Some(value),
+                raw_line: line.to_string(),
+                error: None,
+                timestamp_ms: timestamp_ms(),
+            });
+        }
+    }
+
+    // For any display_map entries not found in output, mark as failed
+    for (idx, expr) in display_map.iter() {
+        if !values.iter().any(|v| v.index == *idx) {
+            values.push(DisplayPollValue {
+                index: *idx,
+                expression: expr.clone(),
+                success: false,
+                value: None,
+                raw_line: String::new(),
+                error: Some("No display output found for this index".to_string()),
+                timestamp_ms: timestamp_ms(),
+            });
+        }
+    }
+
+    Ok(DisplayPollResult {
+        success: values.iter().all(|v| v.success),
+        values,
+        raw_response: raw,
+        elapsed_ms: timestamp_ms() - poll_start,
+        error: None,
+    })
+}
+
+// ── File I/O (minimal, for profile system) ──────────────────────────────────
+
+#[tauri::command]
+fn read_text_file(path: String) -> Result<String, String> {
+    std::fs::read_to_string(&path).map_err(|e| format!("Failed to read {}: {}", path, e))
+}
+
+#[tauri::command]
+fn write_text_file(path: String, contents: String) -> Result<(), String> {
+    if let Some(parent) = std::path::Path::new(&path).parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create directory: {}", e))?;
+    }
+    std::fs::write(&path, &contents).map_err(|e| format!("Failed to write {}: {}", path, e))
+}
+
+// ── ELF Symbol Browser ─────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ListElfSymbolsRequest {
+    #[serde(alias = "elf_path")]
+    elf_path: String,
+    #[serde(alias = "toolchain_bin_dir")]
+    toolchain_bin_dir: Option<String>,
+    #[serde(alias = "nm_path")]
+    nm_path: Option<String>,
+    #[serde(alias = "include_functions")]
+    include_functions: Option<bool>,
+    #[serde(alias = "max_symbols")]
+    max_symbols: Option<usize>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ElfSymbol {
+    name: String,
+    address: String,
+    size: Option<u64>,
+    symbol_type: String,
+    section_hint: String,
+    is_function: bool,
+    is_variable: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ListElfSymbolsResult {
+    success: bool,
+    symbols: Vec<ElfSymbol>,
+    raw_count: usize,
+    elapsed_ms: u128,
+    command: String,
+    error: Option<String>,
+}
+
+fn classify_nm_type(t: &str) -> (&'static str, bool, bool) {
+    // Returns (section_hint, is_function, is_variable)
+    match t {
+        "B" | "b" | "S" | "s" => (".bss", false, true),
+        "D" | "d" => (".data", false, true),
+        "R" | "r" => (".rodata", false, true),
+        "C" | "c" => (".common", false, true),
+        "V" | "v" => (".bss", false, true),
+        "T" | "t" => (".text", true, false),
+        "W" | "w" => (".text", true, false),
+        _ => ("unknown", false, false),
+    }
+}
+
+#[tauri::command]
+fn list_elf_symbols(request: ListElfSymbolsRequest) -> Result<ListElfSymbolsResult, String> {
+    let start = std::time::Instant::now();
+    let elf_path = request.elf_path.trim().to_string();
+    if elf_path.is_empty() {
+        return Ok(ListElfSymbolsResult {
+            success: false,
+            symbols: vec![],
+            raw_count: 0,
+            elapsed_ms: start.elapsed().as_millis(),
+            command: String::new(),
+            error: Some("ELF path is empty".to_string()),
+        });
+    }
+
+    if !std::path::Path::new(&elf_path).exists() {
+        return Ok(ListElfSymbolsResult {
+            success: false,
+            symbols: vec![],
+            raw_count: 0,
+            elapsed_ms: start.elapsed().as_millis(),
+            command: String::new(),
+            error: Some(format!("ELF file not found: {}", elf_path)),
+        });
+    }
+
+    // Determine nm executable
+    let nm_exe = if let Some(ref nm) = request.nm_path {
+        if !nm.trim().is_empty() {
+            nm.trim().to_string()
+        } else {
+            resolve_nm_path(request.toolchain_bin_dir.as_deref())
+        }
+    } else {
+        resolve_nm_path(request.toolchain_bin_dir.as_deref())
+    };
+
+    let include_functions = request.include_functions.unwrap_or(false);
+    let max_symbols = request.max_symbols.unwrap_or(5000);
+
+    let args = vec!["--defined-only", "--print-size", "--numeric-sort", &elf_path];
+    let cmd_str = format!("{} {}", nm_exe, args.join(" "));
+
+    let output = Command::new(&nm_exe)
+        .args(&args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("Failed to run {}: {}", nm_exe, e));
+
+    let output = match output {
+        Ok(o) => o,
+        Err(e) => {
+            return Ok(ListElfSymbolsResult {
+                success: false,
+                symbols: vec![],
+                raw_count: 0,
+                elapsed_ms: start.elapsed().as_millis(),
+                command: cmd_str,
+                error: Some(e),
+            });
+        }
+    };
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Ok(ListElfSymbolsResult {
+            success: false,
+            symbols: vec![],
+            raw_count: 0,
+            elapsed_ms: start.elapsed().as_millis(),
+            command: cmd_str,
+            error: Some(format!("nm failed (exit {}): {}", output.status.code().unwrap_or(-1), stderr.trim())),
+        });
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut symbols = Vec::new();
+    let mut raw_count = 0;
+
+    for line in stdout.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        raw_count += 1;
+
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        let (address, size, symbol_type, name) = if parts.len() >= 4 {
+            let sz = u64::from_str_radix(parts[1], 16).ok();
+            (parts[0].to_string(), sz, parts[2].to_string(), parts[3..].join(" "))
+        } else if parts.len() == 3 {
+            (parts[0].to_string(), None, parts[1].to_string(), parts[2].to_string())
+        } else {
+            continue;
+        };
+
+        // Skip empty names
+        if name.is_empty() {
+            continue;
+        }
+        // Skip $ symbols
+        if name.starts_with('$') {
+            continue;
+        }
+        // Skip symbols with dots (compiler-generated)
+        if name.contains('.') {
+            continue;
+        }
+
+        let type_char = symbol_type.chars().next().unwrap_or('?');
+        let (section_hint, is_function, is_variable) = classify_nm_type(&type_char.to_string());
+
+        // Filter functions unless requested
+        if is_function && !include_functions {
+            continue;
+        }
+
+        symbols.push(ElfSymbol {
+            name,
+            address: format!("0x{}", address),
+            size,
+            symbol_type,
+            section_hint: section_hint.to_string(),
+            is_function,
+            is_variable,
+        });
+
+        if symbols.len() >= max_symbols {
+            break;
+        }
+    }
+
+    Ok(ListElfSymbolsResult {
+        success: true,
+        symbols,
+        raw_count,
+        elapsed_ms: start.elapsed().as_millis(),
+        command: cmd_str,
+        error: None,
+    })
+}
+
+fn resolve_nm_path(toolchain_bin_dir: Option<&str>) -> String {
+    if let Some(dir) = toolchain_bin_dir {
+        if !dir.trim().is_empty() {
+            let nm_name = if cfg!(target_os = "windows") {
+                "arm-none-eabi-nm.exe"
+            } else {
+                "arm-none-eabi-nm"
+            };
+            return std::path::Path::new(dir.trim())
+                .join(nm_name)
+                .to_string_lossy()
+                .to_string();
+        }
+    }
+    "arm-none-eabi-nm".to_string()
+}
+
+// ── GDB Type Query ─────────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GdbQueryTypeRequest {
+    expression: String,
+    #[serde(alias = "include_ptype")]
+    include_ptype: Option<bool>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GdbTypeInfo {
+    expression: String,
+    success: bool,
+    type_name: Option<String>,
+    raw_whatis: String,
+    raw_ptype: Option<String>,
+    value_type_hint: Option<String>,
+    drawable: bool,
+    expandable: bool,
+    error: Option<String>,
+}
+
+fn classify_gdb_type(type_name: &str) -> (Option<String>, bool, bool) {
+    let t = type_name.trim();
+    let lower = t.to_lowercase();
+
+    // Remove const/volatile prefixes
+    let clean = lower
+        .replace("volatile ", "")
+        .replace("const ", "")
+        .replace("static ", "");
+
+    // Float types
+    if clean == "float" || clean == "volatile float" {
+        return (Some("float".to_string()), true, false);
+    }
+    if clean == "double" {
+        return (Some("float".to_string()), true, false);
+    }
+
+    // Integer types
+    if clean == "int8_t" || clean == "signed char" || clean == "char" {
+        return (Some("i8".to_string()), true, false);
+    }
+    if clean == "uint8_t" || clean == "unsigned char" {
+        return (Some("u8".to_string()), true, false);
+    }
+    if clean == "int16_t" || clean == "short" || clean == "signed short" || clean == "short int" {
+        return (Some("i16".to_string()), true, false);
+    }
+    if clean == "uint16_t" || clean == "unsigned short" || clean == "unsigned short int" {
+        return (Some("u16".to_string()), true, false);
+    }
+    if clean == "int32_t" || clean == "int" || clean == "long" || clean == "signed int" || clean == "long int" {
+        return (Some("i32".to_string()), true, false);
+    }
+    if clean == "uint32_t" || clean == "unsigned int" || clean == "unsigned long" || clean == "unsigned" || clean == "unsigned long int" {
+        return (Some("u32".to_string()), true, false);
+    }
+    if clean == "int64_t" || clean == "long long" || clean == "signed long long" {
+        return (Some("i32".to_string()), true, false); // fallback to i32
+    }
+    if clean == "uint64_t" || clean == "unsigned long long" {
+        return (Some("u32".to_string()), true, false); // fallback to u32
+    }
+    if clean == "bool" || clean == "_Bool" {
+        return (Some("u8".to_string()), true, false);
+    }
+
+    // Pointer types
+    if t.ends_with('*') || t.ends_with(" *") {
+        return (Some("u32".to_string()), true, false);
+    }
+
+    // Enum
+    if lower.starts_with("enum ") {
+        return (Some("i32".to_string()), true, false);
+    }
+
+    // Struct/union/class
+    if lower.starts_with("struct ") || lower.starts_with("union ") || lower.starts_with("class ") {
+        return (None, false, true);
+    }
+
+    // Array types
+    if t.contains('[') {
+        return (None, false, true);
+    }
+
+    // Function types
+    if t.contains('(') {
+        return (None, false, false);
+    }
+
+    // Default
+    (None, true, false)
+}
+
+fn parse_gdb_type_from_console(raw: &str) -> Option<String> {
+    // Look for "type = ..." pattern in MI console output
+    // MI output looks like: ~"type = float\n"
+    for line in raw.lines() {
+        let line = line.trim();
+        // Strip MI prefix ~"
+        let content = if line.starts_with("~\"") {
+            &line[2..]
+        } else {
+            line
+        };
+        // Strip trailing \n" and quotes
+        let content = content.trim_end_matches("\\n\"").trim_end_matches('"').trim();
+
+        if let Some(pos) = content.find("type = ") {
+            let type_str = &content[pos + 7..];
+            let type_str = type_str.trim().trim_end_matches(';').trim();
+            if !type_str.is_empty() {
+                return Some(type_str.to_string());
+            }
+        }
+    }
+    None
+}
+
+#[tauri::command]
+fn gdb_query_type(
+    request: GdbQueryTypeRequest,
+    app: AppHandle,
+    state: tauri::State<'_, GdbProcessState>,
+) -> Result<GdbTypeInfo, String> {
+    let expr = request.expression.trim().to_string();
+    if expr.is_empty() {
+        return Ok(GdbTypeInfo {
+            expression: String::new(),
+            success: false,
+            type_name: None,
+            raw_whatis: String::new(),
+            raw_ptype: None,
+            value_type_hint: None,
+            drawable: false,
+            expandable: false,
+            error: Some("Expression is empty".to_string()),
+        });
+    }
+
+    let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
+
+    // whatis
+    let escaped = escape_mi_string(&format!("whatis {}", expr));
+    let cmd_body = format!("-interpreter-exec console \"{}\"", escaped);
+    let whatis_result = send_gdb_mi_command_wait(&cmd_body, 2000, &state, Some(&app), false);
+
+    let (raw_whatis, type_name, success, error) = match whatis_result {
+        Ok((_token, raw)) => {
+            let tn = parse_gdb_type_from_console(&raw);
+            if tn.is_some() {
+                (raw, tn, true, None)
+            } else if raw.contains("^error") {
+                let msg = extract_mi_string_field(&raw, "msg").unwrap_or_else(|| "whatis failed".to_string());
+                (raw, None, false, Some(msg))
+            } else {
+                // Try to parse anyway
+                let tn = parse_gdb_type_from_console(&raw);
+                let has_type = tn.is_some();
+                let err = if has_type { None } else { Some("Could not parse type from output".to_string()) };
+                (raw, tn, has_type, err)
+            }
+        }
+        Err(e) => (String::new(), None, false, Some(e)),
+    };
+
+    // ptype if requested
+    let raw_ptype = if request.include_ptype.unwrap_or(false) && success {
+        let escaped = escape_mi_string(&format!("ptype {}", expr));
+        let cmd_body = format!("-interpreter-exec console \"{}\"", escaped);
+        match send_gdb_mi_command_wait(&cmd_body, 2000, &state, Some(&app), false) {
+            Ok((_token, raw)) => Some(raw),
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+
+    let (value_type_hint, drawable, expandable) = if let Some(ref tn) = type_name {
+        classify_gdb_type(tn)
+    } else {
+        (None, false, false)
+    };
+
+    Ok(GdbTypeInfo {
+        expression: expr,
+        success,
+        type_name,
+        raw_whatis,
+        raw_ptype,
+        value_type_hint,
+        drawable,
+        expandable,
+        error,
+    })
+}
+
+// ── GDB List Global Variables ──────────────────────────────────────────────
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GdbListVariablesRequest {
+    include_static: Option<bool>,
+    include_functions: Option<bool>,
+    filter: Option<String>,
+    #[serde(alias = "max_variables")]
+    max_variables: Option<usize>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GdbVariableSymbol {
+    name: String,
+    source_file: String,
+    declaration: String,
+    type_text: Option<String>,
+    expression: String,
+    is_static: bool,
+    is_function: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GdbListVariablesResult {
+    success: bool,
+    variables: Vec<GdbVariableSymbol>,
+    source_files: Vec<String>,
+    raw_response: String,
+    elapsed_ms: u128,
+    error: Option<String>,
+}
+
+fn extract_last_identifier(decl: &str) -> String {
+    // Remove trailing semicolons and braces
+    let s = decl.trim().trim_end_matches(';').trim();
+    // Remove array suffix like [3]
+    let s = s.split('[').next().unwrap_or(s).trim();
+    // Take last whitespace-separated token
+    let parts: Vec<&str> = s.split_whitespace().collect();
+    if let Some(last) = parts.last() {
+        // Handle pointers like *ptr
+        let name = last.trim_start_matches('*').trim_start_matches('&');
+        name.to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn is_function_declaration(decl: &str) -> bool {
+    // Simple heuristic: if it contains '(' before the last identifier, it's a function
+    let s = decl.trim();
+    if let Some(paren_pos) = s.find('(') {
+        // Check if the part before '(' looks like a function name
+        let before = &s[..paren_pos];
+        // If there's a return type + name pattern before '('
+        if before.split_whitespace().count() >= 1 {
+            return true;
+        }
+    }
+    false
+}
+
+#[tauri::command]
+fn gdb_list_global_variables(
+    request: GdbListVariablesRequest,
+    app: AppHandle,
+    state: tauri::State<'_, GdbProcessState>,
+) -> Result<GdbListVariablesResult, String> {
+    let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
+    let start = std::time::Instant::now();
+    let include_static = request.include_static.unwrap_or(true);
+    let include_functions = request.include_functions.unwrap_or(false);
+    let max_variables = request.max_variables.unwrap_or(5000);
+
+    // Send "info variables" command
+    let cmd = if let Some(ref filter) = request.filter {
+        let escaped = escape_mi_string(&format!("info variables {}", filter));
+        format!("-interpreter-exec console \"{}\"", escaped)
+    } else {
+        "-interpreter-exec console \"info variables\"".to_string()
+    };
+
+    let result = send_gdb_mi_command_wait(&cmd, 8000, &state, Some(&app), false);
+    let raw_response = match result {
+        Ok((_token, raw)) => raw,
+        Err(e) => {
+            return Ok(GdbListVariablesResult {
+                success: false,
+                variables: vec![],
+                source_files: vec![],
+                raw_response: String::new(),
+                elapsed_ms: start.elapsed().as_millis(),
+                error: Some(e),
+            });
+        }
+    };
+
+    // Parse the output
+    // MI console output has lines like:
+    // ~"File ../Core/Src/main.c:\n"
+    // ~"uint32_t uwTick;\n"
+    // ~"struct INS_Data ins_data;\n"
+    // We need to strip the ~" prefix and \n" suffix
+
+    let mut variables = Vec::new();
+    let mut source_files_set = std::collections::HashSet::new();
+    let mut current_source = "unknown".to_string();
+
+    for line in raw_response.lines() {
+        let line = line.trim();
+        // Strip MI console prefix ~" and suffix "
+        let content = if line.starts_with("~\"") {
+            let c = &line[2..];
+            c.trim_end_matches('"').trim_end_matches("\\n\"").trim_end_matches('"')
+        } else {
+            line
+        };
+        let content = content.replace("\\n", "\n").replace("\\t", "\t").replace("\\\"", "\"");
+
+        for subline in content.lines() {
+            let subline = subline.trim();
+            if subline.is_empty() {
+                continue;
+            }
+
+            // Check for file header: "File path:" or "File ../path:"
+            if subline.starts_with("File ") && subline.ends_with(':') {
+                let file_path = subline[5..subline.len() - 1].trim().to_string();
+                // Get basename
+                let basename = file_path.rsplit(['/', '\\']).next().unwrap_or(&file_path).to_string();
+                current_source = basename;
+                source_files_set.insert(current_source.clone());
+                continue;
+            }
+
+            // Skip non-variable lines
+            if subline.starts_with("All variables") || subline.starts_with("Non-debug") {
+                continue;
+            }
+
+            // Try to parse as variable declaration
+            // Pattern: optional_line_number: type name; or just type name;
+            let decl = if let Some(colon_pos) = subline.find(':') {
+                // Check if what's before colon looks like a line number
+                let prefix = subline[..colon_pos].trim();
+                if prefix.chars().all(|c| c.is_ascii_digit()) {
+                    subline[colon_pos + 1..].trim()
+                } else {
+                    subline
+                }
+            } else {
+                subline
+            };
+
+            let decl = decl.trim();
+            if decl.is_empty() || decl.len() < 3 {
+                continue;
+            }
+
+            let is_func = is_function_declaration(decl);
+            if is_func && !include_functions {
+                continue;
+            }
+
+            let name = extract_last_identifier(decl);
+            if name.is_empty() || name.starts_with('$') || name.starts_with('.') {
+                continue;
+            }
+
+            // Check static
+            let is_static = decl.starts_with("static ");
+
+            if !include_static && is_static {
+                continue;
+            }
+
+            variables.push(GdbVariableSymbol {
+                name: name.clone(),
+                source_file: current_source.clone(),
+                declaration: decl.to_string(),
+                type_text: None,
+                expression: name,
+                is_static,
+                is_function: is_func,
+            });
+
+            if variables.len() >= max_variables {
+                break;
+            }
+        }
+        if variables.len() >= max_variables {
+            break;
+        }
+    }
+
+    let mut source_files: Vec<String> = source_files_set.into_iter().collect();
+    source_files.sort();
+
+    Ok(GdbListVariablesResult {
+        success: true,
+        variables,
+        source_files,
+        raw_response,
+        elapsed_ms: start.elapsed().as_millis(),
+        error: None,
+    })
+}
+
+// ── GDB Expand Expression ──────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GdbExpandExpressionRequest {
+    expression: String,
+    #[serde(alias = "max_array_items")]
+    max_array_items: Option<usize>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GdbExpressionChild {
+    name: String,
+    expression: String,
+    type_name: Option<String>,
+    value_type_hint: Option<String>,
+    drawable: bool,
+    expandable: bool,
+    child_kind: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GdbExpandExpressionResult {
+    success: bool,
+    expression: String,
+    type_name: Option<String>,
+    children: Vec<GdbExpressionChild>,
+    raw_ptype: String,
+    error: Option<String>,
+}
+
+fn parse_ptype_children(raw_ptype: &str, parent_expr: &str, max_array: usize) -> Vec<GdbExpressionChild> {
+    let mut children = Vec::new();
+
+    // Check for array type like "type = int [3]"
+    let ptype_clean = raw_ptype.replace("\\n", "\n").replace("\\t", "\t");
+    let ptype_text = ptype_clean
+        .lines()
+        .map(|l| {
+            let l = l.trim();
+            if l.starts_with("~\"") {
+                l.trim_start_matches("~\"").trim_end_matches('"').trim_end_matches("\\n\"").trim_end_matches('"')
+            } else {
+                l
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    // Try to detect array type
+    if let Some(bracket_start) = ptype_text.find('[') {
+        let after_bracket = &ptype_text[bracket_start + 1..];
+        if let Some(bracket_end) = after_bracket.find(']') {
+            let size_str = after_bracket[..bracket_end].trim();
+            if let Ok(size) = size_str.parse::<usize>() {
+                let count = size.min(max_array);
+                for i in 0..count {
+                    children.push(GdbExpressionChild {
+                        name: format!("[{}]", i),
+                        expression: format!("{}[{}]", parent_expr, i),
+                        type_name: None,
+                        value_type_hint: None,
+                        drawable: true,
+                        expandable: false,
+                        child_kind: "array_item".to_string(),
+                    });
+                }
+                return children;
+            }
+        }
+    }
+
+    // Parse struct/union fields
+    // Look for content between { and }
+    let in_braces = if let Some(start) = ptype_text.find('{') {
+        if let Some(end) = ptype_text.rfind('}') {
+            &ptype_text[start + 1..end]
+        } else {
+            return children;
+        }
+    } else {
+        return children;
+    };
+
+    for line in in_braces.lines() {
+        let line = line.trim();
+        if line.is_empty() || line == "public:" || line == "private:" || line == "protected:" {
+            continue;
+        }
+        // Skip function pointers and methods
+        if line.contains('(') {
+            continue;
+        }
+        let line = line.trim_end_matches(';').trim();
+        if line.is_empty() {
+            continue;
+        }
+
+        let field_name = extract_last_identifier(line);
+        if field_name.is_empty() {
+            continue;
+        }
+
+        let child_expr = format!("{}.{}", parent_expr, field_name);
+        let (vt, drawable, expandable) = classify_gdb_type(line);
+
+        children.push(GdbExpressionChild {
+            name: field_name,
+            expression: child_expr,
+            type_name: Some(line.to_string()),
+            value_type_hint: vt,
+            drawable,
+            expandable,
+            child_kind: "field".to_string(),
+        });
+    }
+
+    children
+}
+
+#[tauri::command]
+fn gdb_expand_expression(
+    request: GdbExpandExpressionRequest,
+    app: AppHandle,
+    state: tauri::State<'_, GdbProcessState>,
+) -> Result<GdbExpandExpressionResult, String> {
+    let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
+    let expr = request.expression.trim();
+    if expr.is_empty() {
+        return Ok(GdbExpandExpressionResult {
+            success: false,
+            expression: String::new(),
+            type_name: None,
+            children: vec![],
+            raw_ptype: String::new(),
+            error: Some("Expression is empty".to_string()),
+        });
+    }
+    let max_array = request.max_array_items.unwrap_or(16);
+
+    // First get the type name via whatis
+    let escaped_whatis = escape_mi_string(&format!("whatis {}", expr));
+    let cmd_whatis = format!("-interpreter-exec console \"{}\"", escaped_whatis);
+    let type_name = match send_gdb_mi_command_wait(&cmd_whatis, 2000, &state, Some(&app), false) {
+        Ok((_token, raw)) => parse_gdb_type_from_console(&raw),
+        Err(_) => None,
+    };
+
+    // Then get ptype for expansion
+    let escaped_ptype = escape_mi_string(&format!("ptype {}", expr));
+    let cmd_ptype = format!("-interpreter-exec console \"{}\"", escaped_ptype);
+    let raw_ptype = match send_gdb_mi_command_wait(&cmd_ptype, 4000, &state, Some(&app), false) {
+        Ok((_token, raw)) => raw,
+        Err(e) => {
+            return Ok(GdbExpandExpressionResult {
+                success: false,
+                expression: expr.to_string(),
+                type_name,
+                children: vec![],
+                raw_ptype: String::new(),
+                error: Some(format!("ptype failed: {}", e)),
+            });
+        }
+    };
+
+    let children = parse_ptype_children(&raw_ptype, expr, max_array);
+
+    Ok(GdbExpandExpressionResult {
+        success: true,
+        expression: expr.to_string(),
+        type_name,
+        children,
+        raw_ptype,
+        error: None,
+    })
+}
+
 // ── App Entry ───────────────────────────────────────────────────────────────
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .manage(OpenOcdProcessState {
             child: Mutex::new(None),
             last_exit_code: Mutex::new(None),
@@ -1587,10 +3999,17 @@ pub fn run() {
             stdin: Mutex::new(None),
             elf_path: Mutex::new(None),
             connected_to_target: Arc::new(Mutex::new(false)),
+            target_state: Arc::new(Mutex::new("unknown".to_string())),
+            last_stop_reason: Arc::new(Mutex::new(None)),
             last_exit_code: Mutex::new(None),
             next_token: Mutex::new(1001),
             pending_responses: Arc::new(Mutex::new(HashMap::new())),
             pending_accumulators: Arc::new(Mutex::new(HashMap::new())),
+            command_lock: Mutex::new(()),
+            watch_poll_lock: Mutex::new(()),
+            target_running_seq: Arc::new(Mutex::new(0)),
+            target_stopped_seq: Arc::new(Mutex::new(0)),
+            display_watch_map: Mutex::new(HashMap::new()),
         })
         .invoke_handler(tauri::generate_handler![
             get_backend_status,
@@ -1607,9 +4026,26 @@ pub fn run() {
             send_gdb_mi_command,
             connect_gdb_to_openocd,
             evaluate_expression,
+            batch_evaluate_expressions,
+            continue_target,
+            interrupt_target,
+            reset_halt_target,
+            reset_run_target,
+            watch_poll,
             read_memory_u32,
             read_memory_bytes,
-            monitor_mdw
+            monitor_mdw,
+            resolve_watch_expression,
+            openocd_sample_memory,
+            flash_with_openocd,
+            configure_gdb_display_watch,
+            poll_gdb_display,
+            read_text_file,
+            write_text_file,
+            list_elf_symbols,
+            gdb_query_type,
+            gdb_list_global_variables,
+            gdb_expand_expression
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
