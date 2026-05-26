@@ -320,6 +320,7 @@ interface GdbListVariablesResult {
   rawResponse: string;
   elapsedMs: number;
   error?: string | null;
+  diagnostics?: unknown;
 }
 
 interface GdbExpressionChild {
@@ -3091,14 +3092,118 @@ function App() {
 
   // ── Symbol Cache ──────────────────────────────────────────────────────
   interface SymbolCacheFile { kind: "octolink.symbol-cache"; schemaVersion: 1; elfPath: string; elfFingerprint: { size: number; modifiedMs: number }; createdAt: string; updatedAt: string; source: "offline-gdb"|"runtime-gdb"; variables: GdbVariableSymbol[]; sourceFiles: string[]; typeInfoByExpression?: Record<string, GdbTypeInfo>; expandedByExpression?: Record<string, GdbExpandExpressionResult>; }
-  type SymbolLoadSource = "none"|"cache"|"offline-gdb"|"runtime-gdb"|"fallback-runtime"|"error";
+  type SymbolLoadSource = "none"|"cache"|"offline-gdb"|"runtime-gdb"|"fallback-runtime"|"nm-fallback"|"error";
   const [symbolLoadSource, setSymbolLoadSource] = useState<SymbolLoadSource>("none");
   const [symbolLoadMessage, setSymbolLoadMessage] = useState("");
+  const symbolCacheRef = useRef<SymbolCacheFile | null>(null);
+  const lastSymbolListRef = useRef<GdbListVariablesResult | null>(null);
+  const [symbolCacheStats, setSymbolCacheStats] = useState({ variables: 0, typeInfo: 0, expanded: 0 });
   function getSymbolCachePath(elf: string): string { return elf + ".octolink.symbol-cache.json"; }
   function isSymbolCacheValid(cache: SymbolCacheFile, fp: { size: number; modifiedMs: number }): boolean { return cache?.schemaVersion === 1 && cache?.kind === "octolink.symbol-cache" && cache?.elfFingerprint?.size === fp.size && cache?.elfFingerprint?.modifiedMs === fp.modifiedMs; }
   async function readSymbolCache(elfPath: string): Promise<SymbolCacheFile|null> { try { const path = getSymbolCachePath(elfPath); const raw = await invoke<string>("read_text_file", { path }); const parsed = JSON.parse(raw); if (parsed?.kind === "octolink.symbol-cache" && parsed?.schemaVersion === 1) return parsed as SymbolCacheFile; return null; } catch { return null; } }
   async function writeSymbolCache(cache: SymbolCacheFile): Promise<void> { try { const path = getSymbolCachePath(cache.elfPath); await invoke("write_text_file", { path, contents: JSON.stringify(cache, null, 2) }); } catch {} }
-  async function loadVariablesWithCache(forceReload: boolean) { setVariableTreeLoading(true); setVariableTreeError(""); setSymbolLoadSource("none"); setSymbolLoadMessage(""); try { if (!elfPath) { setSymbolLoadSource("error"); setSymbolLoadMessage(language==="zh"?"请先选择 ELF":"Select ELF first"); return; } if (!forceReload) { const fp = await invoke<{size:number;modifiedMs:number}>("get_file_fingerprint",{path:elfPath}).catch(()=>null); if (fp) { const cache = await readSymbolCache(elfPath); if (cache && isSymbolCacheValid(cache, fp)) { setVariableTreeFromResult({success:true,variables:cache.variables,sourceFiles:cache.sourceFiles,rawResponse:"",elapsedMs:0}); setSymbolLoadSource("cache"); setSymbolLoadMessage(language==="zh"?"已从缓存加载":"Loaded from cache"); return; } } } const result = await invoke<GdbListVariablesResult>("offline_gdb_list_variables",{req:{elfPath,gdbPath:gdbExePath||null}}); if (result?.success && result.variables?.length > 0) { setVariableTreeFromResult(result); setSymbolLoadSource("offline-gdb"); setSymbolLoadMessage(language==="zh"?"离线 GDB":"Offline GDB"); const fp2 = await invoke<{size:number;modifiedMs:number}>("get_file_fingerprint",{path:elfPath}).catch(()=>null); if (fp2) { await writeSymbolCache({kind:"octolink.symbol-cache",schemaVersion:1,elfPath,elfFingerprint:fp2,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),source:"offline-gdb",variables:result.variables,sourceFiles:result.sourceFiles}); } return; } if (gdbStatus.running) { loadGlobalVariables?.(); setSymbolLoadSource("fallback-runtime"); setSymbolLoadMessage(language==="zh"?"离线失败，回退在线":"Offline failed, using Runtime"); } else { setSymbolLoadSource("error"); setSymbolLoadMessage(language==="zh"?"离线解析失败":"Offline failed"); } } catch(e) { const msg = String(e); if (msg.includes("missing required key")) setVariableTreeError(language==="zh"?"离线 GDB 参数错误：缺少 req":"Offline GDB arg error: missing req"); else if (msg.includes("timeout")||msg.includes("timed out")) setVariableTreeError(language==="zh"?"离线 GDB 超时，请检查 GDB 路径和 ELF 调试信息":"Offline GDB timeout"); else if (msg.includes("spawn")||msg.includes("not found")) setVariableTreeError(language==="zh"?"无法启动 arm-none-eabi-gdb，请检查 GDB 路径":"Cannot start arm-none-eabi-gdb"); else setVariableTreeError(msg); setSymbolLoadSource("error"); setSymbolLoadMessage(String(e)); } finally { setVariableTreeLoading(false); } }
+  async function getValidSymbolCache(elfPath: string): Promise<SymbolCacheFile | null> {
+    try {
+      const fp = await invoke<{size:number;modifiedMs:number}>("get_file_fingerprint",{path:elfPath});
+      const cache = await readSymbolCache(elfPath);
+      if (cache && isSymbolCacheValid(cache, fp)) return cache;
+      return null;
+    } catch { return null; }
+  }
+  async function updateSymbolCache(mutator: (cache: SymbolCacheFile) => void): Promise<void> {
+    if (!elfPath) return;
+    try {
+      let cache = symbolCacheRef.current;
+      if (!cache) {
+        const fp = await invoke<{size:number;modifiedMs:number}>("get_file_fingerprint",{path:elfPath}).catch(()=>null);
+        if (!fp) return;
+        cache = await readSymbolCache(elfPath);
+        if (!cache || !isSymbolCacheValid(cache, fp)) {
+          const lr = lastSymbolListRef.current;
+          if (!lr || !lr.variables) return;
+          cache = { kind:"octolink.symbol-cache", schemaVersion:1, elfPath, elfFingerprint:fp, createdAt:new Date().toISOString(), updatedAt:new Date().toISOString(), source:"offline-gdb", variables:lr.variables, sourceFiles:lr.sourceFiles||[], typeInfoByExpression:{}, expandedByExpression:{} };
+        }
+      }
+      mutator(cache);
+      cache.updatedAt = new Date().toISOString();
+      await writeSymbolCache(cache);
+      symbolCacheRef.current = cache;
+      setSymbolCacheStats({ variables:cache.variables?.length||0, typeInfo:Object.keys(cache.typeInfoByExpression||{}).length, expanded:Object.keys(cache.expandedByExpression||{}).length });
+    } catch {}
+  }
+  async function loadVariablesWithCache(forceReload: boolean) {
+    setVariableTreeLoading(true); setVariableTreeError(""); setSymbolLoadSource("none"); setSymbolLoadMessage("");
+    try {
+      if (!elfPath) { setSymbolLoadSource("error"); setSymbolLoadMessage(language==="zh"?"请先选择 ELF":"Select ELF first"); return; }
+      if (!forceReload) {
+        const cache = await getValidSymbolCache(elfPath);
+        if (cache) {
+          symbolCacheRef.current = cache;
+          setVariableTreeFromResult({success:true,variables:cache.variables,sourceFiles:cache.sourceFiles,rawResponse:"",elapsedMs:0});
+          if (cache.typeInfoByExpression) setSymbolTypeCache(cache.typeInfoByExpression);
+          setSymbolLoadSource("cache");
+          setSymbolLoadMessage(language==="zh"?"已从缓存加载":"Loaded from cache");
+          setSymbolCacheStats({variables:cache.variables?.length||0,typeInfo:Object.keys(cache.typeInfoByExpression||{}).length,expanded:Object.keys(cache.expandedByExpression||{}).length});
+          return;
+        }
+      }
+      // Try offline GDB
+      let result: GdbListVariablesResult | null = null;
+      try { result = await invoke<GdbListVariablesResult>("offline_gdb_list_variables",{req:{elfPath,gdbPath:gdbExePath||null}}); } catch {}
+      if (result?.success && result.variables?.length > 0) {
+        lastSymbolListRef.current = result;
+        setVariableTreeFromResult(result);
+        setSymbolLoadSource("offline-gdb");
+        setSymbolLoadMessage(language==="zh"?"离线 GDB":"Offline GDB");
+        const fp2 = await invoke<{size:number;modifiedMs:number}>("get_file_fingerprint",{path:elfPath}).catch(()=>null);
+        if (fp2) {
+          const prevCache = symbolCacheRef.current;
+          await writeSymbolCache({
+            kind:"octolink.symbol-cache",schemaVersion:1,elfPath,elfFingerprint:fp2,
+            createdAt:(prevCache?.elfFingerprint?.size===fp2.size&&prevCache?.elfFingerprint?.modifiedMs===fp2.modifiedMs&&prevCache?.createdAt)?prevCache.createdAt:new Date().toISOString(),
+            updatedAt:new Date().toISOString(),source:"offline-gdb",
+            variables:result.variables,sourceFiles:result.sourceFiles,
+            typeInfoByExpression:prevCache?.typeInfoByExpression??{},
+            expandedByExpression:prevCache?.expandedByExpression??{},
+          });
+          symbolCacheRef.current = await readSymbolCache(elfPath);
+          setSymbolCacheStats({variables:result.variables.length,typeInfo:Object.keys(prevCache?.typeInfoByExpression??{}).length,expanded:Object.keys(prevCache?.expandedByExpression??{}).length});
+        }
+        return;
+      }
+      // Try NM fallback
+      try {
+        const nmResult = await invoke<GdbListVariablesResult>("offline_nm_list_variables",{req:{elfPath,nmPath:null,gdbPath:gdbExePath||null}});
+        if (nmResult?.success && nmResult.variables?.length > 0) {
+          lastSymbolListRef.current = nmResult;
+          setVariableTreeFromResult(nmResult);
+          setSymbolLoadSource("nm-fallback");
+          setSymbolLoadMessage(language==="zh"?"nm 兜底":"NM fallback");
+          const fp3 = await invoke<{size:number;modifiedMs:number}>("get_file_fingerprint",{path:elfPath}).catch(()=>null);
+          if (fp3) {
+            await writeSymbolCache({kind:"octolink.symbol-cache",schemaVersion:1,elfPath,elfFingerprint:fp3,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),source:"offline-gdb",variables:nmResult.variables,sourceFiles:nmResult.sourceFiles||[]});
+          }
+          return;
+        }
+      } catch {}
+      // Runtime GDB fallback
+      if (gdbStatus.running) {
+        loadGlobalVariables?.();
+        setSymbolLoadSource("fallback-runtime");
+        setSymbolLoadMessage(language==="zh"?"离线失败，回退在线":"Offline failed, using Runtime");
+      } else {
+        setSymbolLoadSource("error");
+        setSymbolLoadMessage(language==="zh"?"离线解析失败":"Offline failed");
+      }
+    } catch(e) {
+      const msg = String(e);
+      if (msg.includes("missing required key")) setVariableTreeError(language==="zh"?"离线 GDB 参数错误：缺少 req":"Offline GDB arg error: missing req");
+      else if (msg.includes("timeout")||msg.includes("timed out")) setVariableTreeError(language==="zh"?"离线 GDB 超时，请检查 GDB 路径和 ELF 调试信息":"Offline GDB timeout");
+      else if (msg.includes("spawn")||msg.includes("not found")) setVariableTreeError(language==="zh"?"无法启动 arm-none-eabi-gdb，请检查 GDB 路径":"Cannot start arm-none-eabi-gdb");
+      else setVariableTreeError(msg);
+      setSymbolLoadSource("error"); setSymbolLoadMessage(String(e));
+    } finally { setVariableTreeLoading(false); }
+  }
   function setVariableTreeFromResult(result: GdbListVariablesResult) { const nodes: VariableTreeNode[] = (result.variables||[]).filter((v:GdbVariableSymbol)=>v.name&&v.expression&&!v.expression.startsWith("/")).map((v:GdbVariableSymbol)=>{const sk=v.sourcePath||v.sourceFile||"unknown";return{id:`var:${sk}:${v.expression}`,name:v.name,expression:v.expression,sourceFile:v.sourceFile||"unknown",sourcePath:v.sourcePath||null,typeName:v.typeText||null,valueTypeHint:null,drawable:true,expandable:true,loadedChildren:false,loadingChildren:false,children:[],raw:v};}); setVariableTree(nodes); setVariableSourceFiles(result.sourceFiles||[]); }
 
   // ── Variable Picker state ───────────────────────────────────────────────
@@ -4067,20 +4172,18 @@ function App() {
     if (!expr) return;
 
     if (valueType === "auto") {
-      // Try GDB type query first
-      if (gdbStatus.running) {
-        const info = await queryGdbType(expr, false);
-        if (info && info.success && info.valueTypeHint) {
-          const vType = info.valueTypeHint as WatchVariable["value_type"];
-          if (info.expandable && !info.drawable) {
-            addWatchExpression(expr, "raw", { plotVisible: false });
-            setProfileMessage({ type: "info", text: `${expr}: ${t.complex}. ${t.addRaw}` });
-          } else {
-            addWatchExpression(expr, vType);
-          }
-          setWatchInput("");
-          return;
+      // Try unified type query (cache → offline → runtime)
+      const info = await querySymbolType(expr, false, { silent: true });
+      if (info && info.success && info.valueTypeHint) {
+        const vType = info.valueTypeHint as WatchVariable["value_type"];
+        if (info.expandable && !info.drawable) {
+          addWatchExpression(expr, "raw", { plotVisible: false });
+          setProfileMessage({ type: "info", text: `${expr}: ${t.complex}. ${t.addRaw}` });
+        } else {
+          addWatchExpression(expr, vType);
         }
+        setWatchInput("");
+        return;
       }
       // Fallback to guess based on name
       const guessed = guessValueTypeFromSymbol({ name: expr, address: "0x0", symbolType: "D", sectionHint: ".data", isFunction: false, isVariable: true });
@@ -4140,13 +4243,57 @@ function App() {
     }
   }
 
-  async function resolveSymbolType(symbol: ElfSymbol) {
-    if (!gdbStatus.running) {
-      setProfileMessage({ type: "info", text: t.startGdbForTypes });
-      return;
+  async function querySymbolType(
+    expression: string,
+    includePtype = false,
+    options?: { force?: boolean; silent?: boolean }
+  ): Promise<GdbTypeInfo | null> {
+    const expr = expression.trim();
+    if (!expr) return null;
+    // Check cache first
+    if (!options?.force) {
+      const cached = symbolTypeCache[expr];
+      if (cached) return cached;
+      const cacheEntry = symbolCacheRef.current?.typeInfoByExpression?.[expr];
+      if (cacheEntry) {
+        setSymbolTypeCache((prev) => ({ ...prev, [expr]: cacheEntry }));
+        return cacheEntry;
+      }
     }
+    // Try offline GDB query
+    if (elfPath) {
+      try {
+        const info = await invoke<GdbTypeInfo>("offline_gdb_query_type", {
+          req: { elfPath, gdbPath: gdbExePath || null, expression: expr },
+        });
+        if (info) {
+          setSymbolTypeCache((prev) => ({ ...prev, [expr]: info }));
+          // Write to cache
+          await updateSymbolCache((c) => {
+            if (!c.typeInfoByExpression) c.typeInfoByExpression = {};
+            c.typeInfoByExpression[expr] = info;
+          });
+          return info;
+        }
+      } catch {}
+    }
+    // Fallback to runtime GDB
+    if (gdbStatus.running) {
+      const info = await queryGdbType(expr, includePtype);
+      if (info) {
+        setSymbolTypeCache((prev) => ({ ...prev, [expr]: info }));
+        return info;
+      }
+    }
+    if (!options?.silent) {
+      setProfileMessage({ type: "info", text: language === "zh" ? `无法查询类型: ${expr}` : `Cannot query type: ${expr}` });
+    }
+    return null;
+  }
+
+  async function resolveSymbolType(symbol: ElfSymbol) {
     setSymbolTypeLoading((prev) => ({ ...prev, [symbol.name]: true }));
-    const info = await queryGdbType(symbol.name, false);
+    const info = await querySymbolType(symbol.name, false, { force: true });
     setSymbolTypeLoading((prev) => ({ ...prev, [symbol.name]: false }));
     if (info) {
       setSymbolTypeCache((prev) => ({ ...prev, [symbol.name]: info }));
@@ -4273,6 +4420,48 @@ function App() {
     });
   }
 
+  async function expandSymbolExpression(
+    expression: string,
+    maxArrayItems = 16,
+    options?: { force?: boolean; silent?: boolean }
+  ): Promise<GdbExpandExpressionResult | null> {
+    const expr = expression.trim();
+    if (!expr) return null;
+    // Check cache first
+    if (!options?.force) {
+      const cached = symbolCacheRef.current?.expandedByExpression?.[expr];
+      if (cached) return cached;
+    }
+    // Try offline GDB expand
+    if (elfPath) {
+      try {
+        const result = await invoke<GdbExpandExpressionResult>("offline_gdb_expand_expression", {
+          req: { elfPath, gdbPath: gdbExePath || null, expression: expr, maxArrayItems },
+        });
+        if (result?.success) {
+          await updateSymbolCache((c) => {
+            if (!c.expandedByExpression) c.expandedByExpression = {};
+            c.expandedByExpression[expr] = result;
+          });
+          return result;
+        }
+      } catch {}
+    }
+    // Fallback to runtime GDB
+    if (gdbStatus.running) {
+      try {
+        const result = await invoke<GdbExpandExpressionResult>("gdb_expand_expression", {
+          request: { expression: expr, maxArrayItems },
+        });
+        if (result?.success) return result;
+      } catch {}
+    }
+    if (!options?.silent) {
+      setProfileMessage({ type: "info", text: language === "zh" ? `无法展开: ${expr}` : `Cannot expand: ${expr}` });
+    }
+    return null;
+  }
+
   async function expandVariableNode(nodeId: string) {
     const node = findNodeById(variableTree, nodeId);
     if (!node) return;
@@ -4286,9 +4475,12 @@ function App() {
     // Load children
     setVariableTree((prev) => updateNodeInTree(prev, nodeId, (n) => ({ ...n, loadingChildren: true })));
     try {
-      const result = await invoke<GdbExpandExpressionResult>("gdb_expand_expression", {
-        request: { expression: node.expression, maxArrayItems: 16 },
-      });
+      const result = await expandSymbolExpression(node.expression, 16);
+      if (!result) {
+        setProfileMessage({ type: "error", text: "Failed to expand" });
+        setVariableTree((prev) => updateNodeInTree(prev, nodeId, (n) => ({ ...n, loadingChildren: false })));
+        return;
+      }
       if (!result.success) {
         setProfileMessage({ type: "error", text: result.error || "Failed to expand" });
         setVariableTree((prev) => updateNodeInTree(prev, nodeId, (n) => ({ ...n, loadingChildren: false })));
@@ -5553,9 +5745,9 @@ function App() {
         <div className="workspace-resizer vertical" onPointerDown={handleWsResizerDown("left")} />
 
         {/* ═══════════════════ CENTER STAGE ═══════════════════ */}
-        <main className="center-stage" style={{ gridTemplateRows: dashboardMode === "dashboard" ? "minmax(0, 1fr)" : `minmax(0, 1fr) 6px ${workspaceLayout.consoleHeight}px` }}>
+        <main className="center-stage" style={{ gridTemplateRows: `minmax(0, 1fr) 6px ${showLogs ? Math.max(120, workspaceLayout.consoleHeight) : 38}px` }}>
 
-          {dashboardMode === "dashboard" ? (
+          {dashboardMode === "dashboard" ? (<>
             <div className="dashboard-canvas">
               <div className="dashboard-canvas-header">
                 <h2>{t.dashboardCanvas}</h2>
@@ -5599,8 +5791,45 @@ function App() {
                 {marqueeSelection?.active && (() => { const r = { left: Math.min(marqueeSelection.startX, marqueeSelection.currentX), top: Math.min(marqueeSelection.startY, marqueeSelection.currentY), width: Math.abs(marqueeSelection.currentX - marqueeSelection.startX), height: Math.abs(marqueeSelection.currentY - marqueeSelection.startY) }; return <div className="dashboard-marquee" style={{ left: r.left, top: r.top, width: r.width, height: r.height }} />; })()}
               </div>
             </div>
-          ) : (
-            <>
+          {/* Resizer: plot | console */}
+          <div className="workspace-resizer horizontal" onPointerDown={handleWsResizerDown("console")} />
+          {/* ── Console (Logs) ─────────────────────────────────── */}
+          <section className="console-panel">
+            <div className="console-header" onClick={() => setShowLogs(!showLogs)}>
+              <span className="arrow">{showLogs ? "▼" : "▶"}</span>
+              <span>{t.console}</span>
+              <div className="console-tabs">
+                <button className={`log-tab ${logTab === "gdb" ? "active" : ""}`} onClick={(e) => { e.stopPropagation(); setLogTab("gdb"); }}>GDB</button>
+                <button className={`log-tab ${logTab === "openocd" ? "active" : ""}`} onClick={(e) => { e.stopPropagation(); setLogTab("openocd"); }}>OpenOCD</button>
+              </div>
+              {showLogs && (
+                <div className="console-controls" onClick={(e) => e.stopPropagation()}>
+                  <label className="watch-interval-label" onClick={(e) => e.stopPropagation()}>
+                    <input type="checkbox" checked={autoScrollLogs} onChange={(e) => setAutoScrollLogs(e.target.checked)} />
+                    <span>{t.autoScroll}</span>
+                  </label>
+                  <label className="watch-interval-label" onClick={(e) => e.stopPropagation()}>
+                    <input type="checkbox" checked={showVerboseLogs} onChange={(e) => setShowVerboseLogs(e.target.checked)} />
+                    <span>{t.verbose}</span>
+                  </label>
+                </div>
+              )}
+            </div>
+            {showLogs && (
+              <div className="console-body">
+                {(logTab === "gdb" ? gdbLogs : ocdLogs).length === 0 && (
+                  <div className="log-empty">No {logTab.toUpperCase()} logs yet.</div>
+                )}
+                {(logTab === "gdb" ? gdbLogs : ocdLogs).map((line, i) => (
+                  <div key={i} className={`log-line ${line.includes("[octolink]") ? "log-octolink" : line.includes("[stderr]") ? "log-stderr" : "log-stdout"}`}>
+                    {line}
+                  </div>
+                ))}
+                <div ref={logTab === "gdb" ? gdbLogEndRef : ocdLogEndRef} />
+              </div>
+            )}
+          </section>
+          </>) : (<>
           {/* ── Live Plot ──────────────────────────────────────── */}
           <section className="plot-panel">
             <div className="panel-header">
@@ -5738,7 +5967,7 @@ function App() {
           <div className="workspace-resizer horizontal" onPointerDown={handleWsResizerDown("console")} />
 
           {/* ── Console (Logs) ─────────────────────────────────── */}
-          <section className="console-panel" style={{ height: showLogs ? Math.max(38, workspaceLayout.consoleHeight) : 38 }}>
+          <section className="console-panel">
             <div className="console-header" onClick={() => setShowLogs(!showLogs)}>
               <span className="arrow">{showLogs ? "▼" : "▶"}</span>
               <span>{t.console}</span>
@@ -5773,8 +6002,7 @@ function App() {
               </div>
             )}
           </section>
-            </>
-          )}
+            </>)}
         </main>
 
         {/* Resizer: center | right */}
@@ -6216,7 +6444,7 @@ function App() {
                 <p style={{ margin: 0, fontSize: "0.8em", color: "var(--muted)", maxWidth: "600px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{elfPath}</p>
               </div>
               <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                {symbolLoadSource !== "none" && <span className={`badge ${symbolLoadSource === "cache" ? "badge-ok" : symbolLoadSource === "error" ? "badge-missing" : "badge-accent"}`} style={{fontSize:"0.68em"}} title={symbolLoadMessage}>{symbolLoadSource === "cache" ? (language==="zh"?"缓存":"Cache") : symbolLoadSource === "offline-gdb" ? "Offline GDB" : symbolLoadSource === "fallback-runtime" ? "Runtime" : symbolLoadSource === "error" ? "Error" : symbolLoadSource}</span>}
+                {symbolLoadSource !== "none" && <span className={`badge ${symbolLoadSource === "cache" ? "badge-ok" : symbolLoadSource === "error" ? "badge-missing" : "badge-accent"}`} style={{fontSize:"0.68em"}} title={symbolLoadMessage}>{symbolLoadSource === "cache" ? (language==="zh"?"缓存":"Cache") : symbolLoadSource === "offline-gdb" ? "Offline GDB" : symbolLoadSource === "nm-fallback" ? "NM" : symbolLoadSource === "fallback-runtime" ? "Runtime" : symbolLoadSource === "error" ? "Error" : symbolLoadSource}</span>}
                 {elfPath && <button className="btn-sm btn-accent" onClick={() => loadVariablesWithCache(false)} disabled={variableTreeLoading} title={language==="zh"?"从 ELF 离线加载变量":"Load variables from ELF offline"}>{variableTreeLoading ? "..." : (language==="zh"?"从 ELF 加载":"Load from ELF")}</button>}
                 {elfPath && <button className="btn-sm btn-secondary" onClick={() => loadVariablesWithCache(true)} disabled={variableTreeLoading}>{t.reloadVariables}</button>}
                 <button className="settings-close" onClick={() => setVariablePickerOpen(false)}>&times;</button>
@@ -6335,7 +6563,17 @@ function App() {
                     )}
                   </div>
                   <div className="variable-picker-footer">
-                    <span>{t.doubleClickToAdd}</span>
+                    <span style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}>
+                      <span style={{fontSize:"0.72em",color:"var(--muted)"}}>
+                        {symbolLoadSource === "cache" ? "💾" : symbolLoadSource === "offline-gdb" ? "🔌" : symbolLoadSource === "nm-fallback" ? "📦" : symbolLoadSource === "runtime-gdb" || symbolLoadSource === "fallback-runtime" ? "⚡" : symbolLoadSource === "error" ? "❌" : "·"} {t.doubleClickToAdd}
+                      </span>
+                      <span style={{fontSize:"0.68em",color:"var(--muted)"}}>
+                        {symbolCacheStats.variables > 0 && <>{symbolCacheStats.variables} vars</>}
+                        {symbolCacheStats.typeInfo > 0 && <> · {symbolCacheStats.typeInfo} types</>}
+                        {symbolCacheStats.expanded > 0 && <> · {symbolCacheStats.expanded} expanded</>}
+                      </span>
+                      {elfPath && <button className="btn-sm btn-secondary" style={{fontSize:"0.68em",padding:"2px 6px"}} onClick={() => loadVariablesWithCache(true)} disabled={variableTreeLoading} title={language==="zh"?"重建缓存":"Rebuild Cache"}>{language==="zh"?"重建":"Rebuild"}</button>}
+                    </span>
                   </div>
                 </div>
 
