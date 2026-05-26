@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
@@ -258,6 +258,7 @@ interface GdbTypeInfo {
 interface GdbVariableSymbol {
   name: string;
   sourceFile: string;
+  sourcePath?: string | null;
   declaration: string;
   typeText?: string | null;
   expression: string;
@@ -293,11 +294,22 @@ interface GdbExpandExpressionResult {
   error?: string | null;
 }
 
+interface SourceFileTreeNode {
+  id: string;
+  name: string;
+  fullPath?: string;
+  displayPath?: string;
+  isFile: boolean;
+  count: number;
+  children: SourceFileTreeNode[];
+}
+
 interface VariableTreeNode {
   id: string;
   name: string;
   expression: string;
   sourceFile: string;
+  sourcePath?: string | null;
   typeName?: string | null;
   valueTypeHint?: string | null;
   drawable: boolean;
@@ -919,6 +931,71 @@ function LivePlotCanvas({
   );
 }
 
+// ── Source File Tree Item Component ──────────────────────────────────────
+
+function SourceFileTreeItem({
+  node,
+  depth,
+  selectedKey,
+  collapsedDirs,
+  onToggleDir,
+  onSelectFile,
+  normalizeKey,
+}: {
+  node: SourceFileTreeNode;
+  depth: number;
+  selectedKey: string;
+  collapsedDirs: Record<string, boolean>;
+  onToggleDir: (id: string) => void;
+  onSelectFile: (sourceKey: string) => void;
+  normalizeKey: (key: string | null | undefined) => string;
+}) {
+  const collapsed = collapsedDirs[node.id] === true;
+
+  if (node.isFile) {
+    const active = normalizeKey(node.fullPath) === selectedKey;
+    return (
+      <button
+        className={`variable-source-tree-item file${active ? " active" : ""}`}
+        style={{ paddingLeft: 10 + Math.max(0, depth - 1) * 14 }}
+        onClick={() => node.fullPath && onSelectFile(node.fullPath)}
+        title={node.fullPath}
+      >
+        <span className="source-tree-spacer">•</span>
+        <span className="source-tree-name">{node.name}</span>
+        <span className="source-tree-count">{node.count}</span>
+      </button>
+    );
+  }
+
+  return (
+    <div className="variable-source-tree-dir">
+      <button
+        className="variable-source-tree-item dir"
+        style={{ paddingLeft: 10 + Math.max(0, depth - 1) * 14 }}
+        onClick={() => onToggleDir(node.id)}
+        title={node.name}
+      >
+        <span className="source-tree-toggle">{collapsed ? "▸" : "▾"}</span>
+        <span className="source-tree-name">{node.name}</span>
+        <span className="source-tree-count">{node.count}</span>
+      </button>
+      {!collapsed && node.children.map((child: SourceFileTreeNode) => (
+        <SourceFileTreeItem
+          key={child.id}
+          node={child}
+          depth={depth + 1}
+          selectedKey={selectedKey}
+          collapsedDirs={collapsedDirs}
+          onToggleDir={onToggleDir}
+          onSelectFile={onSelectFile}
+          normalizeKey={normalizeKey}
+        />
+      ))}
+    </div>
+  );
+}
+
 // ── Variable Tree Item Component ─────────────────────────────────────────
 
 function VariableTreeItem({
@@ -976,7 +1053,7 @@ function VariableTreeItem({
               style={{ fontSize: "0.68em", height: "20px", padding: "0 5px" }}
               onClick={(e) => { e.stopPropagation(); onAdd(node); }}
             >
-              +
+              Add
             </button>
           )}
           {hasChildren && !node.loadedChildren && !node.loadingChildren && (
@@ -985,7 +1062,16 @@ function VariableTreeItem({
               style={{ fontSize: "0.68em", height: "20px", padding: "0 5px" }}
               onClick={(e) => { e.stopPropagation(); onExpand(node.id); }}
             >
-              Load
+              Expand
+            </button>
+          )}
+          {hasChildren && node.loadedChildren && (
+            <button
+              className="btn-sm btn-secondary"
+              style={{ fontSize: "0.68em", height: "20px", padding: "0 5px" }}
+              onClick={(e) => { e.stopPropagation(); onExpand(node.id); }}
+            >
+              {isExpanded ? "▾" : "▸"}
             </button>
           )}
         </div>
@@ -1125,6 +1211,41 @@ function App() {
       drawable: "可绘图",
       expandable: "可展开",
       leafVariable: "叶子变量",
+      commandPalette: "命令面板",
+      searchCommands: "搜索命令",
+      agentBridge: "Agent 桥接",
+      enableAgentBridge: "启用 Agent 桥接",
+      snapshotPath: "快照路径",
+      snapshotInterval: "快照间隔 (ms)",
+      writeOnce: "写入一次",
+      lastWrite: "上次写入",
+      copyAgentPrompt: "复制 Agent Prompt",
+      agentPromptCopied: "Agent Prompt 已复制",
+      agentSnapshotWritten: "Agent 快照已写入",
+      debugSnapshot: "调试快照",
+      copyJson: "复制 JSON",
+      saveJson: "保存 JSON",
+      refresh: "刷新",
+      noErrors: "暂无错误",
+      sessionMarker: "会话标记",
+      addMarker: "添加标记",
+      markerLabel: "标记名称",
+      groupMode: "分组",
+      flat: "平铺",
+      prefix: "前缀",
+      globalGroup: "全局",
+      includeSystemFiles: "包含系统库",
+      sourcePath: "源文件路径",
+      rawDeclaration: "原始声明",
+      rawPtype: "原始 ptype",
+      noWatchVariables: "暂无监视变量",
+      commandPaletteHint: "输入命令或功能名称",
+      commandPaletteFooter: "↑↓ 导航 · Enter 执行 · Esc 关闭",
+      showGroup: "显示",
+      hideGroup: "隐藏",
+      unknownSource: "未知文件",
+      variablesInFile: "个变量",
+      projectRoot: "工程根目录",
     },
     en: {
       connection: "Connection", addWatch: "Add Watch", watchVariables: "Watch Variables",
@@ -1233,6 +1354,41 @@ function App() {
       drawable: "Drawable",
       expandable: "Expandable",
       leafVariable: "Leaf Variable",
+      commandPalette: "Command Palette",
+      searchCommands: "Search commands",
+      agentBridge: "Agent Bridge",
+      enableAgentBridge: "Enable Agent Bridge",
+      snapshotPath: "Snapshot Path",
+      snapshotInterval: "Snapshot Interval (ms)",
+      writeOnce: "Write Once",
+      lastWrite: "Last Write",
+      copyAgentPrompt: "Copy Agent Prompt",
+      agentPromptCopied: "Agent Prompt copied",
+      agentSnapshotWritten: "Agent snapshot written",
+      debugSnapshot: "Debug Snapshot",
+      copyJson: "Copy JSON",
+      saveJson: "Save JSON",
+      refresh: "Refresh",
+      noErrors: "No errors",
+      sessionMarker: "Session Marker",
+      addMarker: "Add Marker",
+      markerLabel: "Marker Label",
+      groupMode: "Group",
+      flat: "Flat",
+      prefix: "Prefix",
+      globalGroup: "Global",
+      includeSystemFiles: "Include system files",
+      sourcePath: "Source Path",
+      rawDeclaration: "Raw Declaration",
+      rawPtype: "Raw ptype",
+      noWatchVariables: "No watch variables",
+      commandPaletteHint: "Type a command or feature name",
+      commandPaletteFooter: "↑↓ Navigate · Enter Run · Esc Close",
+      showGroup: "Show",
+      hideGroup: "Hide",
+      unknownSource: "Unknown",
+      variablesInFile: "vars",
+      projectRoot: "Project Root",
     },
   };
   const t = i18n[language];
@@ -1787,7 +1943,7 @@ function App() {
 
   // ── Variable Picker state ───────────────────────────────────────────────
   const [variablePickerOpen, setVariablePickerOpen] = useState(false);
-  const [variableSourceFiles, setVariableSourceFiles] = useState<string[]>([]);
+  const [_variableSourceFiles, setVariableSourceFiles] = useState<string[]>([]);
   const [selectedSourceFile, setSelectedSourceFile] = useState<string>("all");
   const [variableTree, setVariableTree] = useState<VariableTreeNode[]>([]);
   const [variableTreeLoading, setVariableTreeLoading] = useState(false);
@@ -1795,6 +1951,90 @@ function App() {
   const [variableSearch, setVariableSearch] = useState("");
   const [expandedVariableIds, setExpandedVariableIds] = useState<Record<string, boolean>>({});
   const [selectedVariableNodeId, setSelectedVariableNodeId] = useState<string | null>(null);
+  const [collapsedVariableFileGroups, setCollapsedVariableFileGroups] = useState<Record<string, boolean>>({});
+  const [collapsedSourceDirs, setCollapsedSourceDirs] = useState<Record<string, boolean>>({});
+
+  // ── Variable Picker resizable pane widths ───────────────────────────────
+  const [pickerLeftWidth, setPickerLeftWidth] = useState<number>(() => {
+    try { return Number(localStorage.getItem("octolink.pickerLeftWidth")) || 280; } catch { return 280; }
+  });
+  const [pickerRightWidth, setPickerRightWidth] = useState<number>(() => {
+    try { return Number(localStorage.getItem("octolink.pickerRightWidth")) || 300; } catch { return 300; }
+  });
+  const pickerLeftRef = useRef(pickerLeftWidth);
+  const pickerRightRef = useRef(pickerRightWidth);
+  useEffect(() => { pickerLeftRef.current = pickerLeftWidth; }, [pickerLeftWidth]);
+  useEffect(() => { pickerRightRef.current = pickerRightWidth; }, [pickerRightWidth]);
+
+  const handlePickerResizerDown = useCallback((side: "left" | "right") => (e: React.PointerEvent) => {
+    const resizer = e.currentTarget as HTMLElement;
+    resizer.setPointerCapture(e.pointerId);
+    resizer.classList.add("active");
+    const startX = e.clientX;
+    const startWidth = side === "left" ? pickerLeftRef.current : pickerRightRef.current;
+    const minW = side === "left" ? 220 : 260;
+    const maxW = 500;
+
+    const onMove = (ev: PointerEvent) => {
+      const delta = ev.clientX - startX;
+      const newWidth = side === "left" ? startWidth + delta : startWidth - delta;
+      const clamped = Math.max(minW, Math.min(maxW, Math.round(newWidth)));
+      if (side === "left") {
+        pickerLeftRef.current = clamped;
+        setPickerLeftWidth(clamped);
+      } else {
+        pickerRightRef.current = clamped;
+        setPickerRightWidth(clamped);
+      }
+    };
+
+    const onUp = () => {
+      resizer.classList.remove("active");
+      resizer.removeEventListener("pointermove", onMove);
+      resizer.removeEventListener("pointerup", onUp);
+      resizer.removeEventListener("pointercancel", onUp);
+      localStorage.setItem("octolink.pickerLeftWidth", String(pickerLeftRef.current));
+      localStorage.setItem("octolink.pickerRightWidth", String(pickerRightRef.current));
+    };
+
+    resizer.addEventListener("pointermove", onMove);
+    resizer.addEventListener("pointerup", onUp);
+    resizer.addEventListener("pointercancel", onUp);
+  }, []);
+
+  // ── Command Palette state ────────────────────────────────────────────────
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [commandQuery, setCommandQuery] = useState("");
+  const [commandSelectedIdx, setCommandSelectedIdx] = useState(0);
+
+  // ── Agent Bridge state ───────────────────────────────────────────────────
+  const [agentBridgeOpen, setAgentBridgeOpen] = useState(false);
+  const [agentBridgeEnabled, setAgentBridgeEnabled] = useState(() => {
+    return localStorage.getItem("octolink.agentBridgeEnabled") === "true";
+  });
+  const [agentSnapshotPath, setAgentSnapshotPath] = useState(() => {
+    return localStorage.getItem("octolink.agentSnapshotPath") || "";
+  });
+  const [agentSnapshotIntervalMs, setAgentSnapshotIntervalMs] = useState(() => {
+    return Number(localStorage.getItem("octolink.agentSnapshotIntervalMs") || "1000");
+  });
+  const [agentLastWriteMs, setAgentLastWriteMs] = useState<number | null>(null);
+  const [agentBridgeError, setAgentBridgeError] = useState("");
+  useEffect(() => { localStorage.setItem("octolink.agentBridgeEnabled", String(agentBridgeEnabled)); }, [agentBridgeEnabled]);
+  useEffect(() => { localStorage.setItem("octolink.agentSnapshotPath", agentSnapshotPath); }, [agentSnapshotPath]);
+  useEffect(() => { localStorage.setItem("octolink.agentSnapshotIntervalMs", String(agentSnapshotIntervalMs)); }, [agentSnapshotIntervalMs]);
+
+  // ── Debug Snapshot state ─────────────────────────────────────────────────
+  const [debugSnapshotOpen, setDebugSnapshotOpen] = useState(false);
+  const [debugSnapshotTab, setDebugSnapshotTab] = useState<"json" | "prompt" | "errors" | "watch">("json");
+
+  // ── Watch Group state ────────────────────────────────────────────────────
+  type WatchGroupMode = "flat" | "prefix";
+  const [watchGroupMode, setWatchGroupMode] = useState<WatchGroupMode>(() => {
+    return (localStorage.getItem("octolink.watchGroupMode") as WatchGroupMode) || "prefix";
+  });
+  const [collapsedWatchGroups, setCollapsedWatchGroups] = useState<Record<string, boolean>>({});
+  useEffect(() => { localStorage.setItem("octolink.watchGroupMode", watchGroupMode); }, [watchGroupMode]);
 
   // ── UI collapse state ───────────────────────────────────────────────────
   const [showLogs, setShowLogs] = useState(false);
@@ -2379,32 +2619,39 @@ function App() {
     setChartVersion((v) => v + 1);
   }
 
-  function setAllVariablesVisible(visible: boolean) {
+  function setVariablesPlotVisible(ids: string[], visible: boolean) {
+    if (ids.length === 0) return;
     setChartVisibleIds((prev) => {
       const next = { ...prev };
-      for (const v of watchVars) next[v.id] = visible;
+      for (const id of ids) next[id] = visible;
       return next;
     });
     setPlotChannelConfig((prev) => {
       const next = { ...prev };
-      for (let i = 0; i < watchVars.length; i++) {
-        const v = watchVars[i];
-        const existing = next[v.id];
-        if (existing) {
-          next[v.id] = { ...existing, visible };
-        } else {
-          next[v.id] = {
-            visible,
-            color: CHART_COLORS[i % CHART_COLORS.length],
-            lineWidth: 1.5,
-            yMode: "auto",
-            yScale: 1,
-          };
-        }
+      for (const id of ids) {
+        const idx = watchVars.findIndex((v) => v.id === id);
+        const existing = next[id];
+        next[id] = {
+          visible,
+          color: existing?.color ?? CHART_COLORS[Math.max(0, idx) % CHART_COLORS.length],
+          lineWidth: existing?.lineWidth ?? 1.5,
+          yMode: existing?.yMode ?? "auto",
+          yMin: existing?.yMin,
+          yMax: existing?.yMax,
+          yScale: existing?.yScale ?? 1,
+        };
       }
       return next;
     });
     setChartVersion((v) => v + 1);
+  }
+
+  function setGroupPlotVisible(vars: WatchVariable[], visible: boolean) {
+    setVariablesPlotVisible(vars.map((v) => v.id), visible);
+  }
+
+  function setAllVariablesVisible(visible: boolean) {
+    setVariablesPlotVisible(watchVars.map((v) => v.id), visible);
   }
 
   function clearAllWatchValues() {
@@ -2611,32 +2858,55 @@ function App() {
 
   // ── Variable Picker helpers ─────────────────────────────────────────────
 
+  function isInvalidVariableNode(node: VariableTreeNode): boolean {
+    const name = node.name.trim();
+    const expr = node.expression.trim();
+    if (!name || !expr) return true;
+    if (name === "File" || expr === "File") return true;
+    if (name.endsWith("variables:") || expr.endsWith("variables:")) return true;
+    if (expr.startsWith("/") || expr.startsWith("\\")) return true;
+    if (expr.includes("gnu-tools") || expr.includes("newlib") || expr.includes("arm-none-eabi")) return true;
+    return false;
+  }
+
   async function loadGlobalVariables() {
     setVariableTreeLoading(true);
     setVariableTreeError("");
     try {
       const result = await invoke<GdbListVariablesResult>("gdb_list_global_variables", {
-        request: { includeStatic: true, includeFunctions: false, maxVariables: 5000 },
+        request: { includeStatic: true, includeFunctions: false, maxVariables: 5000, includeSystemFiles: false },
       });
       if (!result.success) {
         setVariableTreeError(result.error || "Failed to list variables");
         return;
       }
-      setVariableSourceFiles(["all", ...result.sourceFiles]);
-      const nodes: VariableTreeNode[] = result.variables.map((v) => ({
-        id: `var:${v.sourceFile}:${v.expression}`,
-        name: v.name,
-        expression: v.expression,
-        sourceFile: v.sourceFile,
-        typeName: v.typeText || null,
-        valueTypeHint: null,
-        drawable: true,
-        expandable: true,
-        loadedChildren: false,
-        loadingChildren: false,
-        children: [],
-        raw: v,
-      }));
+      const backendSourceFiles = uniqueSourceKeys(result.sourceFiles);
+      setVariableSourceFiles(backendSourceFiles);
+      const nodes: VariableTreeNode[] = result.variables
+        .filter((v) => {
+          if (!v.name || !v.expression) return false;
+          if (v.expression.startsWith("/") || v.expression.startsWith("\\")) return false;
+          if (v.expression.includes("gnu-tools") || v.expression.includes("newlib")) return false;
+          return true;
+        })
+        .map((v) => {
+          const sourceKey = getVariableSymbolSourceKey(v);
+          return {
+            id: `var:${sourceKey}:${v.expression}`,
+            name: v.name,
+            expression: v.expression,
+            sourceFile: v.sourceFile || "unknown",
+            sourcePath: v.sourcePath || null,
+            typeName: v.typeText || null,
+            valueTypeHint: null,
+            drawable: true,
+            expandable: true,
+            loadedChildren: false,
+            loadingChildren: false,
+            children: [],
+            raw: v,
+          };
+        });
       setVariableTree(nodes);
     } catch (e) {
       setVariableTreeError(String(e));
@@ -2685,11 +2955,13 @@ function App() {
         setVariableTree((prev) => updateNodeInTree(prev, nodeId, (n) => ({ ...n, loadingChildren: false })));
         return;
       }
+      const parentNodeSourceKey = getVariableNodeSourceKey(node);
       const childNodes: VariableTreeNode[] = result.children.map((c) => ({
-        id: `var:${node.sourceFile}:${c.expression}`,
+        id: `var:${parentNodeSourceKey}:${c.expression}`,
         name: c.name,
         expression: c.expression,
         sourceFile: node.sourceFile,
+        sourcePath: node.sourcePath || null,
         typeName: c.typeName || null,
         valueTypeHint: c.valueTypeHint || null,
         drawable: c.drawable,
@@ -2729,16 +3001,529 @@ function App() {
   }
 
   function getFilteredVariableTree(): VariableTreeNode[] {
-    let filtered = variableTree;
-    if (selectedSourceFile !== "all") {
-      filtered = filtered.filter((n) => n.sourceFile === selectedSourceFile);
+    let filtered = variableTree.filter((n) => !isInvalidVariableNode(n));
+    const selectedKey = normalizeSourceKey(selectedSourceFile);
+    if (selectedKey !== "all") {
+      filtered = filtered.filter((n) => normalizeSourceKey(getVariableNodeSourceKey(n)) === selectedKey);
     }
     if (variableSearch.trim()) {
       const q = variableSearch.toLowerCase();
-      filtered = filtered.filter((n) => n.name.toLowerCase().includes(q) || n.expression.toLowerCase().includes(q));
+      filtered = filtered.filter((n) =>
+        n.name.toLowerCase().includes(q)
+        || n.expression.toLowerCase().includes(q)
+        || (n.sourceFile || "").toLowerCase().includes(q)
+        || (n.sourcePath || "").toLowerCase().includes(q)
+      );
     }
     return filtered;
   }
+
+  function normalizeSourceKey(key: string | null | undefined): string {
+    if (!key) return "unknown";
+    const trimmed = key.trim();
+    if (!trimmed) return "unknown";
+    if (trimmed === "all" || trimmed === t.allFiles) return "all";
+    return trimmed;
+  }
+
+  function getVariableNodeSourceKey(node: VariableTreeNode): string {
+    return node.sourcePath || node.sourceFile || "unknown";
+  }
+
+  function getVariableSymbolSourceKey(v: GdbVariableSymbol): string {
+    return v.sourcePath || v.sourceFile || "unknown";
+  }
+
+  // getNodeSourceKey alias removed — use getVariableNodeSourceKey directly
+
+  function displaySourceFileName(pathOrName: string): string {
+    const key = normalizeSourceKey(pathOrName);
+    if (key === "all") return t.allFiles;
+    if (key === "unknown") return t.unknownSource;
+    const normalized = key.replace(/\\/g, "/");
+    const parts = normalized.split("/").filter(Boolean);
+    if (parts.length === 0) return key;
+    if (parts.length >= 3) return `${parts[parts.length - 3]}/${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
+    if (parts.length >= 2) return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
+    return parts[0];
+  }
+
+  function uniqueSourceKeys(keys: string[]): string[] {
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const raw of keys) {
+      const key = normalizeSourceKey(raw);
+      if (key === "unknown" || key === "all") continue;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push(key);
+    }
+    return result;
+  }
+
+  function getBaseName(path: string): string {
+    const normalized = path.replace(/\\/g, "/");
+    const parts = normalized.split("/").filter(Boolean);
+    return parts[parts.length - 1] || path;
+  }
+
+  function hasPathSeparator(path: string): boolean {
+    return path.includes("/") || path.includes("\\");
+  }
+
+  function dedupeAndDropBasenameDuplicates(keys: string[]): string[] {
+    const normalized = keys
+      .map(normalizeSourceKey)
+      .filter((k) => k && k !== "unknown" && k !== "all");
+    const unique = Array.from(new Set(normalized));
+    const fullLikeKeys = unique.filter(hasPathSeparator);
+    const fullBasenames = new Set(fullLikeKeys.map(getBaseName));
+    return unique
+      .filter((key) => {
+        if (hasPathSeparator(key)) return true;
+        return !fullBasenames.has(getBaseName(key));
+      })
+      .sort((a, b) => a.localeCompare(b));
+  }
+
+  // ── Path normalization & project root inference ─────────────────────────
+
+  function normalizeFsPath(path: string): string {
+    return path.replace(/\\/g, "/").replace(/\/+/g, "/");
+  }
+
+  function splitPath(path: string): string[] {
+    return normalizeFsPath(path).split("/").filter(Boolean);
+  }
+
+  function longestCommonPrefix(partsList: string[][]): string[] {
+    if (partsList.length === 0) return [];
+    const prefix: string[] = [];
+    for (let i = 0; ; i++) {
+      const first = partsList[0][i];
+      if (!first) break;
+      if (partsList.every((parts) => parts[i] === first)) {
+        prefix.push(first);
+      } else {
+        break;
+      }
+    }
+    return prefix;
+  }
+
+  function inferProjectRootFromSourceKeys(sourceKeys: string[]): string {
+    const valid = sourceKeys
+      .filter((k) => k !== "all" && k !== "unknown")
+      .map(normalizeFsPath)
+      .filter((p) => p.includes("/"));
+
+    if (valid.length === 0) return "";
+
+    const partsList = valid.map(splitPath);
+    let prefix = longestCommonPrefix(partsList);
+
+    // Don't eat meaningful project directories
+    const rootMarkers = new Set([
+      "Core", "User", "Drivers", "Middlewares", "USB_DEVICE",
+      "CommonTables", "Src", "task", "bsp", "components",
+      "application", "Application",
+    ]);
+
+    while (prefix.length > 0 && rootMarkers.has(prefix[prefix.length - 1])) {
+      prefix = prefix.slice(0, -1);
+    }
+
+    return prefix.join("/");
+  }
+
+  function getSourceDisplayPath(sourceKey: string, projectRoot: string): string {
+    const key = normalizeFsPath(normalizeSourceKey(sourceKey));
+    const root = normalizeFsPath(projectRoot);
+
+    if (key === "all") return t.allFiles;
+    if (key === "unknown") return t.unknownSource;
+
+    let relative = key;
+
+    if (root && key.toLowerCase().startsWith(root.toLowerCase() + "/")) {
+      relative = key.slice(root.length + 1);
+    }
+
+    // If no common root, try truncating from known project markers
+    const markers = [
+      "/Core/", "/User/", "/Drivers/", "/Middlewares/",
+      "/USB_DEVICE/", "/CommonTables/", "/Src/", "/task/",
+      "/bsp/", "/components/", "/application/", "/Application/",
+    ];
+
+    for (const marker of markers) {
+      const idx = relative.indexOf(marker);
+      if (idx >= 0) {
+        relative = relative.slice(idx + 1);
+        break;
+      }
+    }
+
+    // If still too long, keep only last 5 segments
+    const parts = relative.split("/").filter(Boolean);
+    if (parts.length > 5) {
+      relative = parts.slice(-5).join("/");
+    }
+
+    return relative || key;
+  }
+
+  function basenamePath(path: string): string {
+    const parts = normalizeFsPath(path).split("/").filter(Boolean);
+    return parts[parts.length - 1] || path;
+  }
+
+  // (stripProjectPrefix removed — all call sites now use getSourceDisplayPath with explicit projectRoot)
+
+  // ── Source File Tree builder ───────────────────────────────────────────
+
+  // (SourceFileTreeNode interface is defined at the top level near VariableTreeNode)
+
+  function buildSourceFileTree(sourceKeys: string[], nodes: VariableTreeNode[], projectRoot: string): SourceFileTreeNode[] {
+    const root: SourceFileTreeNode = { id: "root", name: "root", isFile: false, count: 0, children: [] };
+    const countByKey = new Map<string, number>();
+    for (const node of nodes) {
+      const key = getVariableNodeSourceKey(node);
+      countByKey.set(key, (countByKey.get(key) || 0) + 1);
+    }
+
+    for (const sourceKey of sourceKeys) {
+      if (sourceKey === "all" || sourceKey === "unknown") continue;
+      const displayPath = getSourceDisplayPath(sourceKey, projectRoot);
+      const parts = displayPath.split("/").filter(Boolean);
+      if (parts.length === 0) continue;
+
+      let cur = root;
+      let currentDisplayId = "";
+      for (let i = 0; i < parts.length; i++) {
+        const part = parts[i];
+        const isFile = i === parts.length - 1;
+        currentDisplayId = currentDisplayId ? `${currentDisplayId}/${part}` : part;
+        const childId = isFile
+          ? `file:${sourceKey}`
+          : `dir:${currentDisplayId}`;
+        let child = cur.children.find((c) => c.id === childId);
+        if (!child) {
+          child = {
+            id: childId,
+            name: part,
+            fullPath: isFile ? sourceKey : undefined,
+            displayPath: isFile ? displayPath : currentDisplayId,
+            isFile,
+            count: isFile ? (countByKey.get(sourceKey) || 0) : 0,
+            children: [],
+          };
+          cur.children.push(child);
+        }
+        cur = child;
+      }
+    }
+
+    function sortTree(node: SourceFileTreeNode) {
+      node.children.sort((a, b) => {
+        if (a.isFile !== b.isFile) return a.isFile ? 1 : -1;
+        return a.name.localeCompare(b.name);
+      });
+      node.children.forEach(sortTree);
+    }
+    function accumulateCount(node: SourceFileTreeNode): number {
+      if (node.isFile) return node.count;
+      node.count = node.children.reduce((sum, child) => sum + accumulateCount(child), 0);
+      return node.count;
+    }
+
+    sortTree(root);
+    accumulateCount(root);
+    return root.children;
+  }
+
+  function getGroupedVariableTree(projectRoot: string): Record<string, VariableTreeNode[]> {
+    const nodes = getFilteredVariableTree();
+    const groups: Record<string, VariableTreeNode[]> = {};
+    for (const node of nodes) {
+      const key = normalizeSourceKey(getVariableNodeSourceKey(node));
+      if (key === "unknown") continue;
+      if (!groups[key]) groups[key] = [];
+      groups[key].push(node);
+    }
+    return Object.fromEntries(
+      Object.entries(groups).sort(([a], [b]) => getSourceDisplayPath(a, projectRoot).localeCompare(getSourceDisplayPath(b, projectRoot)))
+    );
+  }
+
+  const sourceFilesForSidebar: string[] = (() => {
+    const fromNodes = variableTree
+      .filter((n) => !isInvalidVariableNode(n))
+      .map(getVariableNodeSourceKey)
+      .map(normalizeSourceKey)
+      .filter((sf) => sf !== "unknown" && sf !== "all");
+    const cleaned = dedupeAndDropBasenameDuplicates(fromNodes);
+    return ["all", ...cleaned];
+  })();
+
+  const projectRootForVariablePicker = useMemo(() => {
+    return inferProjectRootFromSourceKeys(sourceFilesForSidebar.filter((k) => k !== "all"));
+  }, [sourceFilesForSidebar]);
+
+  const sourceFileTree = buildSourceFileTree(
+    sourceFilesForSidebar.filter((k) => k !== "all"),
+    variableTree.filter((n) => !isInvalidVariableNode(n)),
+    projectRootForVariablePicker
+  );
+
+  // Reset selectedSourceFile if it's no longer in the sidebar list
+  useEffect(() => {
+    const keys = new Set(sourceFilesForSidebar.map(normalizeSourceKey));
+    if (!keys.has(normalizeSourceKey(selectedSourceFile))) {
+      setSelectedSourceFile("all");
+    }
+  }, [sourceFilesForSidebar, selectedSourceFile]);
+
+  // ── Command Palette helpers ──────────────────────────────────────────────
+
+  const GROUP_ICONS: Record<string, string> = {
+    Device: "◉", Watch: "◇", Variables: "⧉", Plot: "⌁", Profile: "◆", Tools: "⚙",
+  };
+
+  function getFilteredCommandActions() {
+    const actions = getCommandActions();
+    if (!commandQuery.trim()) return actions;
+    const q = commandQuery.toLowerCase();
+    return actions.filter((a) =>
+      a.title.toLowerCase().includes(q)
+      || (a.subtitle || "").toLowerCase().includes(q)
+      || a.group.toLowerCase().includes(q)
+      || a.keywords.some((k) => k.includes(q))
+    );
+  }
+
+  function groupCommandActions(actions: CommandAction[]): Record<string, CommandAction[]> {
+    const groups: Record<string, CommandAction[]> = {};
+    for (const a of actions) {
+      if (!groups[a.group]) groups[a.group] = [];
+      groups[a.group].push(a);
+    }
+    return groups;
+  }
+
+  // ── Watch Group helpers ──────────────────────────────────────────────────
+
+  function getWatchGroupName(expr: string): string {
+    // ins_data.yaw -> ins_data
+    if (expr.includes(".")) return expr.split(".")[0];
+    // motor[0].speed -> motor[0]
+    const arrMatch = expr.match(/^(\w+\[\d+\])/);
+    if (arrMatch) return arrMatch[1];
+    return language === "zh" ? "全局" : "Global";
+  }
+
+  function getGroupedWatchVars() {
+    if (watchGroupMode === "flat") return null;
+    const groups: Record<string, typeof watchVars> = {};
+    const filtered = watchVars.filter((v) => !watchFilter || v.expression.toLowerCase().includes(watchFilter.toLowerCase()));
+    for (const v of filtered) {
+      const g = getWatchGroupName(v.expression);
+      if (!groups[g]) groups[g] = [];
+      groups[g].push(v);
+    }
+    return groups;
+  }
+
+  // ── Agent Bridge / Snapshot helpers ──────────────────────────────────────
+
+  function buildAgentSnapshot() {
+    const errors: string[] = [];
+    if (connectError) errors.push(`connect: ${connectError}`);
+    if (watchError) errors.push(`watch: ${watchError}`);
+    if (gdbError) errors.push(`gdb: ${gdbError}`);
+    if (ocdError) errors.push(`ocd: ${ocdError}`);
+    if (variableTreeError) errors.push(`variables: ${variableTreeError}`);
+    if (symbolsError) errors.push(`symbols: ${symbolsError}`);
+    if (agentBridgeError) errors.push(`agent: ${agentBridgeError}`);
+    for (const v of watchVars) {
+      if (v.error) errors.push(`${v.expression}: ${v.error}`);
+      if (v.last_error) errors.push(`${v.expression}: ${v.last_error}`);
+    }
+
+    const okCount = watchVars.filter((v) => !v.stale && !v.error && v.last_update_ms != null).length;
+    const staleCount = watchVars.filter((v) => v.stale).length;
+    const latestValues = watchVars.slice(0, 5).map((v) => {
+      const val = v.value ?? "?";
+      return `${v.expression}=${val}`;
+    }).join(", ");
+
+    return {
+      schemaVersion: 1 as const,
+      kind: "octolink.agentSnapshot" as const,
+      generatedAt: new Date().toISOString(),
+      profile: {
+        name: currentProfileName,
+        path: currentProfilePath,
+        dirty: profileDirty,
+      },
+      project: {
+        elfPath,
+        deviceProfile,
+        openocdCfgFile: ocdCfgFile,
+      },
+      target: {
+        openocdRunning: ocdStatus.running,
+        gdbRunning: gdbStatus.running,
+        gdbConnected: gdbStatus.connected_to_target,
+        targetState: gdbStatus.target_state,
+        targetReady: ocdStatus.target_ready,
+      },
+      watch: {
+        running: watchRunning,
+        mode: watchMode,
+        intervalMs: watchInterval,
+        variables: watchVars.map((v) => ({
+          expression: v.expression,
+          group: getWatchGroupName(v.expression),
+          valueType: v.value_type,
+          value: v.value ?? null,
+          numericValue: parseWatchNumericValue(v.value),
+          status: (v.stale ? "stale" : v.error ? "error" : v.last_update_ms != null ? "ok" : "unknown") as "ok" | "error" | "stale" | "unknown",
+          plotVisible: plotChannelConfig[v.id]?.visible ?? chartVisibleIds[v.id] === true,
+          successCount: v.success_count,
+          errorCount: v.error_count,
+          lastUpdateMs: v.last_update_ms ?? null,
+          lastError: v.last_error ?? null,
+        })),
+      },
+      plot: {
+        xMode: plotXMode,
+        yScaleMode: plotYScaleMode,
+        windowSec: chartWindowSec,
+        visibleCount: watchVars.filter((v) => chartVisibleIds[v.id] === true).length,
+      },
+      variablePicker: {
+        loadedVariables: variableTree.length,
+        selectedSourceFile,
+        search: variableSearch,
+      },
+      logs: {
+        recentGdb: gdbLogs.slice(-50),
+        recentOpenOcd: ocdLogs.slice(-50),
+      },
+      errors,
+      summary: `Target ${gdbStatus.running ? "running" : "stopped"}. GDB ${gdbStatus.connected_to_target ? "connected" : "disconnected"}. ${watchVars.length} watch variables. ${okCount} OK, ${staleCount} stale. ${latestValues}`,
+    };
+  }
+
+  function buildAgentPromptFromSnapshot(snapshot: ReturnType<typeof buildAgentSnapshot>): string {
+    const lines = [
+      "# OctoLink Debug Snapshot",
+      "",
+      `**Profile:** ${snapshot.profile.name}${snapshot.profile.dirty ? " (modified)" : ""}`,
+      `**ELF:** ${snapshot.project.elfPath}`,
+      `**Target:** ${snapshot.target.targetState} | OpenOCD ${snapshot.target.openocdRunning ? "running" : "stopped"} | GDB ${snapshot.target.gdbConnected ? "connected" : "disconnected"}`,
+      "",
+      "## Watch Variables",
+      ...snapshot.watch.variables.map((v) => `- ${v.expression} = ${v.value ?? "?"} [${v.status}] (${v.group})`),
+      "",
+      "## Summary",
+      snapshot.summary,
+    ];
+    if (snapshot.errors.length > 0) {
+      lines.push("", "## Errors", ...snapshot.errors.map((e) => `- ${e}`));
+    }
+    return lines.join("\n");
+  }
+
+  async function writeAgentSnapshot() {
+    if (!agentSnapshotPath) {
+      setAgentBridgeError("No snapshot path set");
+      return;
+    }
+    try {
+      const snapshot = buildAgentSnapshot();
+      await invoke("write_text_file", { path: agentSnapshotPath, contents: JSON.stringify(snapshot, null, 2) });
+      setAgentLastWriteMs(Date.now());
+      setAgentBridgeError("");
+    } catch (e) {
+      setAgentBridgeError(String(e));
+    }
+  }
+
+  // Agent Bridge auto-write interval
+  useEffect(() => {
+    if (!agentBridgeEnabled || !agentSnapshotPath) return;
+    const id = setInterval(writeAgentSnapshot, Math.max(250, agentSnapshotIntervalMs));
+    return () => clearInterval(id);
+  }, [agentBridgeEnabled, agentSnapshotPath, agentSnapshotIntervalMs, watchVars, gdbStatus, ocdStatus]);
+
+  // ── Command Palette ──────────────────────────────────────────────────────
+
+  interface CommandAction {
+    id: string;
+    title: string;
+    subtitle?: string;
+    group: string;
+    keywords: string[];
+    enabled: boolean;
+    run: () => void | Promise<void>;
+  }
+
+  function getCommandActions(): CommandAction[] {
+    return [
+      { id: "connect", title: t.connectToDevice, group: "Device", keywords: ["connect", "device", "openocd", "gdb"], enabled: true, run: connectToDevice },
+      { id: "disconnect", title: t.disconnect, group: "Device", keywords: ["disconnect", "stop"], enabled: ocdStatus.running || gdbStatus.running, run: disconnectDevice },
+      { id: "start-ocd", title: t.startOpenOcd, group: "Device", keywords: ["openocd", "start"], enabled: !ocdStatus.running, run: startOpenOcd },
+      { id: "stop-ocd", title: t.stopOpenOcd, group: "Device", keywords: ["openocd", "stop"], enabled: ocdStatus.running, run: stopOpenOcd },
+      { id: "start-gdb", title: t.startGdb, group: "Device", keywords: ["gdb", "start"], enabled: !gdbStatus.running, run: startGdb },
+      { id: "connect-gdb", title: t.connect, group: "Device", keywords: ["gdb", "connect"], enabled: gdbStatus.running && !gdbStatus.connected_to_target, run: connectToOpenOcd },
+      { id: "start-watch", title: t.startWatch, group: "Watch", keywords: ["watch", "start", "poll"], enabled: watchVars.length > 0 && !watchRunning && gdbStatus.connected_to_target, run: startWatchPolling },
+      { id: "stop-watch", title: t.stopWatch, group: "Watch", keywords: ["watch", "stop"], enabled: watchRunning, run: stopWatchPolling },
+      { id: "clear-history", title: t.clearHistory, group: "Watch", keywords: ["clear", "history"], enabled: true, run: clearChartHistory },
+      { id: "add-watch", title: t.addWatch, group: "Watch", keywords: ["add", "watch", "variable"], enabled: true, run: () => { const el = document.querySelector(".watch-input") as HTMLInputElement | null; if (el) el.focus(); } },
+      { id: "show-all", title: t.showAll, group: "Watch", keywords: ["show", "all", "visible"], enabled: true, run: () => setAllVariablesVisible(true) },
+      { id: "hide-all", title: t.hideAll, group: "Watch", keywords: ["hide", "all", "visible"], enabled: true, run: () => setAllVariablesVisible(false) },
+      { id: "var-picker", title: t.variablePicker, group: "Variables", keywords: ["variable", "picker", "browse", "global"], enabled: true, run: () => { setVariablePickerOpen(true); if (variableTree.length === 0 && gdbStatus.running) loadGlobalVariables(); } },
+      { id: "reload-vars", title: t.reloadVariables, group: "Variables", keywords: ["reload", "variables"], enabled: gdbStatus.running, run: loadGlobalVariables },
+      { id: "symbol-browser", title: t.symbolBrowser, group: "Variables", keywords: ["symbol", "browser", "nm"], enabled: true, run: () => { setSymbolBrowserOpen(true); if (symbols.length === 0) loadElfSymbols(); } },
+      { id: "export-csv", title: t.exportWatchDataCsv, group: "Plot", keywords: ["export", "csv", "data"], enabled: true, run: exportWatchDataCsv },
+      { id: "x-auto", title: `${t.xMode}: ${t.autoFit}`, group: "Plot", keywords: ["x", "mode", "auto", "fit"], enabled: true, run: () => setPlotXMode("auto_fit") },
+      { id: "x-rolling", title: `${t.xMode}: ${t.rollingWindow}`, group: "Plot", keywords: ["x", "mode", "rolling"], enabled: true, run: () => setPlotXMode("rolling") },
+      { id: "x-full", title: `${t.xMode}: ${t.fullHistory}`, group: "Plot", keywords: ["x", "mode", "full", "history"], enabled: true, run: () => setPlotXMode("full_history") },
+      { id: "y-global", title: `${t.yScaleMode}: ${t.globalScale}`, group: "Plot", keywords: ["y", "mode", "global"], enabled: true, run: () => setPlotYScaleMode("global") },
+      { id: "y-perchannel", title: `${t.yScaleMode}: ${t.perChannelScale}`, group: "Plot", keywords: ["y", "mode", "per", "channel"], enabled: true, run: () => setPlotYScaleMode("per_channel") },
+      { id: "y-stacked", title: `${t.yScaleMode}: ${t.stackedScale}`, group: "Plot", keywords: ["y", "mode", "stacked"], enabled: true, run: () => setPlotYScaleMode("stacked") },
+      { id: "new-profile", title: t.newProfile, group: "Profile", keywords: ["new", "profile"], enabled: true, run: newProfile },
+      { id: "open-profile", title: t.openProfile, group: "Profile", keywords: ["open", "profile"], enabled: true, run: openProfile },
+      { id: "save-profile", title: t.saveProfile, group: "Profile", keywords: ["save", "profile"], enabled: true, run: saveProfile },
+      { id: "save-profile-as", title: t.saveProfileAs, group: "Profile", keywords: ["save", "profile", "as"], enabled: true, run: saveProfileAs },
+      { id: "settings", title: t.settings, group: "Tools", keywords: ["settings", "config"], enabled: true, run: () => setSettingsOpen(true) },
+      { id: "dev-tools", title: t.developerTools, group: "Tools", keywords: ["dev", "tools", "debug"], enabled: true, run: () => setDevToolsOpen(true) },
+      { id: "debug-snapshot", title: t.debugSnapshot, group: "Tools", keywords: ["debug", "snapshot", "json"], enabled: true, run: () => setDebugSnapshotOpen(true) },
+      { id: "agent-bridge", title: t.agentBridge, group: "Tools", keywords: ["agent", "bridge", "snapshot"], enabled: true, run: () => setAgentBridgeOpen(true) },
+    ];
+  }
+
+  // Keyboard shortcut for Command Palette
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "k") {
+        e.preventDefault();
+        setCommandPaletteOpen((v) => !v);
+        setCommandQuery("");
+        setCommandSelectedIdx(0);
+      }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === "P") {
+        e.preventDefault();
+        setCommandPaletteOpen(true);
+        setCommandQuery("");
+        setCommandSelectedIdx(0);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   function removeWatch(id: string) {
     setWatchVars((prev) => prev.filter((v) => v.id !== id));
@@ -2849,9 +3634,14 @@ function App() {
             <button className={`menu-button${activeMenu === "view" ? " active" : ""}`} onClick={(e) => toggleMenu("view", e)}>{t.view}</button>
             {activeMenu === "view" && (
               <div className="menu-dropdown" onClick={(e) => e.stopPropagation()}>
+                <button className="menu-dropdown-item" onClick={() => { setCommandPaletteOpen(true); setActiveMenu(null); }}>{t.commandPalette}<span className="menu-shortcut">Ctrl+K</span></button>
+                <div className="menu-dropdown-divider" />
                 <button className="menu-dropdown-item" onClick={() => { setShowLogs((v) => !v); setActiveMenu(null); }}>{t.toggleConsole}</button>
                 <button className="menu-dropdown-item" onClick={() => { setDevToolsOpen(true); setActiveMenu(null); }}>{t.toggleDevTools}</button>
                 <button className="menu-dropdown-item" onClick={() => { setSymbolBrowserOpen(true); setActiveMenu(null); if (symbols.length === 0) loadElfSymbols(); }}>{t.symbolBrowser}</button>
+                <div className="menu-dropdown-divider" />
+                <button className="menu-dropdown-item" onClick={() => { setDebugSnapshotOpen(true); setActiveMenu(null); }}>{t.debugSnapshot}</button>
+                <button className="menu-dropdown-item" onClick={() => { setAgentBridgeOpen(true); setActiveMenu(null); }}>{t.agentBridge}</button>
               </div>
             )}
           </div>
@@ -3395,7 +4185,7 @@ function App() {
               </span>
             </div>
 
-            {/* Search and bulk actions */}
+            {/* Search, group mode, and bulk actions */}
             <div className="watch-sidebar-toolbar">
               <input
                 type="text"
@@ -3405,6 +4195,10 @@ function App() {
                 onChange={(e) => setWatchFilter(e.target.value)}
               />
               <div className="watch-bulk-actions">
+                <select className="watch-group-select" value={watchGroupMode} onChange={(e) => setWatchGroupMode(e.target.value as WatchGroupMode)}>
+                  <option value="flat">{t.flat}</option>
+                  <option value="prefix">{t.prefix}</option>
+                </select>
                 <button className="btn-sm btn-secondary" onClick={() => setAllVariablesVisible(true)} title={t.showAll}>{t.showAll}</button>
                 <button className="btn-sm btn-secondary" onClick={() => setAllVariablesVisible(false)} title={t.hideAll}>{t.hideAll}</button>
                 <button className="btn-sm btn-secondary" onClick={clearAllWatchValues} title={t.clearValues}>{t.clearValues}</button>
@@ -3412,38 +4206,72 @@ function App() {
             </div>
 
             <div className="watch-sidebar-list">
-              {watchVars.length === 0 && <p className="watch-hint" style={{ padding: "12px 16px" }}>{t.noVariablesAdded}</p>}
-              {watchVars
-                .filter((v) => !watchFilter || v.expression.toLowerCase().includes(watchFilter.toLowerCase()))
-                .map((v) => {
-                  const isPlotted = plotChannelConfig[v.id]?.visible ?? chartVisibleIds[v.id] === true;
-                  const statusBadge = v.stale ? "badge-stale"
-                    : v.last_update_ms == null ? "badge-neutral"
-                    : v.error ? "badge-missing"
-                    : "badge-ok";
-                  const statusLabel = v.stale ? "Stale"
-                    : v.last_update_ms == null ? "—"
-                    : v.error ? "ERR"
-                    : "OK";
-                  return (
-                    <div key={v.id} className={`watch-sidebar-item${selectedWatchId === v.id ? " active" : ""}`} onClick={() => setSelectedWatchId(v.id)}>
-                      <input type="checkbox" checked={isPlotted} onClick={(e) => e.stopPropagation()}
-                        onChange={(e) => { updatePlotChannelConfig(v.id, { visible: e.target.checked }); }} />
-                      <div className="watch-sidebar-main">
-                        <div className="watch-sidebar-expr">{v.expression}</div>
-                        <div className="watch-sidebar-meta">{v.value_type} · <span className={`badge ${statusBadge}`} style={{ fontSize: "0.85em" }}>{statusLabel}</span> · {v.success_count} {t.samples}</div>
+              {watchVars.length === 0 && <p className="watch-hint" style={{ padding: "12px 16px" }}>{t.noWatchVariables}</p>}
+              {watchGroupMode === "flat" ? (
+                /* Flat mode */
+                watchVars
+                  .filter((v) => !watchFilter || v.expression.toLowerCase().includes(watchFilter.toLowerCase()))
+                  .map((v) => {
+                    const isPlotted = plotChannelConfig[v.id]?.visible ?? chartVisibleIds[v.id] === true;
+                    const statusBadge = v.stale ? "badge-stale" : v.last_update_ms == null ? "badge-neutral" : v.error ? "badge-missing" : "badge-ok";
+                    const statusLabel = v.stale ? "Stale" : v.last_update_ms == null ? "—" : v.error ? "ERR" : "OK";
+                    return (
+                      <div key={v.id} className={`watch-sidebar-item${selectedWatchId === v.id ? " active" : ""}`} onClick={() => setSelectedWatchId(v.id)}>
+                        <input type="checkbox" checked={isPlotted} onClick={(e) => e.stopPropagation()} onChange={(e) => { updatePlotChannelConfig(v.id, { visible: e.target.checked }); }} />
+                        <div className="watch-sidebar-main">
+                          <div className="watch-sidebar-expr">{v.expression}</div>
+                          <div className="watch-sidebar-meta">{v.value_type} · <span className={`badge ${statusBadge}`} style={{ fontSize: "0.85em" }}>{statusLabel}</span> · {v.success_count} {t.samples}</div>
+                        </div>
+                        <div className="watch-sidebar-value">{v.value ?? "—"}</div>
+                        <button className="icon-action-button" onClick={(e) => { e.stopPropagation(); copyVariableName(v.expression); }} title={t.copy}>
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+                        </button>
+                        <button className="icon-danger-button" onClick={(e) => { e.stopPropagation(); removeWatch(v.id); }}>&times;</button>
                       </div>
-                      <div className="watch-sidebar-value">{v.value ?? "—"}</div>
-                      <button className="icon-action-button" onClick={(e) => { e.stopPropagation(); copyVariableName(v.expression); }} title={t.copy}>
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                          <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-                          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-                        </svg>
-                      </button>
-                      <button className="icon-danger-button" onClick={(e) => { e.stopPropagation(); removeWatch(v.id); }}>&times;</button>
-                    </div>
-                  );
-                })}
+                    );
+                  })
+              ) : (
+                /* Prefix group mode */
+                (() => {
+                  const groups = getGroupedWatchVars();
+                  if (!groups) return null;
+                  return Object.entries(groups).map(([groupName, vars]) => {
+                    const isCollapsed = collapsedWatchGroups[groupName] === true;
+                    return (
+                      <div key={groupName} className="watch-group">
+                        <div className="watch-group-header" onClick={() => setCollapsedWatchGroups((prev) => ({ ...prev, [groupName]: !prev[groupName] }))}>
+                          <span className="watch-group-toggle">{isCollapsed ? "▸" : "▾"}</span>
+                          <span className="watch-group-name">{groupName}</span>
+                          <span className="watch-group-count">{vars.length}</span>
+                          <div className="watch-group-actions" onClick={(e) => e.stopPropagation()}>
+                            <button className="watch-group-action-button" onClick={(e) => { e.stopPropagation(); setGroupPlotVisible(vars, true); }}>{t.showGroup}</button>
+                            <button className="watch-group-action-button" onClick={(e) => { e.stopPropagation(); setGroupPlotVisible(vars, false); }}>{t.hideGroup}</button>
+                          </div>
+                        </div>
+                        {!isCollapsed && vars.map((v) => {
+                          const isPlotted = plotChannelConfig[v.id]?.visible ?? chartVisibleIds[v.id] === true;
+                          const statusBadge = v.stale ? "badge-stale" : v.last_update_ms == null ? "badge-neutral" : v.error ? "badge-missing" : "badge-ok";
+                          const statusLabel = v.stale ? "Stale" : v.last_update_ms == null ? "—" : v.error ? "ERR" : "OK";
+                          return (
+                            <div key={v.id} className={`watch-sidebar-item watch-sidebar-item-grouped${selectedWatchId === v.id ? " active" : ""}`} onClick={() => setSelectedWatchId(v.id)}>
+                              <input type="checkbox" checked={isPlotted} onClick={(e) => e.stopPropagation()} onChange={(e) => { updatePlotChannelConfig(v.id, { visible: e.target.checked }); }} />
+                              <div className="watch-sidebar-main">
+                                <div className="watch-sidebar-expr">{v.expression.includes(".") ? v.expression.split(".").slice(1).join(".") : v.expression}</div>
+                                <div className="watch-sidebar-meta">{v.value_type} · <span className={`badge ${statusBadge}`} style={{ fontSize: "0.85em" }}>{statusLabel}</span></div>
+                              </div>
+                              <div className="watch-sidebar-value">{v.value ?? "—"}</div>
+                              <button className="icon-action-button" onClick={(e) => { e.stopPropagation(); copyVariableName(v.expression); }} title={t.copy}>
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+                              </button>
+                              <button className="icon-danger-button" onClick={(e) => { e.stopPropagation(); removeWatch(v.id); }}>&times;</button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  });
+                })()
+              )}
             </div>
           </div>
         </aside>
@@ -3659,7 +4487,7 @@ function App() {
             <div className="settings-header">
               <div>
                 <h2>{t.variablePicker}</h2>
-                <p style={{ margin: 0, fontSize: "0.75em", color: "var(--muted)", maxWidth: "600px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{elfPath}</p>
+                <p style={{ margin: 0, fontSize: "0.8em", color: "var(--muted)", maxWidth: "600px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{elfPath}</p>
               </div>
               <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                 <button className="btn-sm btn-secondary" onClick={() => { loadGlobalVariables(); }} disabled={variableTreeLoading || !gdbStatus.running}>
@@ -3674,25 +4502,48 @@ function App() {
                 <p>{t.requiresGdb}</p>
               </div>
             ) : (
-              <div className="variable-picker-layout">
+              <div className="variable-picker-layout" style={{ gridTemplateColumns: `${pickerLeftWidth}px 6px 1fr 6px ${pickerRightWidth}px` }}>
                 {/* Left: Source Files */}
                 <div className="variable-picker-sidebar">
                   <div className="variable-source-list">
-                    {variableSourceFiles.map((sf) => (
-                      <button
-                        key={sf}
-                        className={`variable-source-item${selectedSourceFile === sf ? " active" : ""}`}
-                        onClick={() => setSelectedSourceFile(sf)}
-                        title={sf}
-                      >
-                        {sf === "all" ? t.allFiles : sf}
-                      </button>
+                    {projectRootForVariablePicker && (
+                      <div className="variable-source-root">
+                        <span>{t.projectRoot}</span>
+                        <strong title={projectRootForVariablePicker}>
+                          {basenamePath(projectRootForVariablePicker) || "-"}
+                        </strong>
+                      </div>
+                    )}
+                    <button
+                      className={`variable-source-item all${normalizeSourceKey(selectedSourceFile) === "all" ? " active" : ""}`}
+                      onClick={() => setSelectedSourceFile("all")}
+                    >
+                      <span>{t.allFiles}</span>
+                      <span className="source-tree-count">{variableTree.filter(n => !isInvalidVariableNode(n)).length}</span>
+                    </button>
+                    {sourceFileTree.map((node) => (
+                      <SourceFileTreeItem
+                        key={node.id}
+                        node={node}
+                        depth={1}
+                        selectedKey={normalizeSourceKey(selectedSourceFile)}
+                        collapsedDirs={collapsedSourceDirs}
+                        onToggleDir={(id) => setCollapsedSourceDirs((prev) => ({ ...prev, [id]: !prev[id] }))}
+                        normalizeKey={normalizeSourceKey}
+                        onSelectFile={(sourceKey) => setSelectedSourceFile(normalizeSourceKey(sourceKey))}
+                      />
                     ))}
-                    {variableSourceFiles.length === 0 && !variableTreeLoading && (
+                    {sourceFilesForSidebar.length <= 1 && !variableTreeLoading && (
                       <div style={{ padding: 8, fontSize: "0.78em", color: "var(--muted)" }}>—</div>
                     )}
                   </div>
                 </div>
+
+                {/* Resizer: left | center */}
+                <div
+                  className="variable-picker-resizer"
+                  onPointerDown={handlePickerResizerDown("left")}
+                />
 
                 {/* Center: Variable Tree */}
                 <div className="variable-tree-panel">
@@ -3712,7 +4563,7 @@ function App() {
                       <div className="variable-tree-error">{variableTreeError}</div>
                     ) : getFilteredVariableTree().length === 0 ? (
                       <div className="variable-tree-empty">{variableTree.length === 0 ? t.requiresGdb : "No matching variables"}</div>
-                    ) : (
+                    ) : normalizeSourceKey(selectedSourceFile) !== "all" ? (
                       getFilteredVariableTree().map((node) => (
                         <VariableTreeItem
                           key={node.id}
@@ -3726,12 +4577,44 @@ function App() {
                           onDoubleClick={addVariableNodeToWatch}
                         />
                       ))
+                    ) : (
+                      Object.entries(getGroupedVariableTree(projectRootForVariablePicker)).map(([sourceFile, nodes]) => {
+                        const isCollapsed = collapsedVariableFileGroups[sourceFile] === true;
+                        return (
+                          <div key={sourceFile} className="variable-file-group">
+                            <div className="variable-file-group-header" onClick={() => setCollapsedVariableFileGroups((prev) => ({ ...prev, [sourceFile]: !prev[sourceFile] }))}>
+                              <span className="variable-file-group-toggle">{isCollapsed ? "▸" : "▾"}</span>
+                              <span className="variable-file-group-name" title={sourceFile}>{getSourceDisplayPath(sourceFile, projectRootForVariablePicker)}</span>
+                              <span className="variable-file-group-count">{nodes.length} {t.variablesInFile}</span>
+                            </div>
+                            {!isCollapsed && nodes.map((node) => (
+                              <VariableTreeItem
+                                key={node.id}
+                                node={node}
+                                depth={0}
+                                expandedIds={expandedVariableIds}
+                                selectedId={selectedVariableNodeId}
+                                onSelect={setSelectedVariableNodeId}
+                                onExpand={expandVariableNode}
+                                onAdd={addVariableNodeToWatch}
+                                onDoubleClick={addVariableNodeToWatch}
+                              />
+                            ))}
+                          </div>
+                        );
+                      })
                     )}
                   </div>
                   <div className="variable-picker-footer">
                     <span>{t.doubleClickToAdd}</span>
                   </div>
                 </div>
+
+                {/* Resizer: center | right */}
+                <div
+                  className="variable-picker-resizer"
+                  onPointerDown={handlePickerResizerDown("right")}
+                />
 
                 {/* Right: Detail */}
                 <div className="variable-detail-panel">
@@ -3744,10 +4627,19 @@ function App() {
                       <>
                         <div className="variable-detail-row"><span className="label">{t.expression}</span><span className="mono">{selNode.expression}</span></div>
                         {selNode.typeName && <div className="variable-detail-row"><span className="label">{t.type}</span><span className="mono">{selNode.typeName}</span></div>}
-                        <div className="variable-detail-row"><span className="label">{t.sourceFile}</span><span>{selNode.sourceFile}</span></div>
+                        <div className="variable-detail-row"><span className="label">{t.sourceFile}</span><span title={getVariableNodeSourceKey(selNode)}>{displaySourceFileName(getVariableNodeSourceKey(selNode))}</span></div>
+                        {selNode.raw && (selNode.raw as GdbVariableSymbol).sourcePath && (
+                          <div className="variable-detail-row"><span className="label">{t.sourcePath}</span><span className="mono variable-detail-mono-path" title={(selNode.raw as GdbVariableSymbol).sourcePath || ""}>{(selNode.raw as GdbVariableSymbol).sourcePath}</span></div>
+                        )}
                         <div className="variable-detail-row"><span className="label">{t.drawable}</span><span className={`badge ${selNode.drawable ? "badge-ok" : "badge-neutral"}`}>{selNode.drawable ? "Yes" : "No"}</span></div>
                         <div className="variable-detail-row"><span className="label">{t.expandable}</span><span className={`badge ${selNode.expandable ? "badge-ok" : "badge-neutral"}`}>{selNode.expandable ? "Yes" : "No"}</span></div>
                         {selNode.valueTypeHint && <div className="variable-detail-row"><span className="label">{t.addType}</span><span className="badge badge-accent">{selNode.valueTypeHint}</span></div>}
+                        {selNode.raw && (selNode.raw as GdbVariableSymbol).declaration && (
+                          <details style={{ marginTop: 6 }}>
+                            <summary style={{ fontSize: "0.72em", color: "var(--muted)", cursor: "pointer" }}>{t.rawDeclaration}</summary>
+                            <pre className="snapshot-json" style={{ maxHeight: 80, marginTop: 4, fontSize: "0.68em" }}>{(selNode.raw as GdbVariableSymbol).declaration}</pre>
+                          </details>
+                        )}
                         <div style={{ marginTop: 12, display: "flex", gap: 6 }}>
                           {selNode.expandable && (
                             <button className="btn-sm btn-secondary" onClick={() => expandVariableNode(selNode.id)}>
@@ -3767,6 +4659,170 @@ function App() {
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* ── Command Palette ────────────────────────────────────────── */}
+      {commandPaletteOpen && (() => {
+        const filtered = getFilteredCommandActions();
+        const clampedIdx = Math.min(commandSelectedIdx, Math.max(0, filtered.length - 1));
+        const grouped = groupCommandActions(filtered);
+        // Build flat index mapping for keyboard navigation
+        let globalIdx = 0;
+        return (
+          <div className="settings-backdrop" onClick={() => setCommandPaletteOpen(false)}>
+            <div className="command-palette-modal" onClick={(e) => e.stopPropagation()}>
+              <div className="command-palette-header">
+                <div>
+                  <h2>{t.commandPalette}</h2>
+                  <p>Ctrl+K / Ctrl+Shift+P</p>
+                </div>
+                <button className="settings-close" onClick={() => setCommandPaletteOpen(false)}>&times;</button>
+              </div>
+              <div className="command-palette-search-row">
+                <span className="command-palette-search-icon">⌘</span>
+                <input
+                  className="command-palette-input"
+                  type="text"
+                  placeholder={t.commandPaletteHint}
+                  value={commandQuery}
+                  onChange={(e) => { setCommandQuery(e.target.value); setCommandSelectedIdx(0); }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") { setCommandPaletteOpen(false); return; }
+                    if (e.key === "ArrowDown") { e.preventDefault(); setCommandSelectedIdx((i) => Math.min(i + 1, filtered.length - 1)); }
+                    if (e.key === "ArrowUp") { e.preventDefault(); setCommandSelectedIdx((i) => Math.max(i - 1, 0)); }
+                    if (e.key === "Enter" && filtered[clampedIdx]?.enabled) {
+                      filtered[clampedIdx].run();
+                      setCommandPaletteOpen(false);
+                    }
+                  }}
+                  autoFocus
+                />
+              </div>
+              <div className="command-palette-list">
+                {filtered.length === 0 && <div className="command-palette-empty">No matching commands</div>}
+                {Object.entries(grouped).map(([group, actions]) => (
+                  <div key={group} className="command-palette-section">
+                    <div className="command-palette-section-title">{group}</div>
+                    {actions.map((a) => {
+                      const idx = globalIdx++;
+                      return (
+                        <div
+                          key={a.id}
+                          className={`command-palette-item${idx === clampedIdx ? " active" : ""}${!a.enabled ? " disabled" : ""}`}
+                          onClick={() => { if (a.enabled) { a.run(); setCommandPaletteOpen(false); } }}
+                        >
+                          <span className="command-palette-icon">{GROUP_ICONS[group] || "●"}</span>
+                          <div className="command-palette-text">
+                            <span className="command-palette-title">{a.title}</span>
+                            {a.subtitle && <span className="command-palette-subtitle">{a.subtitle}</span>}
+                          </div>
+                          <span className="command-palette-tag">{group}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+              <div className="command-palette-footer">{t.commandPaletteFooter}</div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ── Debug Snapshot Modal ────────────────────────────────────── */}
+      {debugSnapshotOpen && (() => {
+        const snapshot = buildAgentSnapshot();
+        const prompt = buildAgentPromptFromSnapshot(snapshot);
+        return (
+          <div className="settings-backdrop" onClick={() => setDebugSnapshotOpen(false)}>
+            <div className="settings-modal snapshot-modal" onClick={(e) => e.stopPropagation()}>
+              <div className="settings-header">
+                <h2>{t.debugSnapshot}</h2>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button className="btn-sm btn-secondary" onClick={() => { navigator.clipboard.writeText(JSON.stringify(snapshot, null, 2)); setProfileMessage({ type: "success", text: t.copied }); }}>{t.copyJson}</button>
+                  <button className="btn-sm btn-secondary" onClick={async () => { try { const p = await save({ filters: [{ name: "JSON", extensions: ["json"] }] }) as string | null; if (p) await invoke("write_text_file", { path: p, contents: JSON.stringify(snapshot, null, 2) }); setProfileMessage({ type: "success", text: t.profileSaved }); } catch (e) { setProfileMessage({ type: "error", text: String(e) }); } }}>{t.saveJson}</button>
+                  <button className="settings-close" onClick={() => setDebugSnapshotOpen(false)}>&times;</button>
+                </div>
+              </div>
+              <div className="snapshot-tabs">
+                <button className={`snapshot-tab${debugSnapshotTab === "json" ? " active" : ""}`} onClick={() => setDebugSnapshotTab("json")}>JSON</button>
+                <button className={`snapshot-tab${debugSnapshotTab === "prompt" ? " active" : ""}`} onClick={() => setDebugSnapshotTab("prompt")}>Agent Prompt</button>
+                <button className={`snapshot-tab${debugSnapshotTab === "errors" ? " active" : ""}`} onClick={() => setDebugSnapshotTab("errors")}>{t.errors}</button>
+                <button className={`snapshot-tab${debugSnapshotTab === "watch" ? " active" : ""}`} onClick={() => setDebugSnapshotTab("watch")}>{t.watchVariables}</button>
+              </div>
+              <div className="snapshot-content">
+                {debugSnapshotTab === "json" && (
+                  <pre className="snapshot-json">{JSON.stringify(snapshot, null, 2)}</pre>
+                )}
+                {debugSnapshotTab === "prompt" && (
+                  <>
+                    <pre className="snapshot-json">{prompt}</pre>
+                    <div className="snapshot-actions">
+                      <button className="btn-sm btn-accent" onClick={() => { navigator.clipboard.writeText(prompt); setProfileMessage({ type: "success", text: t.agentPromptCopied }); }}>{t.copyAgentPrompt}</button>
+                    </div>
+                  </>
+                )}
+                {debugSnapshotTab === "errors" && (
+                  <div className="snapshot-error-list">
+                    {snapshot.errors.length === 0 ? <p className="watch-hint">{t.noErrors}</p> : snapshot.errors.map((e, i) => <div key={i} className="error" style={{ marginBottom: 4 }}>{e}</div>)}
+                  </div>
+                )}
+                {debugSnapshotTab === "watch" && (
+                  <table className="snapshot-table">
+                    <thead><tr><th>{t.expression}</th><th>Value</th><th>Status</th><th>{t.groupMode}</th></tr></thead>
+                    <tbody>
+                      {snapshot.watch.variables.map((v, i) => (
+                        <tr key={i}>
+                          <td className="mono">{v.expression}</td>
+                          <td className="mono">{v.value ?? "—"}</td>
+                          <td><span className={`badge ${v.status === "ok" ? "badge-ok" : v.status === "error" ? "badge-missing" : v.status === "stale" ? "badge-stale" : "badge-neutral"}`}>{v.status}</span></td>
+                          <td>{v.group}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ── Agent Bridge Modal ─────────────────────────────────────── */}
+      {agentBridgeOpen && (
+        <div className="settings-backdrop" onClick={() => setAgentBridgeOpen(false)}>
+          <div className="settings-modal agent-bridge-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="settings-header">
+              <h2>{t.agentBridge}</h2>
+              <button className="settings-close" onClick={() => setAgentBridgeOpen(false)}>&times;</button>
+            </div>
+            <div className="settings-body" style={{ padding: 20, gap: 16, flexDirection: "column" }}>
+              <label className="settings-checkbox">
+                <input type="checkbox" checked={agentBridgeEnabled} onChange={(e) => setAgentBridgeEnabled(e.target.checked)} />
+                <span>{t.enableAgentBridge}</span>
+              </label>
+              <div>
+                <h3 style={{ fontSize: "0.85em", fontWeight: 600, color: "var(--muted)", marginBottom: 6 }}>{t.snapshotPath}</h3>
+                <div className="path-input-row">
+                  <input type="text" value={agentSnapshotPath} onChange={(e) => setAgentSnapshotPath(e.target.value)} placeholder="/path/to/snapshot.json" />
+                  <button className="browse-button" onClick={async () => { try { const p = await save({ filters: [{ name: "JSON", extensions: ["json"] }] }) as string | null; if (p) setAgentSnapshotPath(p); } catch {} }}>{t.browse}</button>
+                </div>
+              </div>
+              <div>
+                <h3 style={{ fontSize: "0.85em", fontWeight: 600, color: "var(--muted)", marginBottom: 6 }}>{t.snapshotInterval}</h3>
+                <input type="number" value={agentSnapshotIntervalMs} onChange={(e) => setAgentSnapshotIntervalMs(Math.max(250, Number(e.target.value) || 1000))} style={{ width: 120 }} />
+              </div>
+              {agentLastWriteMs && <div style={{ fontSize: "0.78em", color: "var(--muted)" }}>{t.lastWrite}: {new Date(agentLastWriteMs).toLocaleTimeString()}</div>}
+              {agentBridgeError && <div className="error">{agentBridgeError}</div>}
+              <div className="panel-divider" />
+              <div className="snapshot-actions">
+                <button className="btn-sm btn-accent" onClick={writeAgentSnapshot}>{t.writeOnce}</button>
+                <button className="btn-sm btn-secondary" onClick={() => { const s = buildAgentSnapshot(); navigator.clipboard.writeText(JSON.stringify(s, null, 2)); setProfileMessage({ type: "success", text: t.copied }); }}>{t.copyJson}</button>
+                <button className="btn-sm btn-secondary" onClick={() => { const s = buildAgentSnapshot(); const p = buildAgentPromptFromSnapshot(s); navigator.clipboard.writeText(p); setProfileMessage({ type: "success", text: t.agentPromptCopied }); }}>{t.copyAgentPrompt}</button>
+              </div>
+            </div>
           </div>
         </div>
       )}

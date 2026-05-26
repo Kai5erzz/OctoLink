@@ -3597,6 +3597,8 @@ struct GdbListVariablesRequest {
     filter: Option<String>,
     #[serde(alias = "max_variables")]
     max_variables: Option<usize>,
+    #[serde(alias = "include_system_files")]
+    include_system_files: Option<bool>,
 }
 
 #[derive(Clone, Serialize)]
@@ -3604,6 +3606,7 @@ struct GdbListVariablesRequest {
 struct GdbVariableSymbol {
     name: String,
     source_file: String,
+    source_path: Option<String>,
     declaration: String,
     type_text: Option<String>,
     expression: String,
@@ -3622,16 +3625,102 @@ struct GdbListVariablesResult {
     error: Option<String>,
 }
 
+fn decode_gdb_escaped_string(s: &str) -> String {
+    let mut out = String::new();
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('r') => out.push('\r'),
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some(other) => { out.push('\\'); out.push(other); }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn decode_gdb_console_text(raw: &str) -> String {
+    let mut out = String::new();
+    for line in raw.lines() {
+        let s = line.trim();
+        if s.starts_with("~\"") {
+            let mut payload = &s[2..];
+            if payload.ends_with('"') {
+                payload = &payload[..payload.len() - 1];
+            }
+            let decoded = decode_gdb_escaped_string(payload);
+            out.push_str(&decoded);
+            // Don't force a newline — only use what the payload contains.
+            // This preserves "File " + "path:\n" as a single "File path:\n".
+            continue;
+        }
+        // Skip non-console MI lines (^done, ^error, (gdb), etc.)
+        // They don't contain variable info.
+    }
+    out
+}
+
+fn basename_path(path: &str) -> String {
+    path.replace('\\', "/")
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .last()
+        .unwrap_or(path)
+        .to_string()
+}
+
+fn is_c_keyword(s: &str) -> bool {
+    matches!(
+        s,
+        "auto" | "break" | "case" | "char" | "const" | "continue" | "default"
+            | "do" | "double" | "else" | "enum" | "extern" | "float" | "for"
+            | "goto" | "if" | "int" | "long" | "register" | "return" | "short"
+            | "signed" | "sizeof" | "static" | "struct" | "switch" | "typedef"
+            | "union" | "unsigned" | "void" | "volatile" | "while" | "_Bool"
+            | "_Complex" | "_Imaginary" | "inline" | "restrict"
+    )
+}
+
 fn extract_last_identifier(decl: &str) -> String {
-    // Remove trailing semicolons and braces
+    // Remove trailing semicolons, braces, and initialization
     let s = decl.trim().trim_end_matches(';').trim();
-    // Remove array suffix like [3]
-    let s = s.split('[').next().unwrap_or(s).trim();
+    // Remove = ... initialization
+    let s = if let Some(eq_pos) = s.rfind('=') {
+        // Make sure it's not inside a brace or bracket
+        let before_eq = &s[..eq_pos];
+        if !before_eq.contains('{') && !before_eq.contains('[') {
+            before_eq.trim()
+        } else {
+            s
+        }
+    } else {
+        s
+    };
     // Take last whitespace-separated token
     let parts: Vec<&str> = s.split_whitespace().collect();
     if let Some(last) = parts.last() {
         // Handle pointers like *ptr
         let name = last.trim_start_matches('*').trim_start_matches('&');
+        // Remove array suffix
+        let name = name.split('[').next().unwrap_or(name).trim();
+        // Validate: must be a valid C identifier
+        if name.is_empty() || is_c_keyword(name) {
+            return String::new();
+        }
+        let first = name.chars().next().unwrap_or('\0');
+        if !first.is_ascii_alphabetic() && first != '_' {
+            return String::new();
+        }
+        if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return String::new();
+        }
         name.to_string()
     } else {
         String::new()
@@ -3639,17 +3728,101 @@ fn extract_last_identifier(decl: &str) -> String {
 }
 
 fn is_function_declaration(decl: &str) -> bool {
-    // Simple heuristic: if it contains '(' before the last identifier, it's a function
     let s = decl.trim();
     if let Some(paren_pos) = s.find('(') {
-        // Check if the part before '(' looks like a function name
         let before = &s[..paren_pos];
-        // If there's a return type + name pattern before '('
         if before.split_whitespace().count() >= 1 {
             return true;
         }
     }
     false
+}
+
+fn is_system_source_path(path: &str) -> bool {
+    let p = path.replace('\\', "/").to_lowercase();
+    p.contains("gnu-tools")
+        || p.contains("newlib")
+        || p.contains("arm-none-eabi")
+        || p.contains("/libc/")
+        || p.contains("\\libc\\")
+        || p.contains("/gcc/")
+}
+
+fn parse_gdb_file_header(line: &str) -> Option<String> {
+    let s = line.trim();
+    if s.starts_with("File ") && s.ends_with(':') {
+        let path = s[5..s.len() - 1].trim().to_string();
+        if !path.is_empty() {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn should_skip_info_variables_line(line: &str) -> bool {
+    let s = line.trim();
+    if s.is_empty() {
+        return true;
+    }
+    if s.starts_with("All defined variables")
+        || s.starts_with("All variables matching")
+        || s.starts_with("Non-debugging symbols")
+        || s.starts_with("No debug info")
+        || s.starts_with("No symbol")
+        || s.starts_with("not defined")
+    {
+        return true;
+    }
+    if s == "variables:" || s == "Variable" {
+        return true;
+    }
+    if s.ends_with("variables:") {
+        return true;
+    }
+    // Paths that look like system/library paths
+    if s.starts_with('/') || s.starts_with('\\') {
+        return true;
+    }
+    let lower = s.to_lowercase();
+    if lower.contains("gnu-tools") || lower.contains("newlib") || lower.contains("arm-none-eabi") {
+        return true;
+    }
+    false
+}
+
+fn looks_like_variable_declaration(decl: &str) -> bool {
+    let s = decl.trim();
+    if s.is_empty() || s.len() < 4 {
+        return false;
+    }
+    if s.ends_with(';') {
+        return true;
+    }
+    // Must contain a C type keyword to be a variable declaration
+    let lower = s.to_lowercase();
+    let has_type_keyword = lower.contains("int")
+        || lower.contains("uint")
+        || lower.contains("float")
+        || lower.contains("double")
+        || lower.contains("char")
+        || lower.contains("short")
+        || lower.contains("long")
+        || lower.contains("struct")
+        || lower.contains("union")
+        || lower.contains("enum")
+        || lower.contains("volatile")
+        || lower.contains("const")
+        || lower.contains("static")
+        || lower.contains("bool")
+        || lower.contains("_bool")
+        || lower.contains("signed")
+        || lower.contains("unsigned")
+        || lower.contains("void");
+    if !has_type_keyword {
+        return false;
+    }
+    // Must have at least 2 tokens (type + name)
+    s.split_whitespace().count() >= 2
 }
 
 #[tauri::command]
@@ -3662,9 +3835,9 @@ fn gdb_list_global_variables(
     let start = std::time::Instant::now();
     let include_static = request.include_static.unwrap_or(true);
     let include_functions = request.include_functions.unwrap_or(false);
+    let include_system_files = request.include_system_files.unwrap_or(false);
     let max_variables = request.max_variables.unwrap_or(5000);
 
-    // Send "info variables" command
     let cmd = if let Some(ref filter) = request.filter {
         let escaped = escape_mi_string(&format!("info variables {}", filter));
         format!("-interpreter-exec console \"{}\"", escaped)
@@ -3687,99 +3860,117 @@ fn gdb_list_global_variables(
         }
     };
 
-    // Parse the output
-    // MI console output has lines like:
-    // ~"File ../Core/Src/main.c:\n"
-    // ~"uint32_t uwTick;\n"
-    // ~"struct INS_Data ins_data;\n"
-    // We need to strip the ~" prefix and \n" suffix
-
+    let decoded = decode_gdb_console_text(&raw_response);
     let mut variables = Vec::new();
     let mut source_files_set = std::collections::HashSet::new();
-    let mut current_source = "unknown".to_string();
+    let mut current_source_path: Option<String> = None;
+    let mut current_source_basename: Option<String> = None;
+    let mut current_is_system = false;
+    let mut pending_file_prefix = false;
 
-    for line in raw_response.lines() {
-        let line = line.trim();
-        // Strip MI console prefix ~" and suffix "
-        let content = if line.starts_with("~\"") {
-            let c = &line[2..];
-            c.trim_end_matches('"').trim_end_matches("\\n\"").trim_end_matches('"')
-        } else {
-            line
-        };
-        let content = content.replace("\\n", "\n").replace("\\t", "\t").replace("\\\"", "\"");
+    for subline in decoded.lines() {
+        let subline = subline.trim();
+        if subline.is_empty() {
+            continue;
+        }
 
-        for subline in content.lines() {
-            let subline = subline.trim();
-            if subline.is_empty() {
-                continue;
-            }
-
-            // Check for file header: "File path:" or "File ../path:"
-            if subline.starts_with("File ") && subline.ends_with(':') {
-                let file_path = subline[5..subline.len() - 1].trim().to_string();
-                // Get basename
-                let basename = file_path.rsplit(['/', '\\']).next().unwrap_or(&file_path).to_string();
-                current_source = basename;
-                source_files_set.insert(current_source.clone());
-                continue;
-            }
-
-            // Skip non-variable lines
-            if subline.starts_with("All variables") || subline.starts_with("Non-debug") {
-                continue;
-            }
-
-            // Try to parse as variable declaration
-            // Pattern: optional_line_number: type name; or just type name;
-            let decl = if let Some(colon_pos) = subline.find(':') {
-                // Check if what's before colon looks like a line number
-                let prefix = subline[..colon_pos].trim();
-                if prefix.chars().all(|c| c.is_ascii_digit()) {
-                    subline[colon_pos + 1..].trim()
-                } else {
-                    subline
+        // Handle pending "File" prefix from split GDB output
+        if pending_file_prefix {
+            pending_file_prefix = false;
+            if subline.ends_with(':') {
+                let path = subline.trim_end_matches(':').trim().to_string();
+                if !path.is_empty() {
+                    let is_sys = is_system_source_path(&path);
+                    current_is_system = is_sys;
+                    current_source_path = Some(path.clone());
+                    current_source_basename = Some(basename_path(&path));
+                    if !is_sys || include_system_files {
+                        if let Some(ref base) = current_source_basename {
+                            source_files_set.insert(base.clone());
+                        }
+                    }
+                    continue;
                 }
-            } else {
-                subline
-            };
-
-            let decl = decl.trim();
-            if decl.is_empty() || decl.len() < 3 {
-                continue;
-            }
-
-            let is_func = is_function_declaration(decl);
-            if is_func && !include_functions {
-                continue;
-            }
-
-            let name = extract_last_identifier(decl);
-            if name.is_empty() || name.starts_with('$') || name.starts_with('.') {
-                continue;
-            }
-
-            // Check static
-            let is_static = decl.starts_with("static ");
-
-            if !include_static && is_static {
-                continue;
-            }
-
-            variables.push(GdbVariableSymbol {
-                name: name.clone(),
-                source_file: current_source.clone(),
-                declaration: decl.to_string(),
-                type_text: None,
-                expression: name,
-                is_static,
-                is_function: is_func,
-            });
-
-            if variables.len() >= max_variables {
-                break;
             }
         }
+
+        // Check for complete file header: "File path:"
+        if let Some(file_path) = parse_gdb_file_header(subline) {
+            let is_sys = is_system_source_path(&file_path);
+            current_is_system = is_sys;
+            current_source_path = Some(file_path.clone());
+            current_source_basename = Some(basename_path(&file_path));
+            if !is_sys || include_system_files {
+                if let Some(ref base) = current_source_basename {
+                    source_files_set.insert(base.clone());
+                }
+            }
+            continue;
+        }
+
+        // Handle bare "File" (split header — next line should be the path)
+        if subline == "File" {
+            pending_file_prefix = true;
+            continue;
+        }
+
+        // Skip junk lines
+        if should_skip_info_variables_line(subline) {
+            continue;
+        }
+
+        // Skip system library variables unless requested
+        if current_is_system && !include_system_files {
+            continue;
+        }
+
+        // Try to parse as variable declaration
+        let decl = if let Some(colon_pos) = subline.find(':') {
+            let prefix = subline[..colon_pos].trim();
+            if prefix.chars().all(|c| c.is_ascii_digit()) {
+                subline[colon_pos + 1..].trim()
+            } else {
+                subline
+            }
+        } else {
+            subline
+        };
+
+        let decl = decl.trim();
+        if decl.is_empty() || !looks_like_variable_declaration(decl) {
+            continue;
+        }
+
+        let is_func = is_function_declaration(decl);
+        if is_func && !include_functions {
+            continue;
+        }
+
+        let name = extract_last_identifier(decl);
+        if name.is_empty() || name.starts_with('$') || name.starts_with('.') {
+            continue;
+        }
+
+        let is_static = decl.starts_with("static ");
+        if !include_static && is_static {
+            continue;
+        }
+
+        let source_path = current_source_path.clone().unwrap_or_default();
+        let source_file = current_source_basename.clone()
+            .unwrap_or_else(|| basename_path(&source_path));
+
+        variables.push(GdbVariableSymbol {
+            name: name.clone(),
+            source_file,
+            source_path: if source_path.is_empty() { None } else { Some(source_path) },
+            declaration: decl.to_string(),
+            type_text: None,
+            expression: name,
+            is_static,
+            is_function: is_func,
+        });
+
         if variables.len() >= max_variables {
             break;
         }
@@ -3831,49 +4022,33 @@ struct GdbExpandExpressionResult {
     error: Option<String>,
 }
 
-fn parse_ptype_children(raw_ptype: &str, parent_expr: &str, max_array: usize) -> Vec<GdbExpressionChild> {
-    let mut children = Vec::new();
-
-    // Check for array type like "type = int [3]"
-    let ptype_clean = raw_ptype.replace("\\n", "\n").replace("\\t", "\t");
-    let ptype_text = ptype_clean
-        .lines()
-        .map(|l| {
-            let l = l.trim();
-            if l.starts_with("~\"") {
-                l.trim_start_matches("~\"").trim_end_matches('"').trim_end_matches("\\n\"").trim_end_matches('"')
-            } else {
-                l
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    // Try to detect array type
-    if let Some(bracket_start) = ptype_text.find('[') {
-        let after_bracket = &ptype_text[bracket_start + 1..];
-        if let Some(bracket_end) = after_bracket.find(']') {
-            let size_str = after_bracket[..bracket_end].trim();
-            if let Ok(size) = size_str.parse::<usize>() {
-                let count = size.min(max_array);
-                for i in 0..count {
-                    children.push(GdbExpressionChild {
-                        name: format!("[{}]", i),
-                        expression: format!("{}[{}]", parent_expr, i),
-                        type_name: None,
-                        value_type_hint: None,
-                        drawable: true,
-                        expandable: false,
-                        child_kind: "array_item".to_string(),
-                    });
-                }
-                return children;
-            }
+fn has_top_level_braces(text: &str) -> bool {
+    // Check if the type definition has struct/union/class braces
+    let lower = text.to_lowercase();
+    if lower.contains("struct {") || lower.contains("struct ") && lower.contains('{') {
+        return true;
+    }
+    if lower.contains("union {") || lower.contains("union ") && lower.contains('{') {
+        return true;
+    }
+    if lower.contains("class {") || lower.contains("class ") && lower.contains('{') {
+        return true;
+    }
+    // Also check for bare braces (anonymous struct)
+    if text.contains('{') && text.contains('}') {
+        // Make sure it's not just an array with braces
+        let first_brace = text.find('{').unwrap_or(0);
+        let before = &text[..first_brace].to_lowercase();
+        if !before.ends_with('[') {
+            return true;
         }
     }
+    false
+}
 
-    // Parse struct/union fields
-    // Look for content between { and }
+fn parse_struct_children(ptype_text: &str, parent_expr: &str) -> Vec<GdbExpressionChild> {
+    let mut children = Vec::new();
+
     let in_braces = if let Some(start) = ptype_text.find('{') {
         if let Some(end) = ptype_text.rfind('}') {
             &ptype_text[start + 1..end]
@@ -3889,7 +4064,6 @@ fn parse_ptype_children(raw_ptype: &str, parent_expr: &str, max_array: usize) ->
         if line.is_empty() || line == "public:" || line == "private:" || line == "protected:" {
             continue;
         }
-        // Skip function pointers and methods
         if line.contains('(') {
             continue;
         }
@@ -3904,7 +4078,17 @@ fn parse_ptype_children(raw_ptype: &str, parent_expr: &str, max_array: usize) ->
         }
 
         let child_expr = format!("{}.{}", parent_expr, field_name);
-        let (vt, drawable, expandable) = classify_gdb_type(line);
+
+        // Determine expandability: arrays and structs are expandable
+        let lower = line.to_lowercase();
+        let is_array_field = line.contains('[');
+        let is_struct_field = lower.starts_with("struct ") || lower.starts_with("union ") || lower.starts_with("class ");
+
+        let (vt, drawable, expandable) = if is_array_field || is_struct_field {
+            (None, false, true)
+        } else {
+            classify_gdb_type(line)
+        };
 
         children.push(GdbExpressionChild {
             name: field_name,
@@ -3918,6 +4102,63 @@ fn parse_ptype_children(raw_ptype: &str, parent_expr: &str, max_array: usize) ->
     }
 
     children
+}
+
+fn parse_array_children(parent_expr: &str, len: usize, max_array: usize) -> Vec<GdbExpressionChild> {
+    let mut children = Vec::new();
+    let count = len.min(max_array);
+    for i in 0..count {
+        children.push(GdbExpressionChild {
+            name: format!("[{}]", i),
+            expression: format!("{}[{}]", parent_expr, i),
+            type_name: None,
+            value_type_hint: None,
+            drawable: true,
+            expandable: false,
+            child_kind: "array_item".to_string(),
+        });
+    }
+    children
+}
+
+fn parse_top_level_array_type(ptype_text: &str) -> Option<usize> {
+    // Match patterns like "type = float [3]" or "type = int [10]"
+    // Must be on the type = line, not inside braces
+    for line in ptype_text.lines() {
+        let line = line.trim();
+        if !line.starts_with("type ") {
+            continue;
+        }
+        // Find the last [N] on this line
+        if let Some(bracket_start) = line.rfind('[') {
+            let after = &line[bracket_start + 1..];
+            if let Some(bracket_end) = after.find(']') {
+                let size_str = after[..bracket_end].trim();
+                if let Ok(size) = size_str.parse::<usize>() {
+                    if size > 0 {
+                        return Some(size);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_ptype_children(raw_ptype: &str, parent_expr: &str, max_array: usize) -> Vec<GdbExpressionChild> {
+    let ptype_text = decode_gdb_console_text(raw_ptype);
+
+    // 1. If contains top-level struct/union/class braces, parse as struct
+    if has_top_level_braces(&ptype_text) {
+        return parse_struct_children(&ptype_text, parent_expr);
+    }
+
+    // 2. Otherwise if top-level type is an array, parse as array
+    if let Some(len) = parse_top_level_array_type(&ptype_text) {
+        return parse_array_children(parent_expr, len, max_array);
+    }
+
+    vec![]
 }
 
 #[tauri::command]
