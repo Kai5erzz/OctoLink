@@ -218,9 +218,43 @@ interface WatchSamplePoint {
   t: number;
   value: number;
   raw: string;
+  sessionId?: number;
 }
 
 type WatchHistoryMap = Record<string, WatchSamplePoint[]>;
+
+interface SessionMarker { id: string; t: number; label: string; sessionId?: number; }
+
+// ── Dashboard Canvas types ───────────────────────────────────────────────
+
+type DashboardWidgetType = "live_plot" | "numeric_card" | "bitfield" | "bar_array" | "matrix" | "status_led" | "raw_text";
+
+interface DashboardWidget {
+  id: string;
+  type: DashboardWidgetType;
+  title: string;
+  layout: { x: number; y: number; w: number; h: number };
+  bindings: WidgetBinding[];
+  config: Record<string, unknown>;
+}
+
+interface WidgetBinding {
+  expression: string;
+  valueType: WatchVariable["value_type"];
+  source?: "watch" | "memory" | "stream";
+  shape?: number[];
+  addressExpression?: string;
+}
+
+interface DashboardCanvas {
+  schemaVersion: 1;
+  kind: "octolink.dashboard";
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+  layout: { cols: number; rowHeight: number };
+  widgets: DashboardWidget[];
+}
 
 // ── ELF Symbol Browser types ─────────────────────────────────────────────
 
@@ -415,6 +449,7 @@ function LivePlotCanvas({
   plotXMode,
   selectedWatchId,
   lang,
+  markers,
 }: {
   watchVars: WatchVariable[];
   historyRef: React.RefObject<WatchHistoryMap>;
@@ -429,10 +464,13 @@ function LivePlotCanvas({
   plotXMode: PlotXMode;
   selectedWatchId: string | null;
   lang: string;
+  markers: SessionMarker[];
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const [resizeVersion, setResizeVersion] = useState(0);
+  const [plotHover, setPlotHover] = useState<{ x: number; y: number; t: number; points: { expr: string; value: number; color: string; sessionId?: number }[] } | null>(null);
+  const timeRangeRef = useRef({ tStart: 0, tEnd: 0, padLeft: 72, padTop: 20, plotW: 0, plotH: 0 });
 
   useEffect(() => {
     const el = containerRef.current;
@@ -579,6 +617,8 @@ function LivePlotCanvas({
     const { tStart, tEnd } = computePlotTimeRange(allVisiblePoints, windowSec, plotXMode);
     const safeTimeSpan = Math.max(1, tEnd - tStart);
     const toX = (t: number) => PAD.left + ((t - tStart) / safeTimeSpan) * plotW;
+    // Store time range for crosshair
+    timeRangeRef.current = { tStart, tEnd, padLeft: PAD.left, padTop: PAD.top, plotW, plotH };
 
     // Build series data within time range
     const seriesData: { id: string; expr: string; points: { t: number; v: number }[] }[] = [];
@@ -621,15 +661,22 @@ function LivePlotCanvas({
       return { min: lo, max: hi };
     }
 
-    function drawSeriesLine(points: { t: number; v: number }[], toY: (v: number) => number, color: string, lineWidth: number) {
+    function drawSeriesLine(points: { t: number; v: number; sessionId?: number }[], toY: (v: number) => number, color: string, lineWidth: number) {
       if (points.length === 0) return;
+      const maxGapMs = Math.max(3000, (windowSec * 1000) / 4);
       ctx.strokeStyle = color; ctx.lineWidth = lineWidth; ctx.beginPath();
       const maxPts = Math.floor(plotW * 2);
       const step = Math.max(1, Math.ceil(points.length / maxPts));
       let started = false;
+      let lastPoint: { t: number; sessionId?: number } | null = null;
       for (let i = 0; i < points.length; i += step) {
-        const x = toX(points[i].t), y = toY(points[i].v);
-        if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); }
+        const p = points[i];
+        const x = toX(p.t), y = toY(p.v);
+        const shouldBreak = !lastPoint
+          || (p.sessionId !== undefined && lastPoint.sessionId !== undefined && p.sessionId !== lastPoint.sessionId)
+          || (p.t - lastPoint.t > maxGapMs);
+        if (!started || shouldBreak) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); }
+        lastPoint = p;
       }
       ctx.stroke();
     }
@@ -922,13 +969,263 @@ function LivePlotCanvas({
       }
       ctx.textAlign = "start";
     }
-  }, [version, resizeVersion, watchVars, visibleIds, plotChannelCfg, windowSec, autoScale, yZoom, yScaleMode, plotXMode, selectedWatchId, historyRef, lang]);
+
+    // ── Draw session markers (shared across all modes) ───────────
+    function drawMarkersOnPlot() {
+      if (markers.length === 0) return;
+      const visibleMarkers = markers.filter((m) => m.t >= tStart && m.t <= tEnd);
+      if (visibleMarkers.length === 0) return;
+      ctx.save();
+      for (const mk of visibleMarkers) {
+        const x = PAD.left + ((mk.t - tStart) / safeTimeSpan) * plotW;
+        // Dashed vertical line
+        ctx.strokeStyle = "rgba(180,140,100,0.55)";
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(x, PAD.top);
+        ctx.lineTo(x, PAD.top + plotH);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        // Label at top
+        ctx.fillStyle = "#8b7355";
+        ctx.font = "9px sans-serif";
+        ctx.textAlign = "center";
+        const labelY = PAD.top - 4;
+        ctx.fillText(mk.label, x, labelY > 8 ? labelY : PAD.top + 10);
+        ctx.textAlign = "start";
+      }
+      ctx.restore();
+    }
+
+    drawMarkersOnPlot();
+  }, [version, resizeVersion, watchVars, visibleIds, plotChannelCfg, windowSec, autoScale, yZoom, yScaleMode, plotXMode, selectedWatchId, historyRef, lang, markers]);
+
+  // ── Crosshair mouse handlers ─────────────────────────────────────────
+  const handlePlotPointerMove = useCallback((e: React.PointerEvent) => {
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const { tStart, tEnd, padLeft, plotW, plotH } = timeRangeRef.current;
+    if (plotW <= 0 || plotH <= 0) { setPlotHover(null); return; }
+    const safeSpan = Math.max(1, tEnd - tStart);
+    const hoverT = tStart + ((x - padLeft) / plotW) * safeSpan;
+    // Find nearest point for each visible series
+    const hPoints: { expr: string; value: number; color: string; sessionId?: number }[] = [];
+    const visible = watchVars.filter((v) => {
+      const cfg = plotChannelCfg[v.id];
+      return cfg ? cfg.visible : visibleIds[v.id] === true;
+    });
+    for (let si = 0; si < visible.length; si++) {
+      const v = visible[si];
+      const history = historyRef.current[v.id];
+      if (!history || history.length === 0) continue;
+      let best = history[0];
+      let bestDist = Math.abs(best.t - hoverT);
+      for (let i = 1; i < history.length; i++) {
+        const dist = Math.abs(history[i].t - hoverT);
+        if (dist < bestDist) { best = history[i]; bestDist = dist; }
+      }
+      const cfg = plotChannelCfg[v.id];
+      hPoints.push({ expr: v.expression, value: best.value, color: cfg?.color ?? CHART_COLORS[si % CHART_COLORS.length], sessionId: best.sessionId });
+    }
+    if (hPoints.length === 0) { setPlotHover(null); return; }
+    // Sort: selected watch first
+    if (selectedWatchId) {
+      hPoints.sort((a, b) => {
+        const aSel = watchVars.find(w => w.id === selectedWatchId && w.expression === a.expr) ? -1 : 0;
+        const bSel = watchVars.find(w => w.id === selectedWatchId && w.expression === b.expr) ? -1 : 0;
+        return aSel - bSel;
+      });
+    }
+    setPlotHover({ x, y, t: hoverT, points: hPoints.slice(0, 8) });
+  }, [watchVars, visibleIds, plotChannelCfg, historyRef, selectedWatchId]);
+
+  const handlePlotPointerLeave = useCallback(() => setPlotHover(null), []);
+
+  const handlePlotDoubleClick = useCallback(() => {
+    if (plotXMode !== "auto_fit") {
+      // Trigger via parent — we don't have setPlotXMode, so dispatch custom event
+      window.dispatchEvent(new CustomEvent("octolink-plot-autofit"));
+    }
+  }, [plotXMode]);
 
   return (
-    <div ref={containerRef} className="live-plot-canvas-fill">
+    <div ref={containerRef} className="live-plot-canvas-fill"
+      onPointerMove={handlePlotPointerMove}
+      onPointerLeave={handlePlotPointerLeave}
+      onDoubleClick={handlePlotDoubleClick}
+    >
       <canvas ref={canvasRef} className="live-plot-canvas" />
+      {plotHover && (
+        <div className="plot-crosshair" style={{ left: plotHover.x, top: 0 }}>
+          <div className="plot-crosshair-line" />
+          <div className="plot-crosshair-tooltip" style={{ left: plotHover.x > (timeRangeRef.current.padLeft + timeRangeRef.current.plotW / 2) ? 'auto' : '100%', right: plotHover.x > (timeRangeRef.current.padLeft + timeRangeRef.current.plotW / 2) ? 'calc(100% + 8px)' : 'auto', top: Math.max(0, plotHover.y - 80) }}>
+            <div className="plot-crosshair-time">{new Date(plotHover.t).toLocaleTimeString()}.{(plotHover.t % 1000).toString().padStart(3, '0')}</div>
+            {plotHover.points.map((pt, i) => (
+              <div key={i} className="plot-crosshair-row">
+                <span className="plot-crosshair-dot" style={{ background: pt.color }} />
+                <span className="plot-crosshair-expr">{pt.expr}</span>
+                <span className="plot-crosshair-val">{Number.isFinite(pt.value) ? (Math.abs(pt.value) < 0.001 ? pt.value.toExponential(3) : pt.value.toFixed(4)) : '—'}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
+}
+
+// ── Dashboard Widget Components ──────────────────────────────────────────
+
+function NumericCardWidget({ widget, watchVars }: { widget: DashboardWidget; watchVars: WatchVariable[] }) {
+  const binding = widget.bindings[0];
+  const wv = binding ? watchVars.find((v) => v.expression === binding.expression) : null;
+  const prec = (widget.config.precision as number) ?? 3;
+  const unit = (widget.config.unit as string) || "";
+  return (
+    <div className="numeric-card-widget">
+      {wv ? (
+        <>
+          <div className="numeric-card-value">{wv.value != null ? (typeof wv.value === "number" ? (wv.value as number).toFixed(prec) : String(wv.value)) : "—"}{unit}</div>
+          <div className="numeric-card-meta">{binding?.expression}</div>
+          {wv.stale ? <span className="badge badge-stale">Stale</span> : wv.error ? <span className="badge badge-missing">Error</span> : <span className="badge badge-ok">OK</span>}
+        </>
+      ) : (
+        <div className="numeric-card-empty">{binding ? "No data" : "No binding"}</div>
+      )}
+    </div>
+  );
+}
+
+function BitfieldWidget({ widget, watchVars }: { widget: DashboardWidget; watchVars: WatchVariable[] }) {
+  const binding = widget.bindings[0];
+  const wv = binding ? watchVars.find((v) => v.expression === binding.expression) : null;
+  const bits = (widget.config.bits as number) || 32;
+  const layout = (widget.config.layout as string) || "row";
+  const cols = (widget.config.cols as number) || bits;
+  const msbFirst = (widget.config.msbFirst as boolean) ?? true;
+  const labels = (widget.config.labels as Record<string, string>) || {};
+  const activeColor = (widget.config.activeColor as string) || "#d97706";
+  const inactiveColor = (widget.config.inactiveColor as string) || "#eee7da";
+  let val = 0;
+  if (wv?.value != null) {
+    const n = Number(wv.value);
+    if (Number.isFinite(n)) val = Math.abs(Math.round(n));
+  } else if (!wv) return <div className="numeric-card-empty">No binding</div>;
+  else return <div className="numeric-card-empty">No data</div>;
+
+  const bitIndices: number[] = [];
+  for (let i = 0; i < bits; i++) bitIndices.push(msbFirst ? bits - 1 - i : i);
+  const gridStyle = layout === "grid" ? { display: "grid", gridTemplateColumns: `repeat(${cols}, 1fr)`, gap: 2 } : { display: "flex", gap: 2, flexWrap: "wrap" as const };
+
+  return (
+    <div className="bitfield-widget" style={gridStyle}>
+      {bitIndices.map((bi) => {
+        const isSet = ((val >> bi) & 1) === 1;
+        const label = labels[String(bi)] || `bit ${bi}`;
+        return (
+          <div key={bi} className={`bitfield-cell${isSet ? " active" : ""}`}
+            style={{ background: isSet ? activeColor : inactiveColor }}
+            title={`${label}: ${isSet ? 1 : 0}`}
+          >
+            {cols <= 16 && <span className="bitfield-cell-label">{bi}</span>}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function BarArrayWidget({ widget, watchVars }: { widget: DashboardWidget; watchVars: WatchVariable[] }) {
+  const min = (widget.config.min as number) ?? 0;
+  const max = (widget.config.max as number) ?? 4095;
+  const showValues = (widget.config.showValues as boolean) ?? true;
+  const range = max - min || 1;
+  return (
+    <div className="bar-array-widget">
+      {widget.bindings.map((b, i) => {
+        const wv = watchVars.find((v) => v.expression === b.expression);
+        const val = wv?.value != null ? Number(wv.value) : NaN;
+        const pct = Number.isFinite(val) ? Math.max(0, Math.min(100, ((val - min) / range) * 100)) : 0;
+        return (
+          <div key={i} className="bar-array-item">
+            <div className="bar-array-label" title={b.expression}>{b.expression.split(".").pop() || b.expression}</div>
+            <div className="bar-array-track">
+              <div className="bar-array-fill" style={{ width: `${pct}%` }} />
+            </div>
+            {showValues && <span className="bar-array-val">{Number.isFinite(val) ? val.toFixed(1) : "—"}</span>}
+          </div>
+        );
+      })}
+      {widget.bindings.length === 0 && <div className="numeric-card-empty">No bindings</div>}
+    </div>
+  );
+}
+
+function MatrixWidget({ widget, watchVars }: { widget: DashboardWidget; watchVars: WatchVariable[] }) {
+  const rows = (widget.config.rows as number) || 8;
+  const cols = (widget.config.cols as number) || 8;
+  const min = (widget.config.min as number) ?? 0;
+  const max = (widget.config.max as number) ?? 255;
+  const colorMode = (widget.config.colorMode as string) || "grayscale";
+  const threshold = (widget.config.threshold as number) ?? 128;
+  const showValues = (widget.config.showValues as boolean) ?? false;
+  const range = max - min || 1;
+
+  const cells: { r: number; c: number; val: number; expr: string }[] = [];
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const idx = r * cols + c;
+      const b = widget.bindings[idx];
+      if (b) {
+        const wv = watchVars.find((v) => v.expression === b.expression);
+        const val = wv?.value != null ? Number(wv.value) : NaN;
+        cells.push({ r, c, val, expr: b.expression });
+      }
+    }
+  }
+  if (cells.length === 0) return <div className="numeric-card-empty">No bindings</div>;
+
+  function cellColor(v: number): string {
+    if (!Number.isFinite(v)) return "#ddd";
+    if (colorMode === "threshold") return v >= threshold ? "#d97706" : "#eee7da";
+    // grayscale or heatmap
+    const t = Math.max(0, Math.min(1, (v - min) / range));
+    if (colorMode === "heatmap") {
+      const r = Math.round(t * 217); const g = Math.round((1 - t) * 140); const b = Math.round((1 - t) * 60);
+      return `rgb(${r},${g},${b})`;
+    }
+    const g = Math.round(240 - t * 180);
+    return `rgb(${g},${g},${g})`;
+  }
+
+  return (
+    <div className="matrix-widget" style={{ display: "grid", gridTemplateColumns: `repeat(${cols}, 1fr)`, gap: 1 }}>
+      {cells.map((cell, i) => (
+        <div key={i} className="matrix-cell" style={{ background: cellColor(cell.val) }} title={`${cell.expr}: ${Number.isFinite(cell.val) ? cell.val.toFixed(1) : "—"}`}>
+          {showValues && <span className="matrix-cell-val">{Number.isFinite(cell.val) ? Math.round(cell.val) : ""}</span>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function renderDashboardWidget(widget: DashboardWidget, watchVars: WatchVariable[], historyRef: React.RefObject<WatchHistoryMap>, visibleIds: Record<string, boolean>, plotChannelCfg: Record<string, PlotChannelConfig>, windowSec: number, chartVersion: number, autoScaleY: boolean, chartYZoom: number, plotYScaleMode: PlotYScaleMode, plotXMode: PlotXMode, selectedWatchId: string | null, lang: string, markers: SessionMarker[]) {
+  switch (widget.type) {
+    case "live_plot":
+      return <LivePlotCanvas watchVars={watchVars.filter(v => widget.bindings.length === 0 || widget.bindings.some(b => b.expression === v.expression))} historyRef={historyRef} visibleIds={visibleIds} plotChannelCfg={plotChannelCfg} windowSec={windowSec} version={chartVersion} autoScale={autoScaleY} yZoom={chartYZoom} yScaleMode={plotYScaleMode} plotXMode={plotXMode} selectedWatchId={selectedWatchId} lang={lang} markers={markers} emptyMessage="No data" />;
+    case "numeric_card":
+      return <NumericCardWidget widget={widget} watchVars={watchVars} />;
+    case "bitfield":
+      return <BitfieldWidget widget={widget} watchVars={watchVars} />;
+    case "bar_array":
+      return <BarArrayWidget widget={widget} watchVars={watchVars} />;
+    case "matrix":
+      return <MatrixWidget widget={widget} watchVars={watchVars} />;
+    default:
+      return <div className="numeric-card-empty">Unknown widget: {widget.type}</div>;
+  }
 }
 
 // ── Source File Tree Item Component ──────────────────────────────────────
@@ -1230,6 +1527,67 @@ function App() {
       sessionMarker: "会话标记",
       addMarker: "添加标记",
       markerLabel: "标记名称",
+      recentMarkers: "最近标记",
+      watchStopped: "监视已停止",
+      sampleInterval: "采样间隔",
+      lastSample: "上次采样",
+      session: "会话",
+      addDrawableChildren: "添加可绘图成员",
+      addAllVisibleLeaves: "添加当前可见叶子",
+      recentAdded: "最近添加",
+      addedNVariables: "已添加 {n} 个变量",
+      resetLayout: "重置布局",
+      addWidget: "添加组件",
+      deleteWidget: "删除组件",
+      duplicateWidget: "复制组件",
+      widgetConfig: "组件配置",
+      numericCard: "数值卡片",
+      bitfield: "位域显示",
+      barArray: "数组柱状图",
+      matrixHeatmap: "矩阵/热力图",
+      statusLed: "状态灯",
+      rawText: "原始文本",
+      bindings: "数据绑定",
+      configJson: "配置 JSON",
+      noWidgetSelected: "未选择组件",
+      addToDashboard: "添加到仪表盘",
+      asNumericCard: "作为数值卡片",
+      asBitfield: "作为位域",
+      asLivePlot: "作为曲线",
+      noWidgetData: "无组件数据",
+      symbolProvider: "符号提供器",
+      offlineGdbPlanned: "离线 GDB 符号索引将在后续版本支持",
+      dashboardCanvas: "仪表画布",
+      widgetPalette: "组件栏",
+      newDashboard: "新建仪表盘",
+      saveDashboard: "保存仪表盘",
+      openDashboard: "打开仪表盘",
+      workspaceLayout: "工作台布局",
+      crosshair: "十字光标",
+      plotHint: "滚轮缩放 X 轴，Shift+滚轮缩放 Y 轴，双击自动适配",
+      layoutPreset: "布局预设",
+      balanced: "均衡",
+      plotFocus: "曲线优先",
+      watchFocus: "监视优先",
+      consoleFocus: "控制台优先",
+      variableWork: "变量工作",
+      newSession: "新建会话",
+      saveSession: "保存会话",
+      openSession: "打开会话",
+      sessionNotes: "会话笔记",
+      copyVisibleLogs: "复制可见日志",
+      saveLogs: "保存日志",
+      typeFilter: "类型筛选",
+      drawableOnly: "仅可绘图",
+      integer: "整数",
+      complexFilter: "复合类型",
+      addSearchResults: "添加搜索结果",
+      watchStats: "变量统计",
+      min_: "最小值",
+      max_: "最大值",
+      slope: "斜率",
+      mean: "均值",
+      delta: "变化量",
       groupMode: "分组",
       flat: "平铺",
       prefix: "前缀",
@@ -1373,6 +1731,67 @@ function App() {
       sessionMarker: "Session Marker",
       addMarker: "Add Marker",
       markerLabel: "Marker Label",
+      recentMarkers: "Recent Markers",
+      watchStopped: "Watch Stopped",
+      sampleInterval: "Sample Interval",
+      lastSample: "Last Sample",
+      session: "Session",
+      addDrawableChildren: "Add Drawable Children",
+      addAllVisibleLeaves: "Add Visible Leaves",
+      recentAdded: "Recent Added",
+      addedNVariables: "Added {n} variables",
+      resetLayout: "Reset Layout",
+      addWidget: "Add Widget",
+      deleteWidget: "Delete Widget",
+      duplicateWidget: "Duplicate Widget",
+      widgetConfig: "Widget Config",
+      numericCard: "Numeric Card",
+      bitfield: "Bitfield",
+      barArray: "Bar Array",
+      matrixHeatmap: "Matrix / Heatmap",
+      statusLed: "Status LED",
+      rawText: "Raw Text",
+      bindings: "Bindings",
+      configJson: "Config JSON",
+      noWidgetSelected: "No widget selected",
+      addToDashboard: "Add to Dashboard",
+      asNumericCard: "As Numeric Card",
+      asBitfield: "As Bitfield",
+      asLivePlot: "As Live Plot",
+      noWidgetData: "No widget data",
+      symbolProvider: "Symbol Provider",
+      offlineGdbPlanned: "Offline GDB symbol indexing will be supported in a future version",
+      dashboardCanvas: "Dashboard Canvas",
+      widgetPalette: "Widget Palette",
+      newDashboard: "New Dashboard",
+      saveDashboard: "Save Dashboard",
+      openDashboard: "Open Dashboard",
+      workspaceLayout: "Workspace Layout",
+      crosshair: "Crosshair",
+      plotHint: "Wheel zooms X, Shift+Wheel zooms Y, double-click to auto-fit",
+      layoutPreset: "Layout Preset",
+      balanced: "Balanced",
+      plotFocus: "Plot Focus",
+      watchFocus: "Watch Focus",
+      consoleFocus: "Console Focus",
+      variableWork: "Variable Work",
+      newSession: "New Session",
+      saveSession: "Save Session",
+      openSession: "Open Session",
+      sessionNotes: "Session Notes",
+      copyVisibleLogs: "Copy Visible Logs",
+      saveLogs: "Save Logs",
+      typeFilter: "Type Filter",
+      drawableOnly: "Drawable Only",
+      integer: "Integer",
+      complexFilter: "Complex",
+      addSearchResults: "Add Search Results",
+      watchStats: "Watch Stats",
+      min_: "Min",
+      max_: "Max",
+      slope: "Slope",
+      mean: "Mean",
+      delta: "Delta",
       groupMode: "Group",
       flat: "Flat",
       prefix: "Prefix",
@@ -1941,6 +2360,99 @@ function App() {
   });
   useEffect(() => { localStorage.setItem("octolink.recentWatchExpressions", JSON.stringify(recentWatchExpressions)); }, [recentWatchExpressions]);
 
+  const [recentAddedExpressions, setRecentAddedExpressions] = useState<string[]>(() => {
+    try { return JSON.parse(localStorage.getItem("octolink.recentAddedExpressions") || "[]"); } catch { return []; }
+  });
+  useEffect(() => { localStorage.setItem("octolink.recentAddedExpressions", JSON.stringify(recentAddedExpressions)); }, [recentAddedExpressions]);
+
+  function addToRecentAdded(expr: string) {
+    setRecentAddedExpressions((prev) => {
+      const filtered = prev.filter((e) => e !== expr);
+      return [expr, ...filtered].slice(0, 20);
+    });
+  }
+
+  // ── Dashboard Canvas state ─────────────────────────────────────────────
+  const [dashboardMode, setDashboardMode] = useState<"classic" | "dashboard">("classic");
+  const [dashboardCanvas, setDashboardCanvas] = useState<DashboardCanvas>(() => createDefaultDashboard());
+  const [selectedWidgetId, setSelectedWidgetId] = useState<string | null>(null);
+  const [widgetPaletteOpen, setWidgetPaletteOpen] = useState(false);
+  // widgetConfigDraft reserved for future use
+
+  function createDefaultDashboard(): DashboardCanvas {
+    return {
+      schemaVersion: 1,
+      kind: "octolink.dashboard",
+      name: `Dashboard ${new Date().toLocaleDateString()}`,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      layout: { cols: 12, rowHeight: 32 },
+      widgets: [
+        { id: "lp-1", type: "live_plot", title: "Live Plot", layout: { x: 0, y: 0, w: 12, h: 12 }, bindings: [], config: {} },
+        { id: "nc-1", type: "numeric_card", title: "uwTick", layout: { x: 0, y: 12, w: 3, h: 3 }, bindings: [{ expression: "uwTick", valueType: "u32" }], config: { precision: 0, unit: "" } },
+      ],
+    };
+  }
+
+  function addDashboardWidget(type: DashboardWidgetType) {
+    const id = `${type}-${Date.now()}`;
+    const widget: DashboardWidget = {
+      id, type, title: type.replace(/_/g, " "), layout: { x: 0, y: 0, w: 4, h: 4 }, bindings: [], config: {},
+    };
+    setDashboardCanvas((prev) => ({ ...prev, updatedAt: new Date().toISOString(), widgets: [...prev.widgets, widget] }));
+    setSelectedWidgetId(id);
+  }
+
+  function updateDashboardWidget(id: string, patch: Partial<DashboardWidget>) {
+    setDashboardCanvas((prev) => ({
+      ...prev, updatedAt: new Date().toISOString(),
+      widgets: prev.widgets.map((w) => (w.id === id ? { ...w, ...patch } : w)),
+    }));
+  }
+
+  function deleteDashboardWidget(id: string) {
+    setDashboardCanvas((prev) => ({ ...prev, updatedAt: new Date().toISOString(), widgets: prev.widgets.filter((w) => w.id !== id) }));
+    if (selectedWidgetId === id) setSelectedWidgetId(null);
+  }
+
+  function duplicateDashboardWidget(id: string) {
+    setDashboardCanvas((prev) => {
+      const src = prev.widgets.find((w) => w.id === id);
+      if (!src) return prev;
+      const copy: DashboardWidget = { ...src, id: `${src.type}-${Date.now()}`, title: `${src.title} (copy)`, layout: { ...src.layout, y: src.layout.y + src.layout.h } };
+      return { ...prev, updatedAt: new Date().toISOString(), widgets: [...prev.widgets, copy] };
+    });
+  }
+
+  async function saveDashboard() {
+    try {
+      const canvas = { ...dashboardCanvas, updatedAt: new Date().toISOString() };
+      const defaultName = `${sanitizeFileName(canvas.name)}.octolink.dashboard.json`;
+      const selectedPath = await save({ title: "Save Dashboard", defaultPath: defaultName, filters: [{ name: "OctoLink Dashboard", extensions: ["octolink.dashboard.json"] }] }) as string | null;
+      if (!selectedPath) return;
+      await invoke("write_text_file", { path: selectedPath, contents: JSON.stringify(canvas, null, 2) });
+      setProfileMessage({ type: "success", text: language === "zh" ? "仪表盘已保存" : "Dashboard saved" });
+    } catch (e) { setProfileMessage({ type: "error", text: String(e) }); }
+  }
+
+  async function openDashboard() {
+    try {
+      const selectedPath = await open({ title: "Open Dashboard", filters: [{ name: "OctoLink Dashboard", extensions: ["octolink.dashboard.json"] }] }) as string | null;
+      if (!selectedPath) return;
+      const contents = await invoke<string>("read_text_file", { path: selectedPath });
+      const parsed = JSON.parse(contents);
+      if (parsed.schemaVersion !== 1) { setProfileMessage({ type: "error", text: "Unsupported dashboard version" }); return; }
+      setDashboardCanvas(parsed as DashboardCanvas);
+      setSelectedWidgetId(null);
+      setProfileMessage({ type: "success", text: language === "zh" ? "仪表盘已加载" : "Dashboard loaded" });
+    } catch (e) { setProfileMessage({ type: "error", text: String(e) }); }
+  }
+
+  function newDashboard() {
+    setDashboardCanvas(createDefaultDashboard());
+    setSelectedWidgetId(null);
+  }
+
   // ── Variable Picker state ───────────────────────────────────────────────
   const [variablePickerOpen, setVariablePickerOpen] = useState(false);
   const [_variableSourceFiles, setVariableSourceFiles] = useState<string[]>([]);
@@ -1953,6 +2465,109 @@ function App() {
   const [selectedVariableNodeId, setSelectedVariableNodeId] = useState<string | null>(null);
   const [collapsedVariableFileGroups, setCollapsedVariableFileGroups] = useState<Record<string, boolean>>({});
   const [collapsedSourceDirs, setCollapsedSourceDirs] = useState<Record<string, boolean>>({});
+
+  // ── Plot autofit listener ─────────────────────────────────────────────
+  useEffect(() => {
+    const handler = () => {
+      setPlotXMode("auto_fit");
+      setAutoScaleY(true);
+      setChartYZoom(1);
+    };
+    window.addEventListener("octolink-plot-autofit", handler);
+    return () => window.removeEventListener("octolink-plot-autofit", handler);
+  }, []);
+
+  // ── Watch session tracking (for session-aware plot line breaks) ────────
+  const [watchSessionId, setWatchSessionId] = useState(0);
+  const watchSessionIdRef = useRef(0);
+  useEffect(() => { watchSessionIdRef.current = watchSessionId; }, [watchSessionId]);
+  function beginNewWatchSession() {
+    setWatchSessionId((prev) => {
+      const next = prev + 1;
+      watchSessionIdRef.current = next;
+      return next;
+    });
+  }
+
+  // ── Watch Analytics helper ────────────────────────────────────────────
+  interface WatchStats { count: number; min: number | null; max: number | null; mean: number | null; latest: number | null; delta: number | null; slopePerSec: number | null; ageMs: number | null; }
+  function computeWatchStats(points: WatchSamplePoint[], windowMs?: number): WatchStats {
+    const now = Date.now();
+    const cutoff = windowMs ? now - windowMs : 0;
+    const windowed = windowMs ? points.filter(p => p.t >= cutoff) : points;
+    const count = windowed.length;
+    if (count === 0) return { count: 0, min: null, max: null, mean: null, latest: null, delta: null, slopePerSec: null, ageMs: null };
+    let min = Infinity, max = -Infinity, sum = 0;
+    for (const p of windowed) {
+      if (p.value < min) min = p.value;
+      if (p.value > max) max = p.value;
+      sum += p.value;
+    }
+    const latest = windowed[count - 1].value;
+    const mean = sum / count;
+    const delta = count >= 2 ? latest - windowed[0].value : null;
+    const dt = count >= 2 ? (windowed[count - 1].t - windowed[0].t) / 1000 : 0;
+    const slopePerSec = dt > 0 && delta !== null ? delta / dt : null;
+    const ageMs = now - windowed[count - 1].t;
+    return { count, min: min === Infinity ? null : min, max: max === -Infinity ? null : max, mean, latest, delta, slopePerSec, ageMs };
+  }
+
+  // ── Session System ────────────────────────────────────────────────────
+  interface OctoLinkSession { schemaVersion: 1; name: string; startedAt: string; updatedAt: string; profileName: string; elfPath: string; markers: SessionMarker[]; watchVariables: { expression: string; valueType: string; visible: boolean }[]; layout: WorkspaceLayout; notes: string; }
+  const [sessionName, setSessionName] = useState(() => `Session ${new Date().toLocaleDateString()}`);
+  const [sessionNotes, setSessionNotes] = useState("");
+  const [sessionStartedAt, setSessionStartedAt] = useState(() => new Date().toISOString());
+  function buildSession(): OctoLinkSession {
+    return { schemaVersion: 1, name: sessionName, startedAt: sessionStartedAt, updatedAt: new Date().toISOString(), profileName: currentProfileName, elfPath, markers: sessionMarkers, watchVariables: watchVars.map(v => ({ expression: v.expression, valueType: v.value_type, visible: chartVisibleIds[v.id] === true })), layout: workspaceLayout, notes: sessionNotes };
+  }
+  async function saveSession() {
+    try {
+      const session = buildSession();
+      const defaultName = `${sanitizeFileName(sessionName)}.octosession.json`;
+      const selectedPath = await save({ title: "Save Session", defaultPath: defaultName, filters: [{ name: "OctoLink Session", extensions: ["octosession.json"] }] }) as string | null;
+      if (!selectedPath) return;
+      await invoke("write_text_file", { path: selectedPath, contents: JSON.stringify(session, null, 2) });
+      setProfileMessage({ type: "success", text: language === "zh" ? "会话已保存" : "Session saved" });
+    } catch (e) { setProfileMessage({ type: "error", text: String(e) }); }
+  }
+  async function openSession() {
+    try {
+      const selectedPath = await open({ title: "Open Session", filters: [{ name: "OctoLink Session", extensions: ["octosession.json"] }] }) as string | null;
+      if (!selectedPath) return;
+      const contents = await invoke<string>("read_text_file", { path: selectedPath });
+      const session = JSON.parse(contents) as OctoLinkSession;
+      if (session.schemaVersion !== 1) { setProfileMessage({ type: "error", text: "Unsupported session version" }); return; }
+      setSessionName(session.name);
+      setSessionNotes(session.notes || "");
+      setSessionStartedAt(session.startedAt);
+      if (session.markers) setSessionMarkers(session.markers);
+      if (session.layout) { setWorkspaceLayout(session.layout); wsLayoutRef.current = session.layout; }
+      setProfileMessage({ type: "success", text: language === "zh" ? "会话已加载" : "Session loaded" });
+    } catch (e) { setProfileMessage({ type: "error", text: String(e) }); }
+  }
+  function newSession() {
+    const yn = window.confirm(language === "zh" ? "新建会话将清空 markers 和历史数据，继续？" : "New session will clear markers and history. Continue?");
+    if (!yn) return;
+    setSessionMarkers([]);
+    watchHistoryRef.current = {};
+    setChartVersion(v => v + 1);
+    setSessionName(`Session ${new Date().toLocaleDateString()}`);
+    setSessionNotes("");
+    setSessionStartedAt(new Date().toISOString());
+  }
+
+  // ── Session Markers ────────────────────────────────────────────────────
+  const [sessionMarkers, setSessionMarkers] = useState<SessionMarker[]>([]);
+
+  function addSessionMarker(label: string) {
+    const marker: SessionMarker = {
+      id: `marker-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      t: Date.now(),
+      label,
+      sessionId: watchSessionIdRef.current,
+    };
+    setSessionMarkers((prev) => [...prev, marker]);
+  }
 
   // ── Variable Picker resizable pane widths ───────────────────────────────
   const [pickerLeftWidth, setPickerLeftWidth] = useState<number>(() => {
@@ -1995,6 +2610,81 @@ function App() {
       resizer.removeEventListener("pointercancel", onUp);
       localStorage.setItem("octolink.pickerLeftWidth", String(pickerLeftRef.current));
       localStorage.setItem("octolink.pickerRightWidth", String(pickerRightRef.current));
+    };
+
+    resizer.addEventListener("pointermove", onMove);
+    resizer.addEventListener("pointerup", onUp);
+    resizer.addEventListener("pointercancel", onUp);
+  }, []);
+
+  // ── Workspace resizable layout ──────────────────────────────────────────
+  interface WorkspaceLayout { leftWidth: number; rightWidth: number; consoleHeight: number; }
+  const DEFAULT_WORKSPACE_LAYOUT: WorkspaceLayout = { leftWidth: 300, rightWidth: 320, consoleHeight: 180 };
+  const [workspaceLayout, setWorkspaceLayout] = useState<WorkspaceLayout>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("octolink.workspaceLayout") || "");
+      if (saved && typeof saved.leftWidth === "number" && typeof saved.rightWidth === "number" && typeof saved.consoleHeight === "number") return saved;
+    } catch {}
+    return DEFAULT_WORKSPACE_LAYOUT;
+  });
+  const wsLayoutRef = useRef(workspaceLayout);
+  useEffect(() => { wsLayoutRef.current = workspaceLayout; }, [workspaceLayout]);
+  useEffect(() => {
+    localStorage.setItem("octolink.workspaceLayout", JSON.stringify(workspaceLayout));
+  }, [workspaceLayout]);
+  function resetWorkspaceLayout() {
+    setWorkspaceLayout(DEFAULT_WORKSPACE_LAYOUT);
+    wsLayoutRef.current = DEFAULT_WORKSPACE_LAYOUT;
+  }
+
+  // ── Layout Presets ─────────────────────────────────────────────────────
+  const LAYOUT_PRESETS: Record<string, WorkspaceLayout> = {
+    balanced: { leftWidth: 300, rightWidth: 320, consoleHeight: 180 },
+    plot_focus: { leftWidth: 260, rightWidth: 280, consoleHeight: 90 },
+    watch_focus: { leftWidth: 260, rightWidth: 430, consoleHeight: 140 },
+    console_focus: { leftWidth: 300, rightWidth: 300, consoleHeight: 320 },
+    variable_work: { leftWidth: 360, rightWidth: 380, consoleHeight: 120 },
+  };
+  type LayoutPreset = keyof typeof LAYOUT_PRESETS;
+  function applyLayoutPreset(preset: LayoutPreset) {
+    const layout = LAYOUT_PRESETS[preset];
+    if (layout) {
+      setWorkspaceLayout(layout);
+      wsLayoutRef.current = layout;
+    }
+  }
+
+  const handleWsResizerDown = useCallback((target: "left" | "right" | "console") => (e: React.PointerEvent) => {
+    const resizer = e.currentTarget as HTMLElement;
+    resizer.setPointerCapture(e.pointerId);
+    resizer.classList.add("active");
+    document.body.classList.add("octolink-resizing");
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const startLayout = { ...wsLayoutRef.current };
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      const next = { ...wsLayoutRef.current };
+      if (target === "left") {
+        next.leftWidth = Math.max(240, Math.min(460, Math.round(startLayout.leftWidth + dx)));
+      } else if (target === "right") {
+        next.rightWidth = Math.max(260, Math.min(520, Math.round(startLayout.rightWidth - dx)));
+      } else if (target === "console") {
+        next.consoleHeight = Math.max(80, Math.min(360, Math.round(startLayout.consoleHeight - dy)));
+      }
+      wsLayoutRef.current = next;
+      setWorkspaceLayout(next);
+    };
+
+    const onUp = () => {
+      resizer.classList.remove("active");
+      document.body.classList.remove("octolink-resizing");
+      resizer.removeEventListener("pointermove", onMove);
+      resizer.removeEventListener("pointerup", onUp);
+      resizer.removeEventListener("pointercancel", onUp);
+      localStorage.setItem("octolink.workspaceLayout", JSON.stringify(wsLayoutRef.current));
     };
 
     resizer.addEventListener("pointermove", onMove);
@@ -2254,7 +2944,7 @@ function App() {
     if (n == null) return;
     const now = Date.now();
     const list = watchHistoryRef.current[id] ?? [];
-    list.push({ t: now, value: n, raw: rawValue });
+    list.push({ t: now, value: n, raw: rawValue, sessionId: watchSessionIdRef.current });
     // Trim by max points only (no time-based trimming)
     if (list.length > chartMaxPoints) {
       list.splice(0, list.length - chartMaxPoints);
@@ -2563,6 +3253,7 @@ function App() {
       effectiveInterval = 3000; setWatchInterval(3000);
     }
     if (watchMode === "gdb_display_poll") await configureDisplayWatch();
+    beginNewWatchSession();
     setWatchRunning(true);
     setSkippedPolls(0);
     setLastPollStatus("");
@@ -2998,6 +3689,41 @@ function App() {
     }
     const vt = (node.valueTypeHint as WatchVariable["value_type"]) || "raw";
     addWatchExpression(expr, vt, { plotVisible: node.drawable });
+    addToRecentAdded(expr);
+  }
+
+  function collectDrawableLeaves(node: VariableTreeNode): VariableTreeNode[] {
+    const result: VariableTreeNode[] = [];
+    function walk(n: VariableTreeNode) {
+      if (n.drawable && !n.expandable) result.push(n);
+      for (const c of n.children ?? []) walk(c);
+    }
+    walk(node);
+    return result;
+  }
+
+  function batchAddDrawableChildren(parentNode: VariableTreeNode) {
+    if (!parentNode.loadedChildren || !parentNode.children || parentNode.children.length === 0) {
+      setProfileMessage({ type: "info", text: language === "zh" ? "请先展开节点" : "Expand the node first" });
+      return;
+    }
+    const leaves = collectDrawableLeaves(parentNode);
+    if (leaves.length === 0) {
+      setProfileMessage({ type: "info", text: language === "zh" ? "没有可绘图的叶子成员" : "No drawable leaf members" });
+      return;
+    }
+    let added = 0;
+    for (const leaf of leaves) {
+      const existing = watchVars.find((v) => v.expression === leaf.expression);
+      if (!existing) {
+        const vt = (leaf.valueTypeHint as WatchVariable["value_type"]) || "raw";
+        addWatchExpression(leaf.expression, vt, { plotVisible: true });
+        addToRecentAdded(leaf.expression);
+        added++;
+      }
+    }
+    const msg = t.addedNVariables.replace("{n}", String(added));
+    setProfileMessage({ type: "success", text: msg });
   }
 
   function getFilteredVariableTree(): VariableTreeNode[] {
@@ -3402,6 +4128,13 @@ function App() {
         windowSec: chartWindowSec,
         visibleCount: watchVars.filter((v) => chartVisibleIds[v.id] === true).length,
       },
+      markers: sessionMarkers.slice(-20),
+      dashboard: {
+        name: dashboardCanvas.name,
+        mode: dashboardMode,
+        widgetCount: dashboardCanvas.widgets.length,
+        widgets: dashboardCanvas.widgets.map(w => ({ id: w.id, type: w.type, title: w.title, bindings: w.bindings.map(b => b.expression) })),
+      },
       variablePicker: {
         loadedVariables: variableTree.length,
         selectedSourceFile,
@@ -3502,6 +4235,21 @@ function App() {
       { id: "dev-tools", title: t.developerTools, group: "Tools", keywords: ["dev", "tools", "debug"], enabled: true, run: () => setDevToolsOpen(true) },
       { id: "debug-snapshot", title: t.debugSnapshot, group: "Tools", keywords: ["debug", "snapshot", "json"], enabled: true, run: () => setDebugSnapshotOpen(true) },
       { id: "agent-bridge", title: t.agentBridge, group: "Tools", keywords: ["agent", "bridge", "snapshot"], enabled: true, run: () => setAgentBridgeOpen(true) },
+      { id: "reset-layout", title: t.resetLayout, group: "View", keywords: ["reset", "layout", "workspace"], enabled: true, run: resetWorkspaceLayout },
+      { id: "layout-balanced", title: `${t.layoutPreset}: ${t.balanced}`, group: "View", keywords: ["layout", "balanced"], enabled: true, run: () => applyLayoutPreset("balanced") },
+      { id: "layout-plot", title: `${t.layoutPreset}: ${t.plotFocus}`, group: "View", keywords: ["layout", "plot"], enabled: true, run: () => applyLayoutPreset("plot_focus") },
+      { id: "layout-watch", title: `${t.layoutPreset}: ${t.watchFocus}`, group: "View", keywords: ["layout", "watch"], enabled: true, run: () => applyLayoutPreset("watch_focus") },
+      { id: "layout-console", title: `${t.layoutPreset}: ${t.consoleFocus}`, group: "View", keywords: ["layout", "console"], enabled: true, run: () => applyLayoutPreset("console_focus") },
+      { id: "layout-varwork", title: `${t.layoutPreset}: ${t.variableWork}`, group: "View", keywords: ["layout", "variable"], enabled: true, run: () => applyLayoutPreset("variable_work") },
+      { id: "new-session", title: t.newSession, group: "Session", keywords: ["new", "session"], enabled: true, run: newSession },
+      { id: "save-session", title: t.saveSession, group: "Session", keywords: ["save", "session"], enabled: true, run: saveSession },
+      { id: "open-session", title: t.openSession, group: "Session", keywords: ["open", "session"], enabled: true, run: openSession },
+      { id: "dashboard-classic", title: language === "zh" ? "经典工作台" : "Classic Workspace", group: "Dashboard", keywords: ["classic", "workspace"], enabled: true, run: () => setDashboardMode("classic") },
+      { id: "dashboard-canvas", title: t.dashboardCanvas, group: "Dashboard", keywords: ["dashboard", "canvas"], enabled: true, run: () => setDashboardMode("dashboard") },
+      { id: "widget-palette", title: t.widgetPalette, group: "Dashboard", keywords: ["widget", "palette", "add"], enabled: true, run: () => setWidgetPaletteOpen(true) },
+      { id: "save-dashboard", title: t.saveDashboard, group: "Dashboard", keywords: ["save", "dashboard"], enabled: true, run: saveDashboard },
+      { id: "open-dashboard", title: t.openDashboard, group: "Dashboard", keywords: ["open", "dashboard"], enabled: true, run: openDashboard },
+      { id: "new-dashboard", title: t.newDashboard, group: "Dashboard", keywords: ["new", "dashboard"], enabled: true, run: newDashboard },
     ];
   }
 
@@ -3544,6 +4292,7 @@ function App() {
   }
   function clearChartHistory() {
     watchHistoryRef.current = {};
+    setSessionMarkers([]);
     setChartVersion((v) => v + 1);
   }
 
@@ -3642,6 +4391,26 @@ function App() {
                 <div className="menu-dropdown-divider" />
                 <button className="menu-dropdown-item" onClick={() => { setDebugSnapshotOpen(true); setActiveMenu(null); }}>{t.debugSnapshot}</button>
                 <button className="menu-dropdown-item" onClick={() => { setAgentBridgeOpen(true); setActiveMenu(null); }}>{t.agentBridge}</button>
+                <div className="menu-dropdown-divider" />
+                <button className="menu-dropdown-item" onClick={() => { newSession(); setActiveMenu(null); }}>{t.newSession}</button>
+                <button className="menu-dropdown-item" onClick={() => { saveSession(); setActiveMenu(null); }}>{t.saveSession}</button>
+                <button className="menu-dropdown-item" onClick={() => { openSession(); setActiveMenu(null); }}>{t.openSession}</button>
+                <div className="menu-dropdown-divider" />
+                <div className="menu-dropdown-divider" />
+                <button className="menu-dropdown-item" onClick={() => { setDashboardMode("classic"); setActiveMenu(null); }}>{language === "zh" ? "经典工作台" : "Classic Workspace"}</button>
+                <button className="menu-dropdown-item" onClick={() => { setDashboardMode("dashboard"); setActiveMenu(null); }}>{t.dashboardCanvas}</button>
+                <button className="menu-dropdown-item" onClick={() => { setWidgetPaletteOpen(true); setActiveMenu(null); }}>{t.widgetPalette}</button>
+                <button className="menu-dropdown-item" onClick={() => { saveDashboard(); setActiveMenu(null); }}>{t.saveDashboard}</button>
+                <button className="menu-dropdown-item" onClick={() => { openDashboard(); setActiveMenu(null); }}>{t.openDashboard}</button>
+                <button className="menu-dropdown-item" onClick={() => { newDashboard(); setActiveMenu(null); }}>{t.newDashboard}</button>
+                <div className="menu-dropdown-divider" />
+                <button className="menu-dropdown-item" onClick={() => { resetWorkspaceLayout(); setActiveMenu(null); }}>{t.resetLayout}</button>
+                <div className="menu-dropdown-label">{t.layoutPreset}</div>
+                {Object.entries(LAYOUT_PRESETS).map(([key]) => (
+                  <button key={key} className="menu-dropdown-item" onClick={() => { applyLayoutPreset(key as LayoutPreset); setActiveMenu(null); }}>
+                    {t[key as keyof typeof t] || key}
+                  </button>
+                ))}
               </div>
             )}
           </div>
@@ -3686,7 +4455,14 @@ function App() {
           <span><span className={gdbOk ? "badge badge-ok" : gdbStatus.running ? "badge badge-stale" : "badge badge-neutral"}>
             {t.gdb}: {gdbOk ? "Connected" : gdbStatus.running ? "Running" : "Stopped"}
           </span></span>
-          {watchRunning && <span className="badge badge-accent">Watch: Active</span>}
+          <span><span className={ocdOk ? "debug-status-chip ready" : ocdStatus.running ? "debug-status-chip warning" : "debug-status-chip stopped"}>{t.openocd}: {ocdOk ? "Ready" : ocdStatus.running ? "Starting" : "Stopped"}</span></span>
+          <span><span className={gdbOk ? "debug-status-chip ready" : gdbStatus.running ? "debug-status-chip warning" : "debug-status-chip stopped"}>{t.gdb}: {gdbOk ? "Connected" : gdbStatus.running ? "Running" : "Stopped"}</span></span>
+          <span><span className={gdbStatus.target_state === "running" ? "debug-status-chip ready" : "debug-status-chip stopped"}>{t.target}: {gdbStatus.target_state === "running" ? t.running : t.stopped}</span></span>
+          {watchRunning ? (
+            <span className="debug-status-chip ready">Watch: {watchInterval}ms · S#{watchSessionId}</span>
+          ) : (
+            <span className="debug-status-chip stopped">{t.watchStopped}</span>
+          )}
         </div>
       </header>
 
@@ -3696,7 +4472,7 @@ function App() {
         </div>
       )}
 
-      <div className="workbench">
+      <div className="workbench" style={{ gridTemplateColumns: `${workspaceLayout.leftWidth}px 6px minmax(0, 1fr) 6px ${workspaceLayout.rightWidth}px` }}>
 
         {/* ═══════════════════ LEFT RAIL ═══════════════════ */}
         <aside className="left-rail">
@@ -3942,9 +4718,19 @@ function App() {
                   <div className="inspector-row"><span className="label">{t.errors}</span><span>{v.error_count}</span></div>
                   {v.last_error && <div className="inspector-row"><span className="label">{t.lastError}</span><span className="eval-error-text">{v.last_error}</span></div>}
                   {v.raw_response && <div className="inspector-row full-width"><span className="label">{t.raw}</span><span className="mono eval-raw selected-variable-raw">{v.raw_response}</span></div>}
-                  {watchHistoryRef.current[v.id] && (
-                    <div className="inspector-row"><span className="label">{t.history}</span><span>{watchHistoryRef.current[v.id].length} pts</span></div>
-                  )}
+                  {watchHistoryRef.current[v.id] && (() => {
+                    const stats = computeWatchStats(watchHistoryRef.current[v.id], chartWindowSec * 1000);
+                    return (
+                      <>
+                        <div className="inspector-row"><span className="label">{t.history}</span><span>{stats.count} pts</span></div>
+                        {stats.min !== null && <div className="inspector-row"><span className="label">{t.min_}</span><span className="mono" style={{fontSize:"0.78em"}}>{Number.isFinite(stats.min) ? stats.min.toFixed(4) : '—'}</span></div>}
+                        {stats.max !== null && <div className="inspector-row"><span className="label">{t.max_}</span><span className="mono" style={{fontSize:"0.78em"}}>{Number.isFinite(stats.max) ? stats.max.toFixed(4) : '—'}</span></div>}
+                        {stats.mean !== null && <div className="inspector-row"><span className="label">{t.mean}</span><span className="mono" style={{fontSize:"0.78em"}}>{stats.mean.toFixed(4)}</span></div>}
+                        {stats.delta !== null && <div className="inspector-row"><span className="label">{t.delta}</span><span className={`mono ${(stats.delta ?? 0) > 0 ? 'trend-up' : (stats.delta ?? 0) < 0 ? 'trend-down' : ''}`} style={{fontSize:"0.78em"}}>{(stats.delta >= 0 ? '+' : '')}{stats.delta.toFixed(4)}</span></div>}
+                        {stats.slopePerSec !== null && <div className="inspector-row"><span className="label">{t.slope}</span><span className="mono" style={{fontSize:"0.78em"}}>{stats.slopePerSec.toFixed(4)}/s</span></div>}
+                      </>
+                    );
+                  })()}
 
                   {/* ── Plot Settings ────────────────────────────── */}
                   <div className="panel-divider" />
@@ -4021,9 +4807,43 @@ function App() {
           </div>
         </aside>
 
-        {/* ═══════════════════ CENTER STAGE ═══════════════════ */}
-        <main className="center-stage">
+        {/* Resizer: left | center */}
+        <div className="workspace-resizer vertical" onPointerDown={handleWsResizerDown("left")} />
 
+        {/* ═══════════════════ CENTER STAGE ═══════════════════ */}
+        <main className="center-stage" style={{ gridTemplateRows: dashboardMode === "dashboard" ? "minmax(0, 1fr)" : `minmax(0, 1fr) 6px ${workspaceLayout.consoleHeight}px` }}>
+
+          {dashboardMode === "dashboard" ? (
+            <div className="dashboard-canvas">
+              <div className="dashboard-canvas-header">
+                <h2>{t.dashboardCanvas}</h2>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button className="btn-sm btn-secondary" onClick={() => setWidgetPaletteOpen(true)}>+ {t.addWidget}</button>
+                </div>
+              </div>
+              <div className="dashboard-canvas-grid" style={{ gridAutoRows: dashboardCanvas.layout.rowHeight }}>
+                {dashboardCanvas.widgets.map((widget) => (
+                  <div key={widget.id}
+                    className={`dashboard-widget${selectedWidgetId === widget.id ? " selected" : ""}`}
+                    style={{ gridColumn: `${widget.layout.x + 1} / span ${widget.layout.w}`, gridRow: `${widget.layout.y + 1} / span ${widget.layout.h}` }}
+                    onClick={() => setSelectedWidgetId(widget.id)}
+                  >
+                    <div className="dashboard-widget-header">
+                      <span className="dashboard-widget-title">{widget.title}</span>
+                      <span className="dashboard-widget-type-badge">{widget.type}</span>
+                    </div>
+                    <div className="dashboard-widget-body">
+                      {renderDashboardWidget(widget, watchVars, watchHistoryRef, chartVisibleIds, plotChannelConfig, chartWindowSec, chartVersion, autoScaleY, chartYZoom, plotYScaleMode, plotXMode, selectedWatchId, language, sessionMarkers)}
+                    </div>
+                  </div>
+                ))}
+                {dashboardCanvas.widgets.length === 0 && (
+                  <div style={{ gridColumn: "1 / -1", padding: 40, textAlign: "center", color: "var(--muted)" }}>{t.noWidgetData}</div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <>
           {/* ── Live Plot ──────────────────────────────────────── */}
           <section className="plot-panel">
             <div className="panel-header">
@@ -4079,9 +4899,30 @@ function App() {
                 <span>{chartYZoom.toFixed(1)}x</span>
               </label>
               <span className="zoom-hint">{plotXMode === "auto_fit" ? t.autoFitHint : plotXMode === "rolling" ? t.rollingHint : t.fullHistoryHint}</span>
+              <span className="zoom-hint" style={{ marginLeft: 8 }}>{t.plotHint}</span>
               <span style={{ fontSize: "0.78em", color: "var(--muted)", marginLeft: "auto" }}>
                 {watchVars.filter((v) => chartVisibleIds[v.id] === true).length} / {watchVars.length}
               </span>
+            </div>
+
+            {/* Marker strip */}
+            <div className="plot-marker-strip">
+              <button className="btn-sm btn-secondary" onClick={() => {
+                const label = window.prompt(t.markerLabel || "Marker label");
+                if (label && label.trim()) addSessionMarker(label.trim());
+              }}>{t.addMarker}</button>
+              {sessionMarkers.length > 0 && (
+                <>
+                  {sessionMarkers.slice(-3).reverse().map((mk) => (
+                    <span key={mk.id} className="marker-chip" title={`${mk.label} @ ${new Date(mk.t).toLocaleTimeString()}`}>
+                      {mk.label}
+                    </span>
+                  ))}
+                  {sessionMarkers.length > 3 && (
+                    <span className="marker-chip-more">+{sessionMarkers.length - 3}</span>
+                  )}
+                </>
+              )}
             </div>
 
             <div className="plot-variable-strip">
@@ -4123,6 +4964,7 @@ function App() {
                 plotXMode={plotXMode}
                 selectedWatchId={selectedWatchId}
                 lang={language}
+                markers={sessionMarkers}
                 emptyMessage={
                   watchVars.filter((v) => {
                     const cfg = plotChannelConfig[v.id];
@@ -4135,8 +4977,11 @@ function App() {
             </div>
           </section>
 
+          {/* Resizer: plot | console */}
+          <div className="workspace-resizer horizontal" onPointerDown={handleWsResizerDown("console")} />
+
           {/* ── Console (Logs) ─────────────────────────────────── */}
-          <section className="console-panel" style={{ height: showLogs ? 220 : 38 }}>
+          <section className="console-panel" style={{ height: showLogs ? Math.max(38, workspaceLayout.consoleHeight) : 38 }}>
             <div className="console-header" onClick={() => setShowLogs(!showLogs)}>
               <span className="arrow">{showLogs ? "▼" : "▶"}</span>
               <span>{t.console}</span>
@@ -4171,7 +5016,12 @@ function App() {
               </div>
             )}
           </section>
+            </>
+          )}
         </main>
+
+        {/* Resizer: center | right */}
+        <div className="workspace-resizer vertical" onPointerDown={handleWsResizerDown("right")} />
 
         {/* ═══════════════════ RIGHT RAIL ═══════════════════ */}
         <aside className="right-rail">
@@ -4274,6 +5124,35 @@ function App() {
               )}
             </div>
           </div>
+
+          {/* ── Widget Config Panel (dashboard mode) ───────────── */}
+          {dashboardMode === "dashboard" && selectedWidgetId && (() => {
+            const widget = dashboardCanvas.widgets.find(w => w.id === selectedWidgetId);
+            if (!widget) return null;
+            return (
+              <div className="panel widget-config-panel">
+                <h3 className="panel-title">{t.widgetConfig}</h3>
+                <div className="widget-config-row">
+                  <span className="label">Title</span>
+                  <input type="text" value={widget.title} onChange={e => updateDashboardWidget(widget.id, { title: e.target.value })} style={{ flex: 1 }} />
+                </div>
+                <div className="widget-config-row">
+                  <span className="label">X</span><input type="number" value={widget.layout.x} onChange={e => updateDashboardWidget(widget.id, { layout: { ...widget.layout, x: Number(e.target.value) } })} style={{ width: 50 }} />
+                  <span className="label">Y</span><input type="number" value={widget.layout.y} onChange={e => updateDashboardWidget(widget.id, { layout: { ...widget.layout, y: Number(e.target.value) } })} style={{ width: 50 }} />
+                  <span className="label">W</span><input type="number" value={widget.layout.w} onChange={e => updateDashboardWidget(widget.id, { layout: { ...widget.layout, w: Number(e.target.value) } })} style={{ width: 50 }} />
+                  <span className="label">H</span><input type="number" value={widget.layout.h} onChange={e => updateDashboardWidget(widget.id, { layout: { ...widget.layout, h: Number(e.target.value) } })} style={{ width: 50 }} />
+                </div>
+                <div className="widget-config-row">
+                  <span className="label">{t.configJson}</span>
+                </div>
+                <textarea className="widget-config-textarea" rows={4} value={JSON.stringify(widget.config, null, 2)} onChange={e => { try { updateDashboardWidget(widget.id, { config: JSON.parse(e.target.value) }); } catch {} }} />
+                <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
+                  <button className="btn-sm btn-secondary" onClick={() => duplicateDashboardWidget(widget.id)}>{t.duplicateWidget}</button>
+                  <button className="btn-sm btn-danger" onClick={() => deleteDashboardWidget(widget.id)}>{t.deleteWidget}</button>
+                </div>
+              </div>
+            );
+          })()}
         </aside>
       </div>
 
@@ -4640,7 +5519,7 @@ function App() {
                             <pre className="snapshot-json" style={{ maxHeight: 80, marginTop: 4, fontSize: "0.68em" }}>{(selNode.raw as GdbVariableSymbol).declaration}</pre>
                           </details>
                         )}
-                        <div style={{ marginTop: 12, display: "flex", gap: 6 }}>
+                        <div style={{ marginTop: 12, display: "flex", gap: 6, flexWrap: "wrap" }}>
                           {selNode.expandable && (
                             <button className="btn-sm btn-secondary" onClick={() => expandVariableNode(selNode.id)}>
                               {expandedVariableIds[selNode.id] ? t.collapse : t.expand}
@@ -4653,6 +5532,30 @@ function App() {
                             {t.copyExpression}
                           </button>
                         </div>
+                        {selNode.expandable && selNode.loadedChildren && selNode.children && selNode.children.length > 0 && (
+                          <div className="variable-detail-action-group">
+                            <button className="btn-sm btn-accent" onClick={() => batchAddDrawableChildren(selNode)}>
+                              {t.addDrawableChildren}
+                            </button>
+                          </div>
+                        )}
+                        {recentAddedExpressions.length > 0 && (
+                          <div style={{ marginTop: 10 }}>
+                            <div style={{ fontSize: "0.75em", color: "var(--muted)", marginBottom: 4 }}>{t.recentAdded}</div>
+                            <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                              {recentAddedExpressions.slice(0, 8).map((expr) => (
+                                <span key={expr} className="recent-expression-chip" onClick={() => {
+                                  const node = findNodeById(variableTree, `var:${normalizeSourceKey(getVariableNodeSourceKey(variableTree.find(n => n.expression === expr) || variableTree[0]))}:${expr}`);
+                                  if (node) addVariableNodeToWatch(node);
+                                  else {
+                                    const vt = "raw" as WatchVariable["value_type"];
+                                    addWatchExpression(expr, vt, { plotVisible: true });
+                                  }
+                                }} title={expr}>{expr}</span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
                       </>
                     );
                   })()}
@@ -4899,6 +5802,33 @@ function App() {
                   </div>
                 )}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Widget Palette Modal ────────────────────────────────────── */}
+      {widgetPaletteOpen && (
+        <div className="settings-backdrop" onClick={() => setWidgetPaletteOpen(false)}>
+          <div className="settings-modal" style={{ width: 640, maxWidth: "92vw" }} onClick={(e) => e.stopPropagation()}>
+            <div className="settings-header">
+              <h2>{t.widgetPalette}</h2>
+              <button className="settings-close" onClick={() => setWidgetPaletteOpen(false)}>&times;</button>
+            </div>
+            <div className="widget-palette-grid">
+              {([
+                { type: "live_plot" as DashboardWidgetType, title: t.livePlot, desc: language === "zh" ? "显示变量曲线，支持多通道、标记和缩放" : "Plot variables with multi-channel, markers and zoom" },
+                { type: "numeric_card" as DashboardWidgetType, title: t.numericCard, desc: language === "zh" ? "单个变量的数值大卡片，适合关键指标" : "Large numeric card for a single variable" },
+                { type: "bitfield" as DashboardWidgetType, title: t.bitfield, desc: language === "zh" ? "按位显示 u8/u16/u32 变量，适合寄存器" : "Bit-level display for u8/u16/u32, ideal for registers" },
+                { type: "bar_array" as DashboardWidgetType, title: t.barArray, desc: language === "zh" ? "多变量柱状图，适合 ADC 通道、电流等" : "Multi-variable bar chart for ADC channels, currents etc." },
+                { type: "matrix" as DashboardWidgetType, title: t.matrixHeatmap, desc: language === "zh" ? "矩阵/热力图，适合传感器阵列、图像数据" : "Matrix/heatmap for sensor arrays, image data" },
+              ] as { type: DashboardWidgetType; title: string; desc: string }[]).map((item) => (
+                <div key={item.type} className="widget-palette-card" onClick={() => { addDashboardWidget(item.type); setWidgetPaletteOpen(false); }}>
+                  <div className="widget-palette-card-title">{item.title}</div>
+                  <div className="widget-palette-card-desc">{item.desc}</div>
+                  <button className="btn-sm btn-accent" style={{ marginTop: 8 }}>+ Add</button>
+                </div>
+              ))}
             </div>
           </div>
         </div>

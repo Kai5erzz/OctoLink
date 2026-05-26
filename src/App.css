@@ -192,11 +192,42 @@ body { margin: 0; overflow: hidden; background: var(--bg); }
   flex: 1;
   height: calc(100vh - 48px);
   display: grid;
-  grid-template-columns: 300px minmax(0, 1fr) 280px;
-  gap: 10px;
-  padding: 10px;
+  grid-template-columns: 300px 6px minmax(0, 1fr) 6px 320px;
+  gap: 0;
+  padding: 8px;
   overflow: hidden;
   min-height: 0;
+}
+
+/* ── Workspace Resizers ─────────────────────────────────────────────────── */
+
+.workspace-resizer {
+  flex-shrink: 0;
+  z-index: 5;
+  user-select: none;
+  transition: background 0.15s;
+}
+.workspace-resizer.vertical {
+  width: 6px;
+  cursor: col-resize;
+  background: transparent;
+}
+.workspace-resizer.horizontal {
+  height: 6px;
+  cursor: row-resize;
+  background: transparent;
+}
+.workspace-resizer:hover,
+.workspace-resizer.active {
+  background: var(--accent-soft);
+}
+
+body.octolink-resizing {
+  user-select: none !important;
+  cursor: col-resize;
+}
+body.octolink-resizing * {
+  cursor: col-resize !important;
 }
 
 /* ── Left Rail ──────────────────────────────────────────────────────────── */
@@ -215,8 +246,8 @@ body { margin: 0; overflow: hidden; background: var(--bg); }
   min-width: 0;
   min-height: 0;
   display: grid;
-  grid-template-rows: minmax(0, 1fr) 220px;
-  gap: 10px;
+  grid-template-rows: minmax(0, 1fr) 6px 180px;
+  gap: 0;
   overflow: hidden;
 }
 
@@ -355,6 +386,40 @@ body { margin: 0; overflow: hidden; background: var(--bg); }
   font-size: 0.84em;
   flex-wrap: wrap;
   flex: 0 0 auto;
+}
+
+/* ── Marker Strip ──────────────────────────────────────────────────────── */
+
+.plot-marker-strip {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 4px 16px;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.78em;
+  flex-wrap: wrap;
+  flex: 0 0 auto;
+  background: var(--surface-2);
+}
+
+.marker-chip {
+  display: inline-block;
+  padding: 2px 8px;
+  background: var(--accent-bg);
+  color: var(--accent);
+  border-radius: 999px;
+  font-size: 0.82em;
+  font-weight: 500;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.marker-chip-more {
+  font-size: 0.75em;
+  color: var(--muted);
 }
 
 .plot-canvas-wrap {
@@ -2522,5 +2587,323 @@ input[type="checkbox"] {
   font-size: 0.72em;
   color: var(--muted);
   font-weight: 400;
+}
+
+/* ── Plot Crosshair ───────────────────────────────────────────────────── */
+
+.plot-crosshair {
+  position: absolute;
+  top: 0; bottom: 0;
+  width: 0;
+  pointer-events: none;
+  z-index: 10;
+}
+.plot-crosshair-line {
+  position: absolute;
+  top: 0; bottom: 0;
+  width: 1px;
+  background: rgba(180,140,100,0.5);
+}
+.plot-crosshair-tooltip {
+  position: absolute;
+  background: rgba(255,250,242,0.95);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 0.75em;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+  min-width: 140px;
+  max-width: 240px;
+  z-index: 11;
+  pointer-events: none;
+}
+.plot-crosshair-time {
+  font-size: 0.7em;
+  color: var(--muted);
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 3px;
+}
+.plot-crosshair-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 0;
+}
+.plot-crosshair-dot {
+  width: 7px; height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.plot-crosshair-expr {
+  flex: 1;
+  font-family: "Cascadia Code", "Fira Code", Consolas, monospace;
+  font-size: 0.82em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+.plot-crosshair-val {
+  font-family: "Cascadia Code", "Fira Code", Consolas, monospace;
+  font-size: 0.85em;
+  font-weight: 600;
+  color: var(--text);
+}
+
+/* ── Trend badges ─────────────────────────────────────────────────────── */
+
+.trend-up { color: var(--success) !important; }
+.trend-down { color: var(--danger) !important; }
+
+/* ── Dashboard Canvas ──────────────────────────────────────────────────── */
+
+.dashboard-canvas {
+  flex: 1;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+}
+.dashboard-canvas-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.dashboard-canvas-header h2 { font-size: 1em; margin: 0; }
+.dashboard-canvas-grid {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-auto-rows: 32px;
+  gap: 10px;
+  padding: 12px;
+  overflow: auto;
+  align-content: start;
+}
+
+.dashboard-widget {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  cursor: pointer;
+  transition: border-color 0.15s;
+  min-height: 0;
+}
+.dashboard-widget:hover { border-color: var(--accent-soft); }
+.dashboard-widget.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.dashboard-widget-header {
+  height: 28px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+  flex-shrink: 0;
+  font-size: 0.78em;
+}
+.dashboard-widget-title {
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dashboard-widget-type-badge {
+  font-size: 0.7em;
+  color: var(--muted);
+  background: var(--surface-3);
+  padding: 1px 6px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+.dashboard-widget-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  padding: 8px;
+}
+
+/* ── Numeric Card Widget ───────────────────────────────────────────────── */
+
+.numeric-card-widget {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  gap: 4px;
+  padding: 8px;
+}
+.numeric-card-value {
+  font-size: 1.8em;
+  font-weight: 700;
+  color: var(--text);
+  font-family: "Cascadia Code", "Fira Code", Consolas, monospace;
+}
+.numeric-card-meta {
+  font-size: 0.75em;
+  color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  max-width: 100%;
+}
+.numeric-card-empty {
+  color: var(--muted);
+  font-size: 0.85em;
+  text-align: center;
+  padding: 16px;
+}
+
+/* ── Bitfield Widget ───────────────────────────────────────────────────── */
+
+.bitfield-widget {
+  padding: 4px;
+  height: 100%;
+  align-content: start;
+}
+.bitfield-cell {
+  width: 22px; height: 22px;
+  border-radius: 3px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s;
+}
+.bitfield-cell.active { box-shadow: inset 0 0 3px rgba(0,0,0,0.15); }
+.bitfield-cell-label {
+  font-size: 0.55em;
+  color: rgba(0,0,0,0.4);
+  pointer-events: none;
+}
+
+/* ── Bar Array Widget ──────────────────────────────────────────────────── */
+
+.bar-array-widget {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px;
+  height: 100%;
+  overflow-y: auto;
+}
+.bar-array-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.75em;
+}
+.bar-array-label {
+  width: 60px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--muted);
+  font-family: "Cascadia Code", "Fira Code", Consolas, monospace;
+  flex-shrink: 0;
+}
+.bar-array-track {
+  flex: 1;
+  height: 14px;
+  background: var(--surface-3);
+  border-radius: 7px;
+  overflow: hidden;
+}
+.bar-array-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 7px;
+  transition: width 0.2s;
+  min-width: 2px;
+}
+.bar-array-val {
+  width: 48px;
+  text-align: right;
+  font-family: "Cascadia Code", "Fira Code", Consolas, monospace;
+  color: var(--text);
+  flex-shrink: 0;
+}
+
+/* ── Matrix Widget ─────────────────────────────────────────────────────── */
+
+.matrix-widget {
+  height: 100%;
+  align-content: start;
+}
+.matrix-cell {
+  aspect-ratio: 1;
+  border-radius: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s;
+  min-width: 12px; min-height: 12px;
+}
+.matrix-cell-val {
+  font-size: 0.5em;
+  color: rgba(0,0,0,0.5);
+  pointer-events: none;
+}
+
+/* ── Widget Palette ────────────────────────────────────────────────────── */
+
+.widget-palette-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 12px;
+  padding: 16px;
+  overflow-y: auto;
+  max-height: 400px;
+}
+.widget-palette-card {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px;
+  cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s;
+  background: var(--surface);
+}
+.widget-palette-card:hover {
+  border-color: var(--accent);
+  box-shadow: 0 2px 8px rgba(0,0,0,0.06);
+}
+.widget-palette-card-title {
+  font-weight: 600;
+  font-size: 0.9em;
+  margin-bottom: 4px;
+}
+.widget-palette-card-desc {
+  font-size: 0.75em;
+  color: var(--muted);
+}
+
+/* ── Widget Config Panel ───────────────────────────────────────────────── */
+
+.widget-config-panel { margin-top: 10px; }
+.widget-config-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 0.78em;
+}
+.widget-config-row .label {
+  color: var(--muted);
+  font-weight: 500;
+  flex-shrink: 0;
+}
+.widget-config-row input { font-size: 0.85em; }
+.widget-config-textarea {
+  width: 100%;
+  font-family: "Cascadia Code", "Fira Code", Consolas, monospace;
+  font-size: 0.7em;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px;
+  resize: vertical;
+  background: var(--surface);
+  color: var(--text);
 }
 }
