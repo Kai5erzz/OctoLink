@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 
 // ── Demo 1: Backend Status ──────────────────────────────────────────────────
@@ -3623,6 +3623,7 @@ struct GdbListVariablesResult {
     raw_response: String,
     elapsed_ms: u128,
     error: Option<String>,
+    diagnostics: Option<OfflineGdbDiagnostics>,
 }
 
 fn decode_gdb_escaped_string(s: &str) -> String {
@@ -3856,6 +3857,7 @@ fn gdb_list_global_variables(
                 raw_response: String::new(),
                 elapsed_ms: start.elapsed().as_millis(),
                 error: Some(e),
+                diagnostics: None,
             });
         }
     };
@@ -3986,6 +3988,7 @@ fn gdb_list_global_variables(
         raw_response,
         elapsed_ms: start.elapsed().as_millis(),
         error: None,
+        diagnostics: None,
     })
 }
 
@@ -4218,6 +4221,682 @@ fn gdb_expand_expression(
     })
 }
 
+// ── File Fingerprint ──────────────────────────────────────────────────────
+
+#[derive(Serialize)]
+struct FileFingerprint {
+    size: u64,
+    modified_ms: u128,
+}
+
+#[tauri::command]
+fn get_file_fingerprint(path: String) -> Result<FileFingerprint, String> {
+    let meta = std::fs::metadata(&path).map_err(|e| format!("Cannot read file: {}", e))?;
+    let modified = meta.modified().map_err(|e| format!("Cannot read mtime: {}", e))?;
+    let ms = modified.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
+    Ok(FileFingerprint { size: meta.len(), modified_ms: ms })
+}
+
+// ── Batch Offline GDB (replaces broken persistent state) ──────────────────
+
+struct OfflineGdbBatchOutput {
+    stdout: String,
+    stderr: String,
+    combined: String,
+    exit_code: Option<i32>,
+    timed_out: bool,
+    command_display: String,
+}
+
+fn head_str(s: &str, max_chars: usize) -> String { s.chars().take(max_chars).collect() }
+
+fn run_offline_gdb_batch(gdb_exe: &str, elf_path: &str, gdb_commands: &[&str], timeout_secs: u64) -> Result<String, String> { run_offline_gdb_batch_out(gdb_exe, elf_path, gdb_commands, timeout_secs).map(|o| o.combined) }
+
+fn run_offline_gdb_batch_out(gdb_exe: &str, elf_path: &str, gdb_commands: &[&str], timeout_secs: u64) -> Result<OfflineGdbBatchOutput, String> {
+    if elf_path.is_empty() { return Err("ELF path is empty".into()); }
+    if !std::path::Path::new(elf_path).exists() { return Err(format!("ELF not found: {}", elf_path)); }
+    let command_display = format!("{} -q -nx --batch {} {}", gdb_exe, elf_path, gdb_commands.iter().map(|c| format!("-ex \"{}\"", c)).collect::<Vec<_>>().join(" "));
+
+    let mut cmd = Command::new(gdb_exe);
+    cmd.arg("-q").arg("-nx").arg("--batch").arg(elf_path);
+    for ex in gdb_commands { cmd.arg("-ex").arg(ex); }
+    cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+
+    let mut child = cmd.spawn().map_err(|e| format!("Failed to start {}: {}", gdb_exe, e))?;
+    let start = Instant::now();
+    let timeout = std::time::Duration::from_secs(timeout_secs);
+    let mut timed_out = false;
+
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let output = child.wait_with_output().map_err(|e| format!("wait: {}", e))?;
+                let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+                let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+                let combined = format!("{}\n{}", stdout, stderr).trim().to_string();
+                return Ok(OfflineGdbBatchOutput { stdout, stderr, combined, exit_code: status.code(), timed_out, command_display });
+            }
+            Ok(None) => {
+                if start.elapsed() > timeout {
+                    let _ = child.kill();
+                    timed_out = true;
+                    // Wait for kill to finalize
+                    let _ = child.wait();
+                    return Err(format!("Offline GDB timed out after {}s", timeout_secs));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => { let _ = child.kill(); return Err(format!("GDB wait error: {}", e)); }
+        }
+    }
+}
+
+fn decode_gdb_text_auto(raw: &str) -> String {
+    let mi = decode_gdb_console_text(raw);
+    if !mi.trim().is_empty() { return mi; }
+    raw.to_string()
+}
+
+fn parse_batch_info_variables(raw: &str) -> (Vec<GdbVariableSymbol>, Vec<String>) {
+    let mut variables = Vec::new();
+    let mut source_files_set = std::collections::HashSet::new();
+    let mut current_source_path: Option<String> = None;
+    let mut current_source_basename: Option<String> = None;
+    let mut pending_file_prefix = false;
+
+    let decoded = decode_gdb_text_auto(raw);
+    for subline in decoded.lines() {
+        let subline = subline.trim();
+        if subline.is_empty() { continue; }
+        if pending_file_prefix {
+            pending_file_prefix = false;
+            if subline.ends_with(':') {
+                let path = subline.trim_end_matches(':').trim().to_string();
+                if !path.is_empty() {
+                    current_source_path = Some(path.clone());
+                    current_source_basename = Some(basename_path(&path));
+                    source_files_set.insert(basename_path(&path));
+                    continue;
+                }
+            }
+        }
+        if let Some(file_path) = parse_gdb_file_header(subline) {
+            current_source_path = Some(file_path.clone());
+            current_source_basename = Some(basename_path(&file_path));
+            source_files_set.insert(basename_path(&file_path));
+            continue;
+        }
+        if subline == "File" { pending_file_prefix = true; continue; }
+        if should_skip_info_variables_line(subline) { continue; }
+        let decl = if let Some(colon_pos) = subline.find(':') {
+            let prefix = subline[..colon_pos].trim();
+            if prefix.chars().all(|c| c.is_ascii_digit()) { subline[colon_pos + 1..].trim() } else { subline }
+        } else { subline };
+        let decl = decl.trim();
+        if decl.is_empty() || !looks_like_variable_declaration(decl) { continue; }
+        if is_function_declaration(decl) { continue; }
+        let name = extract_last_identifier(decl);
+        if name.is_empty() || name.starts_with('$') || name.starts_with('.') { continue; }
+        variables.push(GdbVariableSymbol {
+            name: name.clone(),
+            source_file: current_source_basename.clone().unwrap_or_else(|| "unknown".to_string()),
+            source_path: current_source_path.clone(),
+            declaration: decl.to_string(),
+            type_text: None,
+            expression: name,
+            is_static: decl.contains("static"),
+            is_function: false,
+        });
+    }
+    let source_files: Vec<String> = source_files_set.into_iter().collect();
+    (variables, source_files)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OfflineListRequest { elf_path: String, gdb_path: Option<String> }
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OfflineGdbDiagnostics {
+    command_display: String,
+    gdb_path: String,
+    elf_path: String,
+    exit_code: Option<i32>,
+    timed_out: bool,
+    stdout_head: String,
+    stderr_head: String,
+    stdout_len: usize,
+    stderr_len: usize,
+}
+
+#[tauri::command]
+fn offline_gdb_list_variables(req: OfflineListRequest) -> Result<GdbListVariablesResult, String> {
+    let gdb_exe = req.gdb_path.as_deref().unwrap_or("arm-none-eabi-gdb").to_string();
+    let start = std::time::Instant::now();
+    let out = run_offline_gdb_batch_out(&gdb_exe, &req.elf_path, &["set pagination off", "info variables"], 25)?;
+    let raw = out.combined.clone();
+    let (variables, source_files) = parse_batch_info_variables(&raw);
+    let has_vars = !variables.is_empty();
+    let diag = OfflineGdbDiagnostics {
+        command_display: out.command_display, gdb_path: gdb_exe, elf_path: req.elf_path.clone(),
+        exit_code: out.exit_code, timed_out: out.timed_out,
+        stdout_head: head_str(&out.stdout, 2000), stderr_head: head_str(&out.stderr, 2000),
+        stdout_len: out.stdout.len(), stderr_len: out.stderr.len(),
+    };
+    Ok(GdbListVariablesResult {
+        success: has_vars, variables, source_files,
+        raw_response: raw, elapsed_ms: start.elapsed().as_millis(),
+        error: if has_vars { None } else { Some("Offline GDB produced no variables".into()) },
+        diagnostics: Some(diag),
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OfflineQueryRequest { elf_path: String, gdb_path: Option<String>, expression: String }
+
+#[tauri::command]
+fn offline_gdb_query_type(req: OfflineQueryRequest) -> Result<GdbTypeInfo, String> {
+    let gdb_exe = req.gdb_path.as_deref().unwrap_or("arm-none-eabi-gdb");
+    let cmd = format!("whatis {}", req.expression);
+    let raw = run_offline_gdb_batch(gdb_exe, &req.elf_path, &["set pagination off", &cmd], 15)?;
+    let decoded = decode_gdb_console_text(&raw);
+    let cleaned = decoded.trim().to_string();
+    let type_name = parse_gdb_type_from_console(&raw);
+    let (value_type_hint, drawable, expandable) = if let Some(ref tn) = type_name { classify_gdb_type(tn) } else { (None, false, false) };
+    Ok(GdbTypeInfo {
+        expression: req.expression.clone(), success: true, type_name, raw_whatis: cleaned, raw_ptype: None,
+        value_type_hint, drawable, expandable, error: None,
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OfflineExpandRequest { elf_path: String, gdb_path: Option<String>, expression: String, max_array_items: Option<usize> }
+
+#[tauri::command]
+fn offline_gdb_expand_expression(req: OfflineExpandRequest) -> Result<GdbExpandExpressionResult, String> {
+    let gdb_exe = req.gdb_path.as_deref().unwrap_or("arm-none-eabi-gdb");
+    let cmd = format!("ptype {}", req.expression);
+    let raw_ptype = run_offline_gdb_batch(gdb_exe, &req.elf_path, &["set pagination off", &cmd], 15)?;
+    let decoded = decode_gdb_console_text(&raw_ptype);
+    let cleaned = decoded.trim().to_string();
+    let type_name = parse_gdb_type_from_console(&raw_ptype);
+    let children = parse_ptype_children(&cleaned, &req.expression, req.max_array_items.unwrap_or(16));
+    Ok(GdbExpandExpressionResult {
+        success: true, expression: req.expression.clone(), type_name, children, raw_ptype: cleaned, error: None,
+    })
+}
+
+// ── NM Fallback ─────────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OfflineNmListRequest { elf_path: String, nm_path: Option<String>, gdb_path: Option<String> }
+
+fn resolve_nm_exe_path(nm_path: Option<&str>, gdb_path: Option<&str>) -> String {
+    if let Some(p) = nm_path { if !p.trim().is_empty() { return p.trim().to_string(); } }
+    if let Some(gdb) = gdb_path {
+        let path = std::path::Path::new(gdb);
+        if let Some(parent) = path.parent() {
+            let nm_name = if cfg!(windows) { "arm-none-eabi-nm.exe" } else { "arm-none-eabi-nm" };
+            return parent.join(nm_name).to_string_lossy().to_string();
+        }
+    }
+    "arm-none-eabi-nm".to_string()
+}
+
+#[tauri::command]
+fn offline_nm_list_variables(req: OfflineNmListRequest) -> Result<GdbListVariablesResult, String> {
+    let nm_exe = resolve_nm_exe_path(req.nm_path.as_deref(), req.gdb_path.as_deref());
+    let start = std::time::Instant::now();
+    if req.elf_path.is_empty() { return Err("ELF path is empty".into()); }
+    if !std::path::Path::new(&req.elf_path).exists() { return Err(format!("ELF not found: {}", req.elf_path)); }
+    let mut cmd = Command::new(&nm_exe);
+    cmd.arg("-S").arg("--defined-only").arg("--demangle").arg(&req.elf_path);
+    cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("Failed to start nm: {}", e))?;
+    let timeout = std::time::Duration::from_secs(15);
+    let beg = Instant::now();
+    let mut timed_out = false;
+    let (stdout, stderr, exit_code) = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let output = child.wait_with_output().map_err(|e| format!("wait: {}", e))?;
+                break (String::from_utf8_lossy(&output.stdout).to_string(), String::from_utf8_lossy(&output.stderr).to_string(), status.code());
+            }
+            Ok(None) => { if beg.elapsed() > timeout { let _ = child.kill(); timed_out = true; let _ = child.wait(); break (String::new(), "nm timed out".into(), None); } std::thread::sleep(std::time::Duration::from_millis(50)); }
+            Err(e) => { let _ = child.kill(); return Err(format!("nm error: {}", e)); }
+        }
+    };
+    let combined = format!("{}\n{}", stdout, stderr);
+    let mut variables = Vec::new();
+    let _timed_out = timed_out; // suppress unused warning
+    for line in stdout.lines() {
+        let line = line.trim();
+        if line.is_empty() { continue; }
+        let parts: Vec<&str> = line.splitn(3, ' ').collect();
+        if parts.len() < 2 { continue; }
+        let (addr, sym_type, name) = if parts.len() == 2 { (parts[0], "", parts[1]) } else { (parts[0], parts[1], parts[2]) };
+        let name = name.trim();
+        if name.is_empty() || name.starts_with("__") || name.starts_with("_e") || name.starts_with("_s") { continue; }
+        let s_type = sym_type.trim().to_uppercase();
+        let is_var = matches!(s_type.as_str(), "B"|"b"|"D"|"d"|"R"|"r"|"S"|"s"|"C"|"c");
+        if !is_var { continue; }
+        variables.push(GdbVariableSymbol {
+            name: name.to_string(), source_file: "nm".into(), source_path: None,
+            declaration: format!("{} {}", sym_type, name), type_text: None, expression: name.to_string(),
+            is_static: sym_type.chars().next().map(|c| c.is_lowercase()).unwrap_or(false), is_function: false,
+        });
+    }
+    let has_vars = !variables.is_empty();
+    let diag = OfflineGdbDiagnostics {
+        command_display: format!("{} -S --defined-only --demangle {}", nm_exe, req.elf_path),
+        gdb_path: nm_exe, elf_path: req.elf_path.clone(),
+        exit_code, timed_out,
+        stdout_head: head_str(&stdout, 2000), stderr_head: head_str(&stderr, 2000),
+        stdout_len: stdout.len(), stderr_len: stderr.len(),
+    };
+    Ok(GdbListVariablesResult {
+        success: has_vars, variables, source_files: vec!["nm".into()],
+        raw_response: combined, elapsed_ms: start.elapsed().as_millis(),
+        error: if has_vars { None } else { Some("nm found no variables".into()) },
+        diagnostics: Some(diag),
+    })
+}
+
+// ── Offline Symbol Indexer (deprecated, kept for compat) ─────────────────
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OfflineSymbolIndexerStatus {
+    running: bool,
+    ready: bool,
+    elf_path: Option<String>,
+    source_count: usize,
+    variable_count: usize,
+    last_error: Option<String>,
+    message: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StartOfflineSymbolIndexerRequest {
+    elf_path: String,
+    gdb_path: Option<String>,
+}
+
+struct OfflineSymbolIndexerState {
+    child: Mutex<Option<Child>>,
+    stdin: Mutex<Option<ChildStdin>>,
+    elf_path: Mutex<Option<String>>,
+    status: Mutex<OfflineSymbolIndexerStatus>,
+    pending: Mutex<HashMap<u64, String>>,
+    next_token: Mutex<u64>,
+    command_lock: Mutex<()>,
+    source_count: Mutex<usize>,
+    variable_count: Mutex<usize>,
+}
+
+fn send_offline_mi_command(
+    cmd: &str,
+    timeout_ms: u64,
+    state: &OfflineSymbolIndexerState,
+) -> Result<(u64, String), String> {
+    let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
+    let mut si = state.stdin.lock().map_err(|e| e.to_string())?;
+    let si_ref = si.as_mut().ok_or("Offline GDB stdin not available")?;
+
+    let token = {
+        let mut tk = state.next_token.lock().map_err(|e| e.to_string())?;
+        let t = *tk;
+        *tk = t + 1;
+        t
+    };
+
+    let full_cmd = format!("{}{}\n", token, cmd);
+    si_ref.write_all(full_cmd.as_bytes()).map_err(|e| format!("Write error: {}", e))?;
+    si_ref.flush().map_err(|e| format!("Flush error: {}", e))?;
+
+    let mut pending = state.pending.lock().map_err(|e| e.to_string())?;
+    let start = std::time::Instant::now();
+    let deadline = start + std::time::Duration::from_millis(timeout_ms);
+
+    loop {
+        if std::time::Instant::now() > deadline {
+            pending.remove(&token);
+            return Err(format!("Offline GDB timeout after {}ms", timeout_ms));
+        }
+        if let Some(result) = pending.remove(&token) {
+            return Ok((token, result));
+        }
+        drop(pending);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        pending = state.pending.lock().map_err(|e| e.to_string())?;
+    }
+}
+
+fn start_offline_gdb_reader(_app: AppHandle, state: Arc<OfflineSymbolIndexerState>) {
+    std::thread::spawn(move || {
+        let child_guard = state.child.lock();
+        if let Ok(mut guard) = child_guard {
+            if let Some(ref mut child) = *guard {
+                let stdout = match child.stdout.take() {
+                    Some(s) => s,
+                    None => return,
+                };
+                drop(guard);
+                let reader = BufReader::new(stdout);
+                let mut buf = String::new();
+                // Accumulate lines until we see a token-prefixed result
+                for line_result in reader.lines() {
+                    let line = match line_result {
+                        Ok(l) => l,
+                        Err(_) => break,
+                    };
+                    // Check if this line starts with a token we're tracking
+                    if let Some((token, _rc, _)) = parse_token_result(&line) {
+                        let mut pending = match state.pending.lock() {
+                            Ok(p) => p,
+                            Err(_) => break,
+                        };
+                        // Accumulate the full multi-line response
+                        let full = if buf.is_empty() {
+                            line.clone()
+                        } else {
+                            let combined = format!("{}\n{}", buf, line);
+                            buf.clear();
+                            combined
+                        };
+                        pending.insert(token, full);
+                    } else if line.starts_with('~') || line.starts_with('@') || line.starts_with('&') {
+                        // Console/stream output — accumulate
+                        if !buf.is_empty() {
+                            buf.push('\n');
+                        }
+                        buf.push_str(&line);
+                    } else if line == "(gdb)" {
+                        // prompt — ignore
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[tauri::command]
+fn start_offline_symbol_indexer(
+    request: StartOfflineSymbolIndexerRequest,
+    app: AppHandle,
+    state: tauri::State<'_, OfflineSymbolIndexerState>,
+) -> Result<OfflineSymbolIndexerStatus, String> {
+    let mut guard = state.child.lock().map_err(|e| e.to_string())?;
+    if guard.is_some() {
+        return Err("Offline symbol indexer is already running".to_string());
+    }
+
+    let gdb_exe = request.gdb_path
+        .as_ref()
+        .filter(|p| !p.trim().is_empty())
+        .map(|p| p.trim().to_string())
+        .unwrap_or_else(|| "arm-none-eabi-gdb".to_string());
+
+    let elf = request.elf_path.clone();
+    if elf.is_empty() {
+        return Err("ELF path is required".to_string());
+    }
+
+    let mut child = Command::new(&gdb_exe)
+        .args(&["-q", "-nx", "--interpreter=mi2", &elf])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to start offline GDB: {}", e))?;
+
+    let stdin = child.stdin.take();
+    *guard = Some(child);
+    drop(guard);
+
+    {
+        let mut si = state.stdin.lock().map_err(|e| e.to_string())?;
+        *si = stdin;
+    }
+    {
+        let mut ep = state.elf_path.lock().map_err(|e| e.to_string())?;
+        *ep = Some(elf);
+    }
+
+    let state_arc = Arc::new(OfflineSymbolIndexerState {
+        child: Mutex::new(None),
+        stdin: Mutex::new(None),
+        elf_path: Mutex::new(None),
+        status: Mutex::new(OfflineSymbolIndexerStatus {
+            running: false, ready: false, elf_path: None, source_count: 0, variable_count: 0, last_error: None, message: String::new(),
+        }),
+        pending: Mutex::new(HashMap::new()),
+        next_token: Mutex::new(1),
+        command_lock: Mutex::new(()),
+        source_count: Mutex::new(0),
+        variable_count: Mutex::new(0),
+    });
+    // Transfer state
+    {
+        let mut st = state.status.lock().map_err(|e| e.to_string())?;
+        st.running = true;
+        st.ready = true;
+        st.elf_path = Some(request.elf_path.clone());
+        st.message = "Offline GDB started".to_string();
+    }
+    {
+        let mut ep2 = state.elf_path.lock().map_err(|e| e.to_string())?;
+        *ep2 = Some(request.elf_path.clone());
+    }
+
+    start_offline_gdb_reader(app.clone(), Arc::clone(&state_arc));
+
+    Ok(state.status.lock().map_err(|e| e.to_string())?.clone())
+}
+
+#[tauri::command]
+fn stop_offline_symbol_indexer(
+    state: tauri::State<'_, OfflineSymbolIndexerState>,
+) -> Result<OfflineSymbolIndexerStatus, String> {
+    let mut guard = state.child.lock().map_err(|e| e.to_string())?;
+    if let Some(ref mut child) = *guard {
+        let _ = child.kill();
+    }
+    *guard = None;
+    {
+        let mut si = state.stdin.lock().map_err(|e| e.to_string())?;
+        *si = None;
+    }
+    {
+        let mut st = state.status.lock().map_err(|e| e.to_string())?;
+        st.running = false;
+        st.ready = false;
+        st.message = "Offline GDB stopped".to_string();
+    }
+    Ok(state.status.lock().map_err(|e| e.to_string())?.clone())
+}
+
+#[tauri::command]
+fn get_offline_symbol_status(
+    state: tauri::State<'_, OfflineSymbolIndexerState>,
+) -> OfflineSymbolIndexerStatus {
+    state.status.lock().map(|s| s.clone()).unwrap_or(OfflineSymbolIndexerStatus {
+        running: false, ready: false, elf_path: None, source_count: 0, variable_count: 0, last_error: None, message: "Unknown".to_string(),
+    })
+}
+
+#[tauri::command]
+fn offline_list_global_variables(
+    request: GdbListVariablesRequest,
+    _app: AppHandle,
+    state: tauri::State<'_, OfflineSymbolIndexerState>,
+) -> Result<GdbListVariablesResult, String> {
+    let ready = state.status.lock().map_err(|e| e.to_string())?.ready;
+    if !ready {
+        return Err("Offline symbol indexer is not running".to_string());
+    }
+    let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
+    let start = std::time::Instant::now();
+    let include_functions = request.include_functions.unwrap_or(false);
+    let include_system_files = request.include_system_files.unwrap_or(false);
+
+    let cmd = if let Some(ref filter) = request.filter {
+        let escaped = escape_mi_string(&format!("info variables {}", filter));
+        format!("-interpreter-exec console \"{}\"", escaped)
+    } else {
+        "-interpreter-exec console \"info variables\"".to_string()
+    };
+
+    let result = send_offline_mi_command(&cmd, 12000, &state);
+    let raw_response = match result {
+        Ok((_token, raw)) => raw,
+        Err(e) => {
+            return Ok(GdbListVariablesResult {
+                success: false, variables: vec![], source_files: vec![],
+                raw_response: String::new(), elapsed_ms: start.elapsed().as_millis(), error: Some(e),
+                diagnostics: None,
+            });
+        }
+    };
+
+    let decoded = decode_gdb_console_text(&raw_response);
+    let mut variables = Vec::new();
+    let mut source_files_set = std::collections::HashSet::new();
+    let mut current_source_path: Option<String> = None;
+    let mut current_source_basename: Option<String> = None;
+    let mut current_is_system = false;
+    let mut pending_file_prefix = false;
+
+    for subline in decoded.lines() {
+        let subline = subline.trim();
+        if subline.is_empty() { continue; }
+        if pending_file_prefix {
+            pending_file_prefix = false;
+            if subline.ends_with(':') {
+                let path = subline.trim_end_matches(':').trim().to_string();
+                if !path.is_empty() {
+                    let is_sys = is_system_source_path(&path);
+                    current_is_system = is_sys;
+                    current_source_path = Some(path.clone());
+                    current_source_basename = Some(basename_path(&path));
+                    if !is_sys || include_system_files {
+                        if let Some(ref base) = current_source_basename { source_files_set.insert(base.clone()); }
+                    }
+                    continue;
+                }
+            }
+        }
+        if let Some(file_path) = parse_gdb_file_header(subline) {
+            let is_sys = is_system_source_path(&file_path);
+            current_is_system = is_sys;
+            current_source_path = Some(file_path.clone());
+            current_source_basename = Some(basename_path(&file_path));
+            if !is_sys || include_system_files {
+                if let Some(ref base) = current_source_basename { source_files_set.insert(base.clone()); }
+            }
+            continue;
+        }
+        if subline == "File" { pending_file_prefix = true; continue; }
+        if should_skip_info_variables_line(subline) { continue; }
+        if current_is_system && !include_system_files { continue; }
+        let decl = if let Some(colon_pos) = subline.find(':') {
+            let prefix = subline[..colon_pos].trim();
+            if prefix.chars().all(|c| c.is_ascii_digit()) { subline[colon_pos + 1..].trim() } else { subline }
+        } else { subline };
+        let decl = decl.trim();
+        if decl.is_empty() || !looks_like_variable_declaration(decl) { continue; }
+        let is_func = is_function_declaration(decl);
+        if is_func && !include_functions { continue; }
+        let name = extract_last_identifier(decl);
+        if name.is_empty() || name.starts_with('$') || name.starts_with('.') { continue; }
+        let expr = if is_func { name.clone() } else { name.clone() };
+        variables.push(GdbVariableSymbol {
+            name, source_file: current_source_basename.clone().unwrap_or_else(|| "unknown".to_string()),
+            source_path: current_source_path.clone(),
+            declaration: decl.to_string(), type_text: None, expression: expr,
+            is_static: decl.contains("static"), is_function: is_func,
+        });
+    }
+
+    let source_files: Vec<String> = source_files_set.into_iter().collect();
+    Ok(GdbListVariablesResult {
+        success: true, variables, source_files,
+        raw_response, elapsed_ms: start.elapsed().as_millis(), error: None,
+        diagnostics: None,
+    })
+}
+
+#[tauri::command]
+fn offline_query_type(
+    request: GdbQueryTypeRequest,
+    _app: AppHandle,
+    state: tauri::State<'_, OfflineSymbolIndexerState>,
+) -> Result<GdbTypeInfo, String> {
+    let ready = state.status.lock().map_err(|e| e.to_string())?.ready;
+    if !ready { return Err("Offline symbol indexer is not running".to_string()); }
+    let escaped = escape_mi_string(&format!("whatis {}", request.expression));
+    let cmd = format!("-interpreter-exec console \"{}\"", escaped);
+    let result = send_offline_mi_command(&cmd, 4000, &state);
+    let (raw_whatis, type_name, success, error) = match result {
+        Ok((_token, raw)) => {
+            let tn = parse_gdb_type_from_console(&raw);
+            if tn.is_some() { (raw, tn, true, None) }
+            else if raw.contains("^error") {
+                let msg = extract_mi_string_field(&raw, "msg").unwrap_or_else(|| "whatis failed".to_string());
+                (raw, None, false, Some(msg))
+            } else {
+                let tn2 = parse_gdb_type_from_console(&raw);
+                let has_type = tn2.is_some();
+                let err = if has_type { None } else { Some("Could not parse type from output".to_string()) };
+                (raw, tn2, has_type, err)
+            }
+        }
+        Err(e) => (String::new(), None, false, Some(e)),
+    };
+    let (value_type_hint, drawable, expandable) = if let Some(ref tn) = type_name {
+        classify_gdb_type(tn)
+    } else { (None, false, false) };
+    Ok(GdbTypeInfo {
+        expression: request.expression.clone(), success, type_name, raw_whatis, raw_ptype: None,
+        value_type_hint, drawable, expandable, error,
+    })
+}
+
+#[tauri::command]
+fn offline_expand_expression(
+    request: GdbExpandExpressionRequest,
+    _app: AppHandle,
+    state: tauri::State<'_, OfflineSymbolIndexerState>,
+) -> Result<GdbExpandExpressionResult, String> {
+    let ready = state.status.lock().map_err(|e| e.to_string())?.ready;
+    if !ready { return Err("Offline symbol indexer is not running".to_string()); }
+    let expr = &request.expression;
+    let escaped = escape_mi_string(&format!("ptype {}", expr));
+    let cmd = format!("-interpreter-exec console \"{}\"", escaped);
+    let result = send_offline_mi_command(&cmd, 4000, &state);
+    let (raw_ptype, type_name) = match result {
+        Ok((_token, raw)) => {
+            let decoded = decode_gdb_console_text(&raw);
+            let cleaned = decoded.trim().to_string();
+            let tn = parse_gdb_type_from_console(&raw);
+            (cleaned, tn)
+        }
+        Err(e) => return Ok(GdbExpandExpressionResult {
+            success: false, expression: expr.to_string(), type_name: None,
+            children: vec![], raw_ptype: String::new(), error: Some(format!("ptype failed: {}", e)),
+        }),
+    };
+    let children = parse_ptype_children(&raw_ptype, expr, request.max_array_items.unwrap_or(16));
+    Ok(GdbExpandExpressionResult {
+        success: true, expression: expr.to_string(), type_name, children, raw_ptype, error: None,
+    })
+}
+
 // ── App Entry ───────────────────────────────────────────────────────────────
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -4251,6 +4930,19 @@ pub fn run() {
             target_running_seq: Arc::new(Mutex::new(0)),
             target_stopped_seq: Arc::new(Mutex::new(0)),
             display_watch_map: Mutex::new(HashMap::new()),
+        })
+        .manage(OfflineSymbolIndexerState {
+            child: Mutex::new(None),
+            stdin: Mutex::new(None),
+            elf_path: Mutex::new(None),
+            status: Mutex::new(OfflineSymbolIndexerStatus {
+                running: false, ready: false, elf_path: None, source_count: 0, variable_count: 0, last_error: None, message: "Not started".to_string(),
+            }),
+            pending: Mutex::new(HashMap::new()),
+            next_token: Mutex::new(1),
+            command_lock: Mutex::new(()),
+            source_count: Mutex::new(0),
+            variable_count: Mutex::new(0),
         })
         .invoke_handler(tauri::generate_handler![
             get_backend_status,
@@ -4286,7 +4978,18 @@ pub fn run() {
             list_elf_symbols,
             gdb_query_type,
             gdb_list_global_variables,
-            gdb_expand_expression
+            gdb_expand_expression,
+            start_offline_symbol_indexer,
+            stop_offline_symbol_indexer,
+            get_offline_symbol_status,
+            offline_list_global_variables,
+            offline_query_type,
+            offline_expand_expression,
+            get_file_fingerprint,
+            offline_gdb_list_variables,
+            offline_gdb_query_type,
+            offline_gdb_expand_expression,
+            offline_nm_list_variables
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

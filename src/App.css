@@ -192,12 +192,42 @@ body { margin: 0; overflow: hidden; background: var(--bg); }
   flex: 1;
   height: calc(100vh - 48px);
   display: grid;
-  grid-template-columns: 300px 6px minmax(0, 1fr) 6px 320px;
+  grid-template-columns: 52px 300px 6px minmax(0, 1fr) 6px 320px;
   gap: 0;
   padding: 8px;
   overflow: hidden;
   min-height: 0;
 }
+
+/* ── Left Tab Rail ─────────────────────────────────────────────────────── */
+
+.left-tab-rail {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 8px 4px;
+  gap: 4px;
+  overflow-y: auto;
+}
+.left-tab-button {
+  width: 40px;
+  height: 40px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s;
+  color: var(--muted);
+}
+.left-tab-button:hover { background: var(--surface-2); color: var(--text); }
+.left-tab-button.active { background: var(--accent-bg); color: var(--accent); }
+.left-tab-icon { font-size: 1.2em; }
 
 /* ── Workspace Resizers ─────────────────────────────────────────────────── */
 
@@ -2695,7 +2725,69 @@ input[type="checkbox"] {
   cursor: pointer;
   transition: border-color 0.15s;
   min-height: 0;
+  position: relative;
 }
+.dashboard-widget.dragging {
+  opacity: 0.88;
+  outline: 2px solid var(--accent);
+  z-index: 20;
+}
+
+.dashboard-widget-header {
+  cursor: grab;
+  user-select: none;
+}
+.dashboard-widget.dragging .dashboard-widget-header { cursor: grabbing; }
+
+.dashboard-widget-resize-handle {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  width: 14px;
+  height: 14px;
+  border-right: 2px solid var(--border-strong);
+  border-bottom: 2px solid var(--border-strong);
+  cursor: nwse-resize;
+  opacity: 0.6;
+  z-index: 5;
+}
+.dashboard-widget-resize-handle:hover { border-color: var(--accent); opacity: 1; }
+
+body.octolink-widget-dragging { user-select: none !important; cursor: grabbing !important; }
+body.octolink-widget-dragging * { cursor: grabbing !important; }
+
+/* ── Active Side Panel ────────────────────────────────────────────────── */
+.active-side-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface-2);
+}
+.side-panel-header {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  font-weight: 600;
+  font-size: 0.85em;
+  color: var(--text);
+}
+.side-panel-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* ── Z-index fixes ────────────────────────────────────────────────────── */
+.left-tab-rail {
+  position: relative;
+  z-index: 30;
+  pointer-events: auto;
+}
+.left-tab-button { pointer-events: auto; }
+.workspace-resizer { z-index: 5; }
+.main-workspace { z-index: 1; position: relative; }
 .dashboard-widget:hover { border-color: var(--accent-soft); }
 .dashboard-widget.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .dashboard-widget-header {
@@ -2906,4 +2998,205 @@ input[type="checkbox"] {
   background: var(--surface);
   color: var(--text);
 }
+
+/* ── Inspector Panel ─────────────────────────────────────────────────── */
+.inspector-section { margin-bottom: 10px; }
+.inspector-section-title {
+  font-size: 0.72em;
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 3px;
+}
+.widget-layout-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.widget-layout-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.widget-layout-field .label {
+  font-size: 0.7em;
+  color: var(--muted);
+  font-weight: 500;
+}
+.widget-layout-field input,
+.widget-layout-field select {
+  width: 100%;
+  min-width: 72px;
+  font-size: 0.82em;
+}
+
+/* ── Widget Catalog (Widgets tab) ───────────────────────────────────── */
+.widget-catalog-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.widget-catalog-card {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px;
+  cursor: grab;
+  transition: border-color 0.15s, box-shadow 0.15s;
+  background: var(--surface);
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.widget-catalog-card:hover { border-color: var(--accent); box-shadow: 0 2px 8px rgba(0,0,0,0.06); }
+.widget-catalog-icon { font-size: 1.5em; flex-shrink: 0; }
+.widget-catalog-info { flex: 1; min-width: 0; }
+.widget-catalog-info .title { font-weight: 600; font-size: 0.85em; color: var(--text); margin-bottom:2px; }
+.widget-catalog-info .desc { font-size: 0.7em; color: var(--muted); margin-bottom:4px; }
+.widget-catalog-meta { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.widget-catalog-size { font-size: 0.65em; color: var(--muted); background: var(--surface-3); padding: 1px 6px; border-radius: 4px; }
+.widget-catalog-tag { font-size: 0.6em; color: var(--accent); background: var(--accent-bg); padding: 1px 5px; border-radius: 4px; }
+.widget-catalog-title { font-weight: 600; font-size: 0.85em; color: var(--text); margin-bottom: 2px; }
+.widget-catalog-desc { font-size: 0.7em; color: var(--muted); margin-bottom: 4px; }
+.widget-catalog-preview { flex-shrink: 0; width: 80px; height: 72px; display: flex; align-items: center; justify-content: center; overflow: hidden; background: var(--surface-2); border-radius: 8px; }
+.widget-catalog-card.dragging { opacity: 0.6; }
+
+/* Widget preview examples */
+.widget-preview-numeric { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.preview-num { font-size: 1.4em; font-weight: 700; font-family: monospace; color: var(--text); }
+.preview-unit { font-size: 0.55em; color: var(--muted); }
+.widget-preview-bitfield { display: flex; gap: 3px; flex-wrap: wrap; justify-content: center; }
+.preview-bit { width: 12px; height: 12px; border-radius: 2px; }
+.widget-preview-bars { display: flex; flex-direction: column; gap: 3px; width: 100%; padding: 0 4px; }
+.widget-preview-bars .preview-bar-track { height: 8px; background: var(--surface-3); border-radius: 4px; overflow: hidden; }
+.widget-preview-bars .preview-bar-fill { height: 100%; background: var(--accent); border-radius: 4px; }
+.widget-preview-matrix { display: grid; grid-template-columns: repeat(4,1fr); gap: 2px; }
+.preview-matrix-cell { aspect-ratio:1; border-radius:2px; }
+.widget-preview-led { display: flex; align-items: center; gap: 6px; }
+.preview-led { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--border-strong); }
+.preview-led.on { background: #52c41a; border-color: #389e0d; box-shadow: 0 0 6px rgba(82,196,26,0.5); }
+.widget-preview-raw { display: flex; flex-direction: column; gap: 2px; }
+.preview-raw-line { font-family: monospace; font-size: 0.55em; color: var(--muted); white-space: nowrap; }
+
+/* Right rail empty state */
+.right-rail-empty { padding: 20px 16px; text-align: center; color: var(--muted); font-size: 0.82em; line-height: 1.5; }
+
+/* ── Dashboard Drop Preview ─────────────────────────────────────────── */
+.dashboard-drop-preview {
+  border: 2px dashed var(--accent);
+  background: rgba(217, 119, 6, 0.08);
+  border-radius: 12px;
+  pointer-events: none;
+  z-index: 20;
+}
+
+/* ── Widget Drag Ghost ─────────────────────────────────────────────── */
+.widget-drag-ghost {
+  position: fixed;
+  pointer-events: none;
+  z-index: 9999;
+  width: 180px;
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  border-radius: 12px;
+  box-shadow: 0 8px 24px rgba(0,0,0,0.12);
+  padding: 8px;
+  opacity: 0.92;
+}
+.widget-drag-ghost-preview { width: 100%; height: 60px; display: flex; align-items: center; justify-content: center; overflow: hidden; background: var(--surface-2); border-radius: 8px; margin-bottom: 4px; }
+.widget-drag-ghost-title { font-size: 0.72em; font-weight: 600; color: var(--text); text-align: center; }
+
+/* ── Palette Dragging ──────────────────────────────────────────────── */
+body.octolink-palette-dragging { user-select: none !important; cursor: grabbing !important; }
+body.octolink-palette-dragging * { cursor: grabbing !important; }
+
+/* ── Marquee Selection ──────────────────────────────────────────────── */
+.dashboard-marquee {
+  position: fixed;
+  border: 1px dashed var(--accent);
+  background: rgba(217, 119, 6, 0.06);
+  border-radius: 6px;
+  pointer-events: none;
+  z-index: 9998;
+}
+
+/* ── Widget Selection States ────────────────────────────────────────── */
+.dashboard-widget.primary-selected { box-shadow: 0 0 0 2px var(--accent), var(--shadow-lg); }
+.dashboard-widget.multi-selected { box-shadow: 0 0 0 1px rgba(217,119,6,0.45), var(--shadow); }
+
+/* ── Context Menu ──────────────────────────────────────────────────── */
+.dashboard-context-menu-backdrop { position: fixed; inset: 0; z-index: 9999; }
+.dashboard-context-menu {
+  position: fixed;
+  min-width: 200px;
+  max-width: 240px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(80,60,30,0.18);
+  padding: 6px;
+  z-index: 10000;
+}
+.dashboard-context-menu-title { padding: 6px 8px; color: var(--muted); font-size: 0.72em; font-weight: 700; }
+.dashboard-context-menu-item {
+  width: 100%; height: 30px; border: none; background: transparent; border-radius: 8px;
+  display: flex; align-items: center; gap: 8px; padding: 0 9px;
+  cursor: pointer; color: var(--text); font-size: 0.82em; text-align: left; font-family: inherit;
+}
+.dashboard-context-menu-item:hover { background: var(--accent-bg); color: var(--accent); }
+.dashboard-context-menu-item.danger:hover { background: var(--danger-bg); color: var(--danger); }
+.dashboard-context-menu-divider { height: 1px; background: var(--border); margin: 5px 2px; }
+
+/* ── Multi-Selection Inspector ───────────────────────────────────────── */
+.multi-selection-inspector { margin-bottom: 10px; }
+.multi-selection-actions button { font-size: 0.72em; }
+
+/* ── Status LED ─────────────────────────────────────────────────────── */
+.status-led-dot { width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--border-strong); transition: background 0.2s, box-shadow 0.2s; }
+.status-led-dot.on { border-color: transparent; }
+.status-led-dot.blink { animation: led-blink 0.8s ease-in-out infinite; }
+@keyframes led-blink { 0%,100% { opacity:1; } 50% { opacity:0.3; } }
+
+/* ── Binding Status ──────────────────────────────────────────────────── */
+.widget-binding-status { font-size: 0.65em; padding: 1px 6px; border-radius: 999px; white-space: nowrap; flex-shrink: 0; }
+.widget-binding-status.ok { background: var(--success-bg); color: var(--success); }
+.widget-binding-status.missing, .widget-binding-status.no_data { background: var(--warning-bg); color: var(--warning); }
+.widget-binding-status.error { background: var(--danger-bg); color: var(--danger); }
+.widget-binding-status.stale, .widget-binding-status.no_binding { background: var(--surface-3); color: var(--muted); }
+
+/* ── Expression drag ────────────────────────────────────────────────── */
+.expression-draggable { cursor: grab; }
+.expression-draggable:active { cursor: grabbing; }
+
+/* ── Expression Drag Source ──────────────────────────────────────────── */
+.expression-drag-source { display: inline-flex; align-items: center; gap: 3px; cursor: grab; user-select: none; -webkit-user-drag: none; }
+.expression-drag-source * { -webkit-user-drag: none; }
+.expression-drag-source:active { cursor: grabbing; }
+.expression-drag-handle { opacity: 0.45; margin-right: 1px; font-size: 0.7em; user-select: none; line-height: 1; }
+.expression-drag-source:hover .expression-drag-handle { opacity: 1; }
+.expression-drag-label { min-width: 0; }
+
+.watch-sidebar-expression-drag { min-width: 0; max-width: 100%; }
+.watch-sidebar-expression-drag .expression-drag-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.variable-tree-expression-drag, .symbol-expression-drag { max-width: 100%; }
+.expression-drag-ghost {
+  position: fixed; z-index: 10001; pointer-events: none;
+  background: var(--surface); border: 1px solid var(--accent); border-radius: 999px;
+  padding: 5px 10px; box-shadow: var(--shadow-lg); color: var(--accent);
+  font-size: 0.78em; font-family: monospace; font-weight: 600;
+}
+body.octolink-expr-dragging { user-select: none !important; cursor: grabbing !important; }
+body.octolink-expr-dragging * { cursor: grabbing !important; }
+
+/* bind fallback button */
+.bind-to-selected-btn { height: 20px; padding: 0 5px; font-size: 0.65em; flex-shrink: 0; }
+
+/* ── Watch usage badge ──────────────────────────────────────────────── */
+.watch-usage-badge { display: inline-flex; align-items: center; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--accent-bg); color: var(--accent); font-size: 0.65em; font-weight: 600; cursor: pointer; margin-left: 4px; }
+
+/* ── Binding drop target ────────────────────────────────────────────── */
+.dashboard-widget.binding-drop-target { outline: 2px dashed var(--accent); outline-offset: 3px; background: rgba(217,119,6,0.06); }
 }

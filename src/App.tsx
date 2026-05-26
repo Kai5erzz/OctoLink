@@ -244,6 +244,9 @@ interface WidgetBinding {
   source?: "watch" | "memory" | "stream";
   shape?: number[];
   addressExpression?: string;
+  label?: string;
+  scale?: number;
+  offset?: number;
 }
 
 interface DashboardCanvas {
@@ -254,6 +257,16 @@ interface DashboardCanvas {
   updatedAt: string;
   layout: { cols: number; rowHeight: number };
   widgets: DashboardWidget[];
+}
+
+interface OctoLinkWorkspace {
+  kind: "octolink.workspace"; schemaVersion: 1; name: string; createdAt: string; updatedAt: string;
+  paths: { elfPath: string; gdbExePath: string; toolchainBinDir: string; openocdExePath: string; openocdScriptsDir: string };
+  openocd: { mode: string; cfgFile: string; interfaceCfg: string; targetCfg: string; adapterSpeed: string; extraCommands: string; disableTelnetTcl: boolean; deviceProfile: string };
+  watch: { mode: string; intervalMs: number; variables: Array<{ expression: string; valueType: string; enabled: boolean; plotVisible: boolean; color?: string; lineWidth?: number; yMode?: string; yMin?: number; yMax?: number; yScale?: number }> };
+  plot: { windowSec: number; yZoom: number; autoScaleY: boolean; yScaleMode: string; xMode: string };
+  dashboard: DashboardCanvas;
+  ui: { language: "zh"|"en"; showLogs: boolean; logTab: string; activeLeftTab?: string; dashboardMode?: string; leftPanelWidth?: number; rightPanelWidth?: number; consoleHeight?: number };
 }
 
 // ── ELF Symbol Browser types ─────────────────────────────────────────────
@@ -1083,17 +1096,14 @@ function NumericCardWidget({ widget, watchVars }: { widget: DashboardWidget; wat
   const wv = binding ? watchVars.find((v) => v.expression === binding.expression) : null;
   const prec = (widget.config.precision as number) ?? 3;
   const unit = (widget.config.unit as string) || "";
+  if (!binding || !binding.expression) return <div className="numeric-card-empty">No binding</div>;
+  if (!wv) return <div className="numeric-card-empty">Missing in Watch</div>;
+  const sClass = wv.stale ? "badge-stale" : wv.error ? "badge-missing" : "badge-ok";
   return (
     <div className="numeric-card-widget">
-      {wv ? (
-        <>
-          <div className="numeric-card-value">{wv.value != null ? (typeof wv.value === "number" ? (wv.value as number).toFixed(prec) : String(wv.value)) : "—"}{unit}</div>
-          <div className="numeric-card-meta">{binding?.expression}</div>
-          {wv.stale ? <span className="badge badge-stale">Stale</span> : wv.error ? <span className="badge badge-missing">Error</span> : <span className="badge badge-ok">OK</span>}
-        </>
-      ) : (
-        <div className="numeric-card-empty">{binding ? "No data" : "No binding"}</div>
-      )}
+      <div className="numeric-card-value">{wv.value != null ? (typeof wv.value === "number" ? (wv.value as number).toFixed(prec) : String(wv.value)) : "—"}{unit}</div>
+      <div className="numeric-card-meta" title={binding.expression}>{binding.label || binding.expression}</div>
+      <span className={`badge ${sClass}`} style={{fontSize:"0.7em"}}>{wv.stale ? "STALE" : wv.error ? "ERR" : "OK"}</span>
     </div>
   );
 }
@@ -1223,8 +1233,99 @@ function renderDashboardWidget(widget: DashboardWidget, watchVars: WatchVariable
       return <BarArrayWidget widget={widget} watchVars={watchVars} />;
     case "matrix":
       return <MatrixWidget widget={widget} watchVars={watchVars} />;
+    case "status_led":
+      return <StatusLedWidget widget={widget} watchVars={watchVars} />;
+    case "raw_text":
+      return <RawTextWidget widget={widget} watchVars={watchVars} />;
     default:
       return <div className="numeric-card-empty">Unknown widget: {widget.type}</div>;
+  }
+}
+
+// ── Status LED Widget ──────────────────────────────────────────────────
+function StatusLedWidget({ widget, watchVars }: { widget: DashboardWidget; watchVars: WatchVariable[] }) {
+  const binding = widget.bindings[0];
+  if (!binding || !binding.expression) return <div className="numeric-card-empty">No binding</div>;
+  const wv = watchVars.find(v => v.expression === binding.expression);
+  if (!wv) return <div className="numeric-card-empty">Missing in Watch</div>;
+  const val = wv.value != null ? Number(wv.value) : NaN;
+  const onTh = (widget.config.onThreshold as number) ?? 1;
+  const invert = (widget.config.invert as boolean) ?? false;
+  const onLabel = (widget.config.onLabel as string) || "ON";
+  const offLabel = (widget.config.offLabel as string) || "OFF";
+  const onColor = (widget.config.onColor as string) || "#52c41a";
+  const offColor = (widget.config.offColor as string) || "#d9d9d9";
+  let isOn = Number.isFinite(val) ? val >= onTh : false;
+  if (invert) isOn = !isOn;
+  const blink = wv.stale && ((widget.config.blinkOnStale as boolean) ?? false);
+  return (
+    <div className="status-led-widget" style={{display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",height:"100%",gap:6}}>
+      <span className={`status-led-dot${isOn ? " on" : ""}${blink ? " blink" : ""}`} style={{background:isOn?onColor:offColor,boxShadow:isOn?`0 0 8px ${onColor}`:"none"}} />
+      <span style={{fontSize:"0.85em",fontWeight:600}}>{isOn ? onLabel : offLabel}</span>
+      {wv.stale && <span className="badge badge-stale" style={{fontSize:"0.6em"}}>STALE</span>}
+    </div>
+  );
+}
+
+// ── Raw Text Widget ────────────────────────────────────────────────────
+function RawTextWidget({ widget, watchVars }: { widget: DashboardWidget; watchVars: WatchVariable[] }) {
+  const mono = (widget.config.monospace as boolean) ?? true;
+  const showTs = (widget.config.showTimestamp as boolean) ?? false;
+  const maxLines = (widget.config.maxLines as number) || 10;
+  const wrap = (widget.config.wrap as boolean) ?? true;
+  const lines: string[] = [];
+  if (widget.bindings.length === 0) return <div className="numeric-card-empty">No bindings</div>;
+  widget.bindings.forEach(b => {
+    const wv = watchVars.find(v => v.expression === b.expression);
+    if (!wv) { lines.push(`${b.expression}: missing`); return; }
+    const ts = showTs && wv.last_update_ms ? `[${new Date(wv.last_update_ms).toLocaleTimeString()}] ` : "";
+    const status = wv.stale ? " STALE" : wv.error ? " ERR" : "";
+    lines.push(`${ts}${b.expression} = ${wv.value ?? "—"}${status}`);
+  });
+  return (
+    <div className="raw-text-widget" style={{fontFamily:mono?"monospace":"inherit",fontSize:"0.72em",whiteSpace:wrap?"pre-wrap":"pre",overflow:"hidden",height:"100%",padding:4,lineHeight:1.4}}>
+      {lines.slice(0, maxLines).map((l,i) => <div key={i}>{l}</div>)}
+    </div>
+  );
+}
+
+// ── Expression Drag Source ──────────────────────────────────────────────
+function ExpressionDragSource({ expression, valueType, source, label, typeName, className, children, onClick, onBeginDrag }: { expression: string; valueType?: WatchVariable["value_type"]; source: "watch"|"symbol"|"recent"|"quickTemplate"|"manual"; label?: string; typeName?: string|null; className?: string; children: React.ReactNode; onClick?: () => void; onBeginDrag: (e: React.PointerEvent, payload: {expression:string;valueType?:WatchVariable["value_type"];source:string;label:string;typeName?:string|null}) => void; }) {
+  const payload = { expression, valueType, source, label: label || expression.split(".").pop() || expression, typeName };
+  const start = (e: React.PointerEvent) => { if (e.button !== 0) return; const t = e.target as HTMLElement; if (t.closest("button,input,select,textarea,a,[contenteditable]")) return; e.preventDefault(); e.stopPropagation(); onBeginDrag(e, payload); };
+  return (
+    <span className={`expression-drag-source ${className ?? ""}`}
+      draggable={false}
+      onDragStart={(e) => e.preventDefault()}
+      onPointerDown={start}
+      onClick={onClick}
+      title="Drag to bind"
+    >
+      <span className="expression-drag-handle">⋮⋮</span>
+      <span className="expression-drag-label">{children}</span>
+    </span>
+  );
+}
+
+// ── Widget Catalog Preview (static mock examples) ────────────────────────
+function WidgetCatalogPreview({ type }: { type: DashboardWidgetType }) {
+  switch (type) {
+    case "live_plot":
+      return <div className="widget-preview-plot"><svg width="80" height="72" viewBox="0 0 80 72"><polyline points="0,60 12,50 24,30 36,45 48,20 60,35 72,15 80,25" fill="none" stroke="#d97706" strokeWidth="2"/><polyline points="0,50 12,55 24,40 36,35 48,25 60,20 72,30 80,22" fill="none" stroke="#b85f00" strokeWidth="1.5" opacity="0.6"/></svg></div>;
+    case "numeric_card":
+      return <div className="widget-preview-numeric"><span className="preview-num">42.37</span><span className="preview-unit">rpm</span><span className="badge badge-ok" style={{fontSize:"0.55em"}}>OK</span></div>;
+    case "bitfield":
+      return <div className="widget-preview-bitfield">{[...Array(8)].map((_,i)=><span key={i} className="preview-bit" style={{background:(i%3===0||i===5)?"#d97706":"#eee7da"}}/>)}</div>;
+    case "bar_array":
+      return <div className="widget-preview-bars">{[{w:90},{w:55},{w:75},{w:40}].map((b,i)=><div key={i} className="preview-bar-track"><div className="preview-bar-fill" style={{width:`${b.w}%`}}/></div>)}</div>;
+    case "matrix":
+      return <div className="widget-preview-matrix">{[...Array(16)].map((_,i)=><span key={i} className="preview-matrix-cell" style={{background:i%5===0?"#d97706":i%3===0?"#ccc":"#eee7da"}}/>)}</div>;
+    case "status_led":
+      return <div className="widget-preview-led"><span className="preview-led on"/> <span style={{fontSize:"0.7em",fontWeight:600}}>READY</span></div>;
+    case "raw_text":
+      return <div className="widget-preview-raw"><span className="preview-raw-line">uwTick = 123456</span><span className="preview-raw-line">yaw = 3.14</span></div>;
+    default:
+      return <div className="widget-preview-empty">?</div>;
   }
 }
 
@@ -1296,23 +1397,12 @@ function SourceFileTreeItem({
 // ── Variable Tree Item Component ─────────────────────────────────────────
 
 function VariableTreeItem({
-  node,
-  depth,
-  expandedIds,
-  selectedId,
-  onSelect,
-  onExpand,
-  onAdd,
-  onDoubleClick,
+  node, depth, expandedIds, selectedId, onSelect, onExpand, onAdd, onDoubleClick,
+  onBeginExpressionDrag,
 }: {
-  node: VariableTreeNode;
-  depth: number;
-  expandedIds: Record<string, boolean>;
-  selectedId: string | null;
-  onSelect: (id: string) => void;
-  onExpand: (id: string) => void;
-  onAdd: (node: VariableTreeNode) => void;
-  onDoubleClick: (node: VariableTreeNode) => void;
+  node: VariableTreeNode; depth: number; expandedIds: Record<string, boolean>; selectedId: string | null;
+  onSelect: (id: string) => void; onExpand: (id: string) => void; onAdd: (node: VariableTreeNode) => void; onDoubleClick: (node: VariableTreeNode) => void;
+  onBeginExpressionDrag?: (e: React.PointerEvent, payload: {expression:string;valueType?:WatchVariable["value_type"];source:string;label:string;typeName?:string|null}) => void;
 }) {
   const isExpanded = expandedIds[node.id] === true;
   const isSelected = selectedId === node.id;
@@ -1328,13 +1418,16 @@ function VariableTreeItem({
         onDoubleClick={() => { if (isLeaf) onDoubleClick(node); }}
       >
         <div className="variable-tree-node-main">
-          <span
-            className="variable-tree-toggle"
-            onClick={(e) => { e.stopPropagation(); if (hasChildren) onExpand(node.id); }}
-          >
+          <span className="variable-tree-toggle" onClick={(e) => { e.stopPropagation(); if (hasChildren) onExpand(node.id); }}>
             {hasChildren ? (isExpanded ? "▾" : "▸") : "•"}
           </span>
-          <span className="variable-tree-name">{node.name}</span>
+          {isLeaf && onBeginExpressionDrag ? (
+            <ExpressionDragSource expression={node.expression} valueType={(node.valueTypeHint as WatchVariable["value_type"]) || "raw"} source="symbol" label={node.name} typeName={node.typeName} className="variable-tree-expression-drag" onClick={() => onSelect(node.id)} onBeginDrag={onBeginExpressionDrag}>
+              <span className="variable-tree-name">{node.name}</span>
+            </ExpressionDragSource>
+          ) : (
+            <span className="variable-tree-name">{node.name}</span>
+          )}
           {node.typeName && (
             <span className="variable-tree-type">{node.typeName}</span>
           )}
@@ -1345,13 +1438,10 @@ function VariableTreeItem({
         <div className="variable-tree-actions">
           {node.loadingChildren && <span style={{ fontSize: "0.7em", color: "var(--muted)" }}>...</span>}
           {isLeaf && (
-            <button
-              className="btn-sm btn-accent"
-              style={{ fontSize: "0.68em", height: "20px", padding: "0 5px" }}
-              onClick={(e) => { e.stopPropagation(); onAdd(node); }}
-            >
-              Add
-            </button>
+            <>
+              <button className="btn-sm btn-accent" style={{ fontSize: "0.68em", height: "20px", padding: "0 5px" }} onClick={(e) => { e.stopPropagation(); onAdd(node); }}>Add</button>
+              <button className="btn-sm btn-secondary bind-to-selected-btn" onClick={(e) => { e.stopPropagation(); window.dispatchEvent(new CustomEvent("octolink-bind-expression", { detail: { expression: node.expression, valueType: (node.valueTypeHint as WatchVariable["value_type"]) || "raw", label: node.name } })); }} title="Bind to selected widget">Bind</button>
+            </>
           )}
           {hasChildren && !node.loadedChildren && !node.loadingChildren && (
             <button
@@ -1557,10 +1647,13 @@ function App() {
       noWidgetData: "无组件数据",
       symbolProvider: "符号提供器",
       offlineGdbPlanned: "离线 GDB 符号索引将在后续版本支持",
+      deviceTab: "设备", variablesTab: "变量", widgetsTab: "组件", watchTab: "监视", canvasTab: "画布", logsTab: "日志", toolsTab: "工具", settingsTab: "设置",
       dashboardCanvas: "仪表画布",
+      bindVariable: "绑定变量", bindToSelectedWidget: "绑定到选中组件", missingWatchVariable: "Watch 中不存在该变量", fromWatch: "从 Watch 选择", manualExpression: "手动表达式", addBinding: "添加绑定",
       widgetPalette: "组件栏",
       newDashboard: "新建仪表盘",
       saveDashboard: "保存仪表盘",
+      saveDashboardAs: "仪表盘另存为...",
       openDashboard: "打开仪表盘",
       workspaceLayout: "工作台布局",
       crosshair: "十字光标",
@@ -1588,6 +1681,89 @@ function App() {
       slope: "斜率",
       mean: "均值",
       delta: "变化量",
+      widgetGallery: "组件库",
+      widgetGalleryHint: "拖拽组件到画布",
+      widgetDescLivePlot: "多通道实时曲线图，支持缩放、标记和多种显示模式",
+      widgetDescNumericCard: "单变量数值大卡片，适合关键指标监控",
+      widgetDescBitfield: "按位显示寄存器值，支持 8/16/32 bit 和自定义标签",
+      widgetDescBarArray: "多通道数组柱状图，适合 ADC 采样、电流监控",
+      widgetDescMatrix: "二维矩阵热力图，适合循迹传感器、图像数据",
+      widgetDescStatusLed: "布尔状态指示灯，支持阈值比较和闪烁",
+      widgetDescRawText: "显示变量原始数值，适合日志和调试输出",
+      widgetUseCaseLivePlot: "姿态角、电机转速、温度曲线",
+      widgetUseCaseNumericCard: "Tick 计数、电压、角度",
+      widgetUseCaseBitfield: "寄存器标志位、故障码",
+      widgetUseCaseBarArray: "8 路灰度、4 路电流",
+      widgetUseCaseMatrix: "循迹阵列、温度矩阵",
+      widgetUseCaseStatusLed: "使能状态、报警指示",
+      widgetUseCaseRawText: "调试输出、变量快照",
+      basic: "基本信息",
+      layout_: "布局",
+      typeSettings: "组件设置",
+      actions: "操作",
+      advanced: "高级",
+      copyWidgetJson: "复制组件 JSON",
+      copyBindingExpressions: "复制绑定表达式",
+      layoutX: "X 列",
+      layoutY: "Y 行",
+      layoutW: "宽度",
+      layoutH: "高度",
+      numericSettings: "数值设置",
+      bitfieldSettings: "位域设置",
+      barArraySettings: "柱状图设置",
+      matrixSettings: "矩阵设置",
+      livePlotSettings: "曲线设置",
+      statusLedSettings: "状态灯设置",
+      rawTextSettings: "文本设置",
+      precision: "精度",
+      unit: "单位",
+      displayMode: "显示模式",
+      minimum: "最小值",
+      maximum: "最大值",
+      warnBelow: "警告下限",
+      warnAbove: "警告上限",
+      rows: "行数",
+      columns: "列数",
+      colorMode: "颜色模式",
+      widgetInspector: "组件检查器",
+      dashboardInspector: "仪表盘检查器",
+      workspace: "工作区",
+      newWorkspace: "新建工作区",
+      openWorkspace: "打开工作区...",
+      saveWorkspace: "保存工作区",
+      saveWorkspaceAs: "工作区另存为...",
+      exportDashboard: "导出仪表盘...",
+      importDashboard: "导入仪表盘...",
+      recentWorkspaces: "最近工作区",
+      selectWidgetHint: "从左侧组件库拖拽组件到画布。选中组件后可在这里配置布局、绑定和显示选项。",
+      dragToCanvasHint: "拖拽到画布",
+      tidyArrange: "规范排布",
+      tidyArrangeAll: "排布全部",
+      alignLeft: "左对齐",
+      alignRight: "右对齐",
+      alignTop: "顶对齐",
+      alignBottom: "底对齐",
+      distributeHorizontal: "水平等距",
+      distributeVertical: "垂直等距",
+      equalizeWidth: "统一宽度",
+      equalizeHeight: "统一高度",
+      equalizeBoth: "统一尺寸",
+      deleteSelectedWidgets: "删除选中",
+      duplicateSelectedWidgets: "复制选中",
+      selectAllWidgets: "全选组件",
+      clearSelection: "清除选择",
+      openInspector: "打开检查器",
+      dragVariableToBind: "拖拽变量到组件以绑定",
+      noBinding: "未绑定",
+      noData: "无数据",
+      bindingOk: "正常",
+      bindingError: "错误",
+      bindingStale: "过期",
+      missingWatch: "缺失",
+      offlineSymbols: "离线符号",
+      loadFromElf: "从 ELF 加载",
+      loadedFromCache: "已从缓存加载",
+      loadedByOfflineGdb: "离线 GDB",
       groupMode: "分组",
       flat: "平铺",
       prefix: "前缀",
@@ -1761,10 +1937,13 @@ function App() {
       noWidgetData: "No widget data",
       symbolProvider: "Symbol Provider",
       offlineGdbPlanned: "Offline GDB symbol indexing will be supported in a future version",
+      deviceTab: "Device", variablesTab: "Variables", widgetsTab: "Widgets", watchTab: "Watch", canvasTab: "Canvas", logsTab: "Logs", toolsTab: "Tools", settingsTab: "Settings",
       dashboardCanvas: "Dashboard Canvas",
+      bindVariable: "Bind Variable", bindToSelectedWidget: "Bind to Selected Widget", missingWatchVariable: "Missing Watch variable", fromWatch: "From Watch", manualExpression: "Manual Expression", addBinding: "Add Binding",
       widgetPalette: "Widget Palette",
       newDashboard: "New Dashboard",
       saveDashboard: "Save Dashboard",
+      saveDashboardAs: "Save Dashboard As...",
       openDashboard: "Open Dashboard",
       workspaceLayout: "Workspace Layout",
       crosshair: "Crosshair",
@@ -1792,6 +1971,89 @@ function App() {
       slope: "Slope",
       mean: "Mean",
       delta: "Delta",
+      widgetGallery: "Widget Gallery",
+      widgetGalleryHint: "Drag a component to the canvas",
+      widgetDescLivePlot: "Multi-channel real-time plot with zoom, markers and display modes",
+      widgetDescNumericCard: "Large numeric card for a single variable, ideal for key metrics",
+      widgetDescBitfield: "Bit-level register display, supports 8/16/32 bit and custom labels",
+      widgetDescBarArray: "Multi-channel bar chart, suitable for ADC sampling and current monitoring",
+      widgetDescMatrix: "2D matrix heatmap, ideal for line tracking sensors and image data",
+      widgetDescStatusLed: "Boolean status indicator with threshold comparison and blink",
+      widgetDescRawText: "Raw variable value display, suitable for logs and debug output",
+      widgetUseCaseLivePlot: "Attitude angles, motor speed, temperature curves",
+      widgetUseCaseNumericCard: "Tick count, voltage, angle",
+      widgetUseCaseBitfield: "Register flags, fault codes",
+      widgetUseCaseBarArray: "8-channel grayscale, 4-channel current",
+      widgetUseCaseMatrix: "Line tracking array, temperature matrix",
+      widgetUseCaseStatusLed: "Enable status, alarm indicator",
+      widgetUseCaseRawText: "Debug output, variable snapshot",
+      basic: "Basic",
+      layout_: "Layout",
+      typeSettings: "Type Settings",
+      actions: "Actions",
+      advanced: "Advanced",
+      copyWidgetJson: "Copy Widget JSON",
+      copyBindingExpressions: "Copy Binding Expressions",
+      layoutX: "X Col",
+      layoutY: "Y Row",
+      layoutW: "Width",
+      layoutH: "Height",
+      numericSettings: "Numeric Settings",
+      bitfieldSettings: "Bitfield Settings",
+      barArraySettings: "Bar Settings",
+      matrixSettings: "Matrix Settings",
+      livePlotSettings: "Plot Settings",
+      statusLedSettings: "Status LED Settings",
+      rawTextSettings: "Raw Text Settings",
+      precision: "Precision",
+      unit: "Unit",
+      displayMode: "Display Mode",
+      minimum: "Min",
+      maximum: "Max",
+      warnBelow: "Warn Below",
+      warnAbove: "Warn Above",
+      rows: "Rows",
+      columns: "Columns",
+      colorMode: "Color Mode",
+      widgetInspector: "Widget Inspector",
+      dashboardInspector: "Dashboard Inspector",
+      workspace: "Workspace",
+      newWorkspace: "New Workspace",
+      openWorkspace: "Open Workspace...",
+      saveWorkspace: "Save Workspace",
+      saveWorkspaceAs: "Save Workspace As...",
+      exportDashboard: "Export Dashboard...",
+      importDashboard: "Import Dashboard...",
+      recentWorkspaces: "Recent Workspaces",
+      selectWidgetHint: "Drag a component from the Widget Gallery to the canvas. Select a widget to configure layout, bindings, and display options.",
+      dragToCanvasHint: "Drag to Canvas",
+      tidyArrange: "Tidy Arrange",
+      tidyArrangeAll: "Tidy All",
+      alignLeft: "Align Left",
+      alignRight: "Align Right",
+      alignTop: "Align Top",
+      alignBottom: "Align Bottom",
+      distributeHorizontal: "Distribute H",
+      distributeVertical: "Distribute V",
+      equalizeWidth: "Equalize Width",
+      equalizeHeight: "Equalize Height",
+      equalizeBoth: "Equalize Both",
+      deleteSelectedWidgets: "Delete Selected",
+      duplicateSelectedWidgets: "Duplicate Selected",
+      selectAllWidgets: "Select All",
+      clearSelection: "Clear Selection",
+      openInspector: "Open Inspector",
+      dragVariableToBind: "Drag to widget to bind",
+      noBinding: "No Binding",
+      noData: "No Data",
+      bindingOk: "OK",
+      bindingError: "Error",
+      bindingStale: "Stale",
+      missingWatch: "Missing",
+      offlineSymbols: "Offline Symbols",
+      loadFromElf: "Load from ELF",
+      loadedFromCache: "Loaded from Cache",
+      loadedByOfflineGdb: "Offline GDB",
       groupMode: "Group",
       flat: "Flat",
       prefix: "Prefix",
@@ -2207,29 +2469,6 @@ function App() {
     }
   }
 
-  async function loadRecentProfile(rp: RecentProfile) {
-    setActiveMenu(null);
-    try {
-      const contents = await invoke<string>("read_text_file", { path: rp.path });
-      const parsed = JSON.parse(contents);
-      const profile = validateProfile(parsed);
-      applyProfile(profile);
-      setCurrentProfilePath(rp.path);
-      setCurrentProfileName(profile.name);
-      addRecentProfile(rp.path, profile.name);
-      setProfileDirty(false);
-      setProfileMessage({ type: "success", text: t.profileLoaded });
-    } catch {
-      setProfileMessage({ type: "error", text: `${t.profileLoadError}: ${rp.path}` });
-      setRecentProfiles((prev) => prev.filter((r) => r.path !== rp.path));
-    }
-  }
-
-  function clearRecentProfiles() {
-    setRecentProfiles([]);
-    setActiveMenu(null);
-  }
-
   // ── Chart zoom ───────────────────────────────────────────────────────────
   const [chartYZoom, setChartYZoom] = useState(1);
   const [plotYScaleMode, setPlotYScaleMode] = useState<PlotYScaleMode>(() => {
@@ -2373,11 +2612,30 @@ function App() {
   }
 
   // ── Dashboard Canvas state ─────────────────────────────────────────────
-  const [dashboardMode, setDashboardMode] = useState<"classic" | "dashboard">("classic");
+  const [dashboardMode, setDashboardMode] = useState<"classic" | "dashboard">(() => {
+    const saved = localStorage.getItem("octolink.dashboardMode");
+    return saved === "classic" || saved === "dashboard" ? saved : "dashboard";
+  });
+  useEffect(() => { localStorage.setItem("octolink.dashboardMode", dashboardMode); }, [dashboardMode]);
   const [dashboardCanvas, setDashboardCanvas] = useState<DashboardCanvas>(() => createDefaultDashboard());
   const [selectedWidgetId, setSelectedWidgetId] = useState<string | null>(null);
-  const [widgetPaletteOpen, setWidgetPaletteOpen] = useState(false);
-  // widgetConfigDraft reserved for future use
+  const [currentDashboardPath, setCurrentDashboardPath] = useState<string | null>(null);
+  const [dashboardDirty, setDashboardDirty] = useState(false);
+
+  // ── Workspace state ────────────────────────────────────────────────────
+  const [workspaceName, setWorkspaceName] = useState(() => localStorage.getItem("octolink.workspaceName") || "Untitled Workspace");
+  const [currentWorkspacePath, setCurrentWorkspacePath] = useState<string|null>(() => localStorage.getItem("octolink.currentWorkspacePath") || null);
+  const [workspaceDirty, setWorkspaceDirty] = useState(false);
+  const [recentWorkspaces, setRecentWorkspaces] = useState<Array<{path:string;name:string;updatedAt:string}>>(() => { try { return JSON.parse(localStorage.getItem("octolink.recentWorkspaces")||"[]"); } catch { return []; } });
+  function buildWorkspaceFromState(): OctoLinkWorkspace { return { kind:"octolink.workspace",schemaVersion:1,name:workspaceName,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),paths:{elfPath,gdbExePath,toolchainBinDir,openocdExePath:ocdExePath,openocdScriptsDir:ocdScriptsDir},openocd:{mode:ocdMode,cfgFile:ocdCfgFile,interfaceCfg,targetCfg,adapterSpeed,extraCommands:ocdExtraCommands,disableTelnetTcl,deviceProfile},watch:{mode:watchMode,intervalMs:watchInterval,variables:watchVars.map(v=>({expression:v.expression,valueType:v.value_type,enabled:v.enabled,plotVisible:chartVisibleIds[v.id]===true,color:plotChannelConfig[v.id]?.color,lineWidth:plotChannelConfig[v.id]?.lineWidth,yMode:plotChannelConfig[v.id]?.yMode,yMin:plotChannelConfig[v.id]?.yMin,yMax:plotChannelConfig[v.id]?.yMax,yScale:plotChannelConfig[v.id]?.yScale}))},plot:{windowSec:chartWindowSec,yZoom:chartYZoom,autoScaleY,yScaleMode:plotYScaleMode,xMode:plotXMode},dashboard:dashboardCanvas,ui:{language,showLogs,logTab,activeLeftTab,dashboardMode,leftPanelWidth:workspaceLayout.leftWidth,rightPanelWidth:workspaceLayout.rightWidth,consoleHeight:workspaceLayout.consoleHeight} }; }
+  async function writeWorkspaceToPath(path:string,ws:OctoLinkWorkspace){await invoke("write_text_file",{path,contents:JSON.stringify(ws,null,2)});setWorkspaceDirty(false);addRecentWorkspace(path,ws.name);}
+  function createDefaultWorkspace():OctoLinkWorkspace{return{kind:"octolink.workspace",schemaVersion:1,name:"Untitled Workspace",createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),paths:{elfPath:"",gdbExePath:"",toolchainBinDir:"",openocdExePath:"",openocdScriptsDir:""},openocd:{mode:"split",cfgFile:"",interfaceCfg:"cmsis-dap.cfg",targetCfg:"stm32h7x.cfg",adapterSpeed:"10000",extraCommands:"",disableTelnetTcl:false,deviceProfile:"stm32h743"},watch:{mode:"gdb_display_poll",intervalMs:500,variables:[]},plot:{windowSec:10,yZoom:1,autoScaleY:true,yScaleMode:"stacked",xMode:"auto_fit"},dashboard:createDefaultDashboard(),ui:{language:"zh",showLogs:true,logTab:"gdb"}};}
+  async function saveWorkspace(){if(!currentWorkspacePath){await saveWorkspaceAs();return;}const ws=buildWorkspaceFromState();await writeWorkspaceToPath(currentWorkspacePath,ws);setProfileMessage({type:"success",text:language==="zh"?"工作区已保存":"Workspace saved"});}
+  async function saveWorkspaceAs(){try{const ws=buildWorkspaceFromState();const dn=`${sanitizeFileName(ws.name)}.octolink.json`;const sp=await save({title:language==="zh"?"工作区另存为":"Save Workspace As",defaultPath:dn,filters:[{name:"OctoLink Workspace",extensions:["octolink.json"]}]})as string|null;if(!sp)return;await writeWorkspaceToPath(sp,ws);setCurrentWorkspacePath(sp);localStorage.setItem("octolink.currentWorkspacePath",sp);setProfileMessage({type:"success",text:language==="zh"?"工作区已保存":"Workspace saved"});}catch(e){setProfileMessage({type:"error",text:String(e)});}}
+  async function openWorkspace(){try{const sp=await open({title:language==="zh"?"打开工作区":"Open Workspace",filters:[{name:"OctoLink Workspace",extensions:["octolink.json","json"]}]})as string|null;if(!sp)return;const text=await invoke<string>("read_text_file",{path:sp});const parsed=JSON.parse(text);if(parsed?.kind==="octolink.workspace"){const ws=parsed as OctoLinkWorkspace;setWorkspaceName(ws.name||"Imported");if(ws.paths){setElfPath(ws.paths.elfPath||"");setGdbExePath(ws.paths.gdbExePath||"");setToolchainBinDir(ws.paths.toolchainBinDir||"");setOcdExePath(ws.paths.openocdExePath||"");setOcdScriptsDir(ws.paths.openocdScriptsDir||"");}if(ws.openocd){const o=ws.openocd;setOcdMode((o.mode as "custom"|"split")||"split");setOcdCfgFile(o.cfgFile||"");setInterfaceCfg(o.interfaceCfg||"cmsis-dap.cfg");setTargetCfg(o.targetCfg||"stm32h7x.cfg");setAdapterSpeed(o.adapterSpeed||"10000");setOcdExtraCommands(o.extraCommands||"");setDisableTelnetTcl(o.disableTelnetTcl||false);setDeviceProfile(o.deviceProfile||"");}if(ws.watch){setWatchMode(ws.watch.mode as WatchMode||"gdb_display_poll");setWatchInterval(ws.watch.intervalMs||500);if(ws.watch.variables)ws.watch.variables.forEach((vw:any)=>{if(!watchVarsRef.current.some(v=>v.expression===vw.expression))addWatchExpression(vw.expression,(vw.valueType as WatchVariable["value_type"])||"u32",{plotVisible:vw.plotVisible!==false});});}if(ws.plot){setChartWindowSec(ws.plot.windowSec||10);setChartYZoom(ws.plot.yZoom||1);setAutoScaleY(ws.plot.autoScaleY!==false);if(ws.plot.yScaleMode)setPlotYScaleMode(ws.plot.yScaleMode as PlotYScaleMode);if(ws.plot.xMode)setPlotXMode(ws.plot.xMode as PlotXMode);}if(ws.dashboard){setDashboardCanvas(ws.dashboard);setDashboardUndoStack([]);setDashboardRedoStack([]);}if(ws.ui){if(ws.ui.language)setLanguage(ws.ui.language);if(typeof ws.ui.showLogs==="boolean")setShowLogs(ws.ui.showLogs);if(ws.ui.logTab)setLogTab(ws.ui.logTab as "gdb"|"openocd");if(ws.ui.activeLeftTab)setActiveLeftTab(ws.ui.activeLeftTab as LeftWorkbenchTab);if(ws.ui.dashboardMode)setDashboardMode(ws.ui.dashboardMode as "classic"|"dashboard");}setCurrentWorkspacePath(sp);localStorage.setItem("octolink.currentWorkspacePath",sp);setWorkspaceDirty(false);setDashboardUndoStack([]);setDashboardRedoStack([]);setSelectedWidgetId(null);setSelectedWidgetIds([]);addRecentWorkspace(sp,ws.name||"Imported");setProfileMessage({type:"success",text:language==="zh"?"工作区已加载":"Workspace loaded"});}else if(parsed?.kind==="octolink.dashboard"){setDashboardCanvas(parsed as DashboardCanvas);setWorkspaceDirty(true);setProfileMessage({type:"info",text:language==="zh"?"已导入旧仪表盘，请另存为工作区":"Legacy dashboard imported. Save as Workspace."});}else{setProfileMessage({type:"error",text:"Unknown file format"});}}catch(e){setProfileMessage({type:"error",text:String(e)});}}
+  function newWorkspace(){const ws=createDefaultWorkspace();setWorkspaceName(ws.name);setCurrentWorkspacePath(null);localStorage.removeItem("octolink.currentWorkspacePath");setWorkspaceDirty(false);setElfPath("");setGdbExePath("");setToolchainBinDir("");setOcdExePath("");setOcdScriptsDir("");setOcdMode("split");setWatchVars([]);watchHistoryRef.current={};setChartVersion(v=>v+1);setDashboardCanvas(createDefaultDashboard());setDashboardUndoStack([]);setDashboardRedoStack([]);setSelectedWidgetId(null);setSelectedWidgetIds([]);}
+  function addRecentWorkspace(path:string,name:string){const rw={path,name,updatedAt:new Date().toISOString()};setRecentWorkspaces(prev=>{const filtered=prev.filter(r=>r.path!==path);const next=[rw,...filtered].slice(0,10);localStorage.setItem("octolink.recentWorkspaces",JSON.stringify(next));return next;});}
+  const watchVarsRef=useRef(watchVars);useEffect(()=>{watchVarsRef.current=watchVars;},[watchVars]);
 
   function createDefaultDashboard(): DashboardCanvas {
     return {
@@ -2387,21 +2645,14 @@ function App() {
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       layout: { cols: 12, rowHeight: 32 },
-      widgets: [
-        { id: "lp-1", type: "live_plot", title: "Live Plot", layout: { x: 0, y: 0, w: 12, h: 12 }, bindings: [], config: {} },
-        { id: "nc-1", type: "numeric_card", title: "uwTick", layout: { x: 0, y: 12, w: 3, h: 3 }, bindings: [{ expression: "uwTick", valueType: "u32" }], config: { precision: 0, unit: "" } },
-      ],
+      widgets: [],
     };
   }
 
-  function addDashboardWidget(type: DashboardWidgetType) {
-    const id = `${type}-${Date.now()}`;
-    const widget: DashboardWidget = {
-      id, type, title: type.replace(/_/g, " "), layout: { x: 0, y: 0, w: 4, h: 4 }, bindings: [], config: {},
-    };
-    setDashboardCanvas((prev) => ({ ...prev, updatedAt: new Date().toISOString(), widgets: [...prev.widgets, widget] }));
-    setSelectedWidgetId(id);
-  }
+  // ── Left Tab Rail ─────────────────────────────────────────────────────
+  type LeftWorkbenchTab = "device" | "variables" | "widgets" | "watch" | "canvas" | "logs" | "tools" | "settings";
+  const [activeLeftTab, setActiveLeftTab] = useState<LeftWorkbenchTab>(() => (localStorage.getItem("octolink.activeLeftTab") as LeftWorkbenchTab) || "widgets");
+  useEffect(() => { localStorage.setItem("octolink.activeLeftTab", activeLeftTab); }, [activeLeftTab]);
 
   function updateDashboardWidget(id: string, patch: Partial<DashboardWidget>) {
     setDashboardCanvas((prev) => ({
@@ -2415,6 +2666,285 @@ function App() {
     if (selectedWidgetId === id) setSelectedWidgetId(null);
   }
 
+  // ── Undo/Redo ─────────────────────────────────────────────────────────
+  const dashboardCanvasRef = useRef(dashboardCanvas);
+  useEffect(() => { dashboardCanvasRef.current = dashboardCanvas; }, [dashboardCanvas]);
+  const [dashboardUndoStack, setDashboardUndoStack] = useState<DashboardCanvas[]>([]);
+  const [dashboardRedoStack, setDashboardRedoStack] = useState<DashboardCanvas[]>([]);
+  function cloneCanvas(c: DashboardCanvas): DashboardCanvas { return JSON.parse(JSON.stringify(c)); }
+  function commitCanvasChange(updater: (prev: DashboardCanvas) => DashboardCanvas, opts?: { replaceHistory?: boolean }) {
+    setDashboardCanvas(prev => {
+      const before = cloneCanvas(prev); const next = updater(prev);
+      if (!opts?.replaceHistory) { setDashboardUndoStack(s => [...s, before].slice(-80)); setDashboardRedoStack([]); }
+      setDashboardDirty(true);
+      return next;
+    });
+  }
+  function undoCanvasChange() {
+    setDashboardUndoStack(stack => { if (stack.length === 0) return stack;
+      const prev = stack[stack.length - 1]; const rest = stack.slice(0, -1);
+      setDashboardCanvas(current => { setDashboardRedoStack(r => [...r, cloneCanvas(current)].slice(-80)); return cloneCanvas(prev); });
+      setSelectedWidgetIds(ids => ids.filter(id => prev.widgets.some(w => w.id === id)));
+      setSelectedWidgetId(id => id && prev.widgets.some(w => w.id === id) ? id : null);
+      return rest;
+    });
+  }
+  function redoCanvasChange() {
+    setDashboardRedoStack(stack => { if (stack.length === 0) return stack;
+      const next = stack[stack.length - 1]; const rest = stack.slice(0, -1);
+      setDashboardCanvas(current => { setDashboardUndoStack(u => [...u, cloneCanvas(current)].slice(-80)); return cloneCanvas(next); });
+      return rest;
+    });
+  }
+  function commitUpdateWidgetLayout(id: string, patch: Partial<{x:number;y:number;w:number;h:number}>) { commitCanvasChange(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: prev.widgets.map(w => w.id !== id ? w : { ...w, layout: clampWidgetLayout({ ...w.layout, ...patch }, w.type) }) })); }
+
+  // ── Widget Clipboard ───────────────────────────────────────────────────
+  const [widgetClipboard, setWidgetClipboard] = useState<DashboardWidget[]>([]);
+  function copySelectedWidgets() { const ws = dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id)); if (ws.length === 0) return; setWidgetClipboard(ws.map(w => cloneCanvas(w as unknown as DashboardCanvas) as unknown as DashboardWidget)); try { navigator.clipboard.writeText(JSON.stringify({ kind: "octolink.widgets", schemaVersion: 1, widgets: ws }, null, 2)); } catch {} setProfileMessage({ type: "success", text: language === "zh" ? `已复制 ${ws.length} 个组件` : `Copied ${ws.length} widgets` }); }
+  function pasteWidgets() { const src = widgetClipboard; if (src.length === 0) return; const newIds: string[] = []; commitCanvasChange(prev => { const nw = { ...prev, updatedAt: new Date().toISOString(), widgets: [...prev.widgets] }; src.forEach(w => { const nid = `${w.type}-${Date.now()}-${Math.random().toString(36).slice(2,6)}`; newIds.push(nid); nw.widgets.push({ ...w, id: nid, title: `${w.title}`, layout: { x: w.layout.x + 1, y: w.layout.y + 1, w: w.layout.w, h: w.layout.h } }); }); return nw; }); setMultiWidgetSelection(newIds); }
+
+  // ── Widget drag/resize ─────────────────────────────────────────────────
+  const dashboardGridRef = useRef<HTMLDivElement>(null);
+  const widgetDragRef = useRef<{ mode: "move" | "resize"; widgetId: string; startClientX: number; startClientY: number; startLayout: { x: number; y: number; w: number; h: number } } | null>(null);
+  const [draggingWidgetId, setDraggingWidgetId] = useState<string | null>(null);
+
+  // ── Multi-select & marquee ────────────────────────────────────────────
+  const [selectedWidgetIds, setSelectedWidgetIds] = useState<string[]>([]);
+  const [marqueeSelection, setMarqueeSelection] = useState<{ startX: number; startY: number; currentX: number; currentY: number; active: boolean } | null>(null);
+  const marqueeRef = useRef<{ startX: number; startY: number; currentX: number; currentY: number; active: boolean } | null>(null);
+  function clearWidgetSelection() { setSelectedWidgetIds([]); setSelectedWidgetId(null); }
+  function setSingleWidgetSelection(id: string) { setSelectedWidgetIds([id]); setSelectedWidgetId(id); }
+  function setMultiWidgetSelection(ids: string[]) { setSelectedWidgetIds(ids); setSelectedWidgetId(ids[0] ?? null); }
+  function toggleWidgetSelection(id: string) { setSelectedWidgetIds(prev => { if (prev.includes(id)) { const next = prev.filter(x => x !== id); setSelectedWidgetId(next[0] ?? null); return next; } setSelectedWidgetId(id); return [...prev, id]; }); }
+  function isWidgetSelected(id: string) { return selectedWidgetIds.includes(id); }
+  function isPrimaryWidget(id: string) { return selectedWidgetId === id; }
+  function getWidgetDomRect(id: string): DOMRect | null { const el = document.querySelector(`[data-dashboard-widget-id="${id}"]`); return el ? el.getBoundingClientRect() : null; }
+  function rectsIntersect(a: { left: number; top: number; right: number; bottom: number }, b: DOMRect): boolean { return !(a.right < b.left || a.left > b.right || a.bottom < b.top || a.top > b.bottom); }
+  function getWidgetIdsInRect(r: { left: number; top: number; right: number; bottom: number }): string[] { return dashboardCanvas.widgets.filter(w => { const d = getWidgetDomRect(w.id); return d ? rectsIntersect(r, d) : false; }).map(w => w.id); }
+  function beginCanvasMarquee(e: React.PointerEvent) { if (e.button !== 0) return; const t = e.target as HTMLElement; if (t.closest("[data-dashboard-widget-id],button,input,select,textarea,.dashboard-widget-resize-handle,.widget-drag-ghost,.dashboard-context-menu")) return; e.preventDefault(); const m = { startX: e.clientX, startY: e.clientY, currentX: e.clientX, currentY: e.clientY, active: false }; marqueeRef.current = m; setMarqueeSelection(m); window.addEventListener("pointermove", handleMarqueeMove); window.addEventListener("pointerup", endMarquee, { once: true }); }
+  function handleMarqueeMove(ev: PointerEvent) { const m = marqueeRef.current; if (!m) return; const dx = ev.clientX - m.startX; const dy = ev.clientY - m.startY; const active = m.active || Math.hypot(dx, dy) > 4; const next = { ...m, currentX: ev.clientX, currentY: ev.clientY, active }; marqueeRef.current = next; setMarqueeSelection(next); if (active) { const r = { left: Math.min(m.startX, ev.clientX), top: Math.min(m.startY, ev.clientY), right: Math.max(m.startX, ev.clientX), bottom: Math.max(m.startY, ev.clientY) }; const ids = getWidgetIdsInRect(r); setMultiWidgetSelection(ids); } }
+  function endMarquee() { const m = marqueeRef.current; marqueeRef.current = null; setMarqueeSelection(null); window.removeEventListener("pointermove", handleMarqueeMove); if (!m?.active) clearWidgetSelection(); }
+  function selectAllWidgets() { const ids = dashboardCanvas.widgets.map(w => w.id); setMultiWidgetSelection(ids); }
+
+  // ── Context menu ─────────────────────────────────────────────────────
+  type DashboardContextMenuKind = "canvas" | "widget" | "selection";
+  const [dashboardContextMenu, setDashboardContextMenu] = useState<{ kind: DashboardContextMenuKind; x: number; y: number; widgetId?: string } | null>(null);
+  function openContextMenu(e: React.MouseEvent, _kind: DashboardContextMenuKind, widgetId?: string) { e.preventDefault(); e.stopPropagation(); if (widgetId && !selectedWidgetIds.includes(widgetId)) setSingleWidgetSelection(widgetId); setDashboardContextMenu({ kind: widgetId ? (selectedWidgetIds.length > 1 ? "selection" : "widget") : (selectedWidgetIds.length > 1 ? "selection" : "canvas"), x: e.clientX, y: e.clientY, widgetId }); }
+  function closeContextMenu() { setDashboardContextMenu(null); }
+  function onDashboardWidgetContext(e: React.MouseEvent, widgetId: string) { openContextMenu(e, "widget", widgetId); }
+  function onCanvasContext(e: React.MouseEvent) { openContextMenu(e, "canvas"); }
+  useEffect(() => { const h = () => closeContextMenu(); window.addEventListener("scroll", h, true); window.addEventListener("keydown", (ev) => { if (ev.key === "Escape") { closeContextMenu(); if (!dashboardContextMenu) clearWidgetSelection(); } }); return () => { window.removeEventListener("scroll", h, true); }; }, [dashboardContextMenu]);
+
+  // ── Arrange helpers ──────────────────────────────────────────────────
+  function alignSelected(mode: string) {
+    if (selectedWidgetIds.length < 2) return;
+    const ws = dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id));
+    if (mode === "left") { const mx = Math.min(...ws.map(w => w.layout.x)); ws.forEach(w => updateWidgetLayout(w.id, { x: mx })); }
+    else if (mode === "top") { const my = Math.min(...ws.map(w => w.layout.y)); ws.forEach(w => updateWidgetLayout(w.id, { y: my })); }
+    else if (mode === "right") { ws.forEach(w => updateWidgetLayout(w.id, { x: Math.max(...ws.map(x => x.layout.x + x.layout.w)) - w.layout.w })); }
+    else if (mode === "bottom") { ws.forEach(w => updateWidgetLayout(w.id, { y: Math.max(...ws.map(x => x.layout.y + x.layout.h)) - w.layout.h })); }
+  }
+  function equalizeSelected(mode: string) {
+    if (selectedWidgetIds.length < 2 || !selectedWidgetId) return;
+    const pw = dashboardCanvas.widgets.find(w => w.id === selectedWidgetId); if (!pw) return;
+    dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id)).forEach(w => { if (mode === "width") updateWidgetLayout(w.id, { w: pw.layout.w }); else if (mode === "height") updateWidgetLayout(w.id, { h: pw.layout.h }); else if (mode === "both") updateWidgetLayout(w.id, { w: pw.layout.w, h: pw.layout.h }); });
+  }
+  function distributeSelected(axis: string) {
+    const ws = dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id)); if (ws.length < 3) return;
+    if (axis === "horizontal") { ws.sort((a, b) => a.layout.x - b.layout.x); const first = ws[0], last = ws[ws.length - 1]; const span = last.layout.x - (first.layout.x + first.layout.w); const step = span / (ws.length - 1); for (let i = 1; i < ws.length - 1; i++) updateWidgetLayout(ws[i].id, { x: Math.round(first.layout.x + first.layout.w + step * i) }); }
+    else { ws.sort((a, b) => a.layout.y - b.layout.y); const first = ws[0], last = ws[ws.length - 1]; const span = last.layout.y - (first.layout.y + first.layout.h); const step = span / (ws.length - 1); for (let i = 1; i < ws.length - 1; i++) updateWidgetLayout(ws[i].id, { y: Math.round(first.layout.y + first.layout.h + step * i) }); }
+  }
+  function tidyArrangeSelected() {
+    const ws = dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id)); if (ws.length === 0) return;
+    const cols = dashboardCanvas.layout.cols || 12; ws.sort((a, b) => a.layout.y - b.layout.y || a.layout.x - b.layout.x);
+    const minX = Math.min(...ws.map(w => w.layout.x)); let cx = minX, cy = Math.min(...ws.map(w => w.layout.y)); let rowH = 0;
+    ws.forEach(w => { if (cx + w.layout.w > cols) { cx = minX; cy += rowH + 1; rowH = 0; } updateWidgetLayout(w.id, { x: cx, y: cy }); cx += w.layout.w + 1; rowH = Math.max(rowH, w.layout.h); });
+  }
+  function deleteSelectedWidgets() { selectedWidgetIds.forEach(id => deleteDashboardWidget(id)); clearWidgetSelection(); }
+  function duplicateSelectedWidgets() { const ws = dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id)); const newIds: string[] = []; ws.forEach(w => { const nid = `${w.type}-${Date.now()}-${Math.random().toString(36).slice(2,6)}`; const copy: DashboardWidget = { ...w, id: nid, title: `${w.title} (copy)`, layout: { ...w.layout, x: w.layout.x + 1, y: w.layout.y + 1 } }; newIds.push(nid); setDashboardCanvas(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: [...prev.widgets, copy] })); }); setMultiWidgetSelection(newIds); }
+
+  // ── Palette pointer drag ──────────────────────────────────────────────
+  const [paletteDrag, setPaletteDrag] = useState<{ type: DashboardWidgetType; startX: number; startY: number; x: number; y: number; active: boolean } | null>(null);
+  const [paletteDropPreview, setPaletteDropPreview] = useState<{ type: DashboardWidgetType; x: number; y: number; w: number; h: number } | null>(null);
+  const paletteDragRef = useRef<{ type: DashboardWidgetType; startX: number; startY: number; x: number; y: number; active: boolean } | null>(null);
+  const paletteDropPreviewRef = useRef<{ type: DashboardWidgetType; x: number; y: number; w: number; h: number } | null>(null);
+
+  // ── Expression pointer drag ────────────────────────────────────────────
+  const [expressionDrag, setExpressionDrag] = useState<{ payload: { expression: string; valueType?: WatchVariable["value_type"]; source: string; label?: string; typeName?: string|null }; startX: number; startY: number; x: number; y: number; active: boolean } | null>(null);
+  const exprDragRef = useRef<typeof expressionDrag>(null);
+  function beginExpressionPointerDrag(e: React.PointerEvent, payload: {expression:string;valueType?:WatchVariable["value_type"];source:string;label:string;typeName?:string|null}) {
+    const d = { payload, startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY, active: false };
+    exprDragRef.current = d; setExpressionDrag(d);
+    document.body.classList.add("octolink-expr-dragging");
+    const onMove = (ev: PointerEvent) => {
+      const dr = exprDragRef.current; if (!dr) return;
+      const dx = ev.clientX - dr.startX, dy = ev.clientY - dr.startY;
+      const active = dr.active || Math.hypot(dx, dy) > 4;
+      exprDragRef.current = { ...dr, x: ev.clientX, y: ev.clientY, active };
+      setExpressionDrag(exprDragRef.current);
+      if (!active) return;
+      const wid = (document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement)?.closest("[data-dashboard-widget-id]")?.getAttribute("data-dashboard-widget-id");
+      setBindingDropTargetId(wid || null);
+    };
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointercancel", cleanup);
+      window.removeEventListener("blur", cleanup);
+      document.body.classList.remove("octolink-expr-dragging");
+    };
+    const onUp = (ev: PointerEvent) => {
+      cleanup();
+      const dr = exprDragRef.current; exprDragRef.current = null;
+      setExpressionDrag(null); setBindingDropTargetId(null);
+      if (!dr?.active) return;
+      const wid2 = (document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement)?.closest("[data-dashboard-widget-id]")?.getAttribute("data-dashboard-widget-id");
+      if (wid2) {
+        bindExpressionToWidget(wid2, dr.payload.expression, { valueType: dr.payload.valueType || inferValueTypeFromExpression(dr.payload.expression), label: dr.payload.label, addMissingToWatch: true });
+        setSingleWidgetSelection(wid2); return;
+      }
+      const grid = dashboardGridRef.current;
+      if (!grid) return;
+      const rect = grid.getBoundingClientRect();
+      if (!(ev.clientX >= rect.left && ev.clientX <= rect.right && ev.clientY >= rect.top && ev.clientY <= rect.bottom)) return;
+      const pos = clientPointToGrid(ev.clientX, ev.clientY);
+      const vt = dr.payload.valueType || inferValueTypeFromExpression(dr.payload.expression);
+      const size = getDefaultWidgetSize("numeric_card");
+      const id = `nc-${Date.now()}`;
+      const w: DashboardWidget = { id, type:"numeric_card", title:dr.payload.label||dr.payload.expression, layout:{x:pos.x,y:pos.y,w:size.w,h:size.h}, bindings:[makeWidgetBinding(dr.payload.expression, vt)], config:{} };
+      if (!watchVars.some(v=>v.expression===dr.payload.expression)) addWatchExpression(dr.payload.expression, vt, {plotVisible:false});
+      commitCanvasChange(prev=>({...prev,updatedAt:new Date().toISOString(),widgets:[...prev.widgets,w]}));
+      setSelectedWidgetId(id); setDashboardMode("dashboard");
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp, { once: true });
+    window.addEventListener("pointercancel", cleanup, { once: true });
+    window.addEventListener("blur", cleanup, { once: true });
+  }
+  useEffect(() => { const bh = (e: Event) => { const { expression, valueType, label } = (e as CustomEvent).detail; if (!selectedWidgetId) { setProfileMessage({ type: "info", text: language === "zh" ? "请先选择一个组件" : "Select a widget first" }); setDashboardMode("dashboard"); return; } bindExpressionToWidget(selectedWidgetId, expression, { valueType: valueType || "u32", label: label || expression, addMissingToWatch: true }); }; window.addEventListener("octolink-bind-expression", bh); return () => window.removeEventListener("octolink-bind-expression", bh); }, [selectedWidgetId]);
+
+  function getWidgetMinSize(type: DashboardWidgetType): { w: number; h: number } {
+    const s: Record<string,{w:number;h:number}> = { live_plot:{w:4,h:5}, numeric_card:{w:2,h:3}, bitfield:{w:3,h:3}, bar_array:{w:3,h:4}, matrix:{w:4,h:4}, status_led:{w:3,h:2}, raw_text:{w:3,h:3} };
+    return s[type] || {w:3,h:3};
+  }
+  function clampWidgetLayout(layout: { x: number; y: number; w: number; h: number }, type: DashboardWidgetType) {
+    const cols = dashboardCanvasRef.current?.layout.cols || 12; const min = getWidgetMinSize(type);
+    const w = Math.max(min.w, Math.min(cols, Math.round(layout.w))); const h = Math.max(min.h, Math.round(layout.h));
+    const x = Math.max(0, Math.min(cols - w, Math.round(layout.x))); const y = Math.max(0, Math.round(layout.y));
+    return { x, y, w, h };
+  }
+  function updateWidgetLayout(id: string, patch: Partial<{ x: number; y: number; w: number; h: number }>) {
+    setDashboardCanvas(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: prev.widgets.map(w => w.id !== id ? w : { ...w, layout: clampWidgetLayout({ ...w.layout, ...patch }, w.type) }) }));
+  }
+  function beginWidgetMove(e: React.PointerEvent, widget: DashboardWidget) {
+    if ((e.target as HTMLElement).closest("button,input,select,textarea,.dashboard-widget-resize-handle")) return;
+    e.preventDefault(); e.stopPropagation();
+    widgetDragRef.current = { mode: "move", widgetId: widget.id, startClientX: e.clientX, startClientY: e.clientY, startLayout: { ...widget.layout } };
+    setDraggingWidgetId(widget.id); setSelectedWidgetId(widget.id);
+    document.body.classList.add("octolink-widget-dragging");
+    window.addEventListener("pointermove", handleDragMove); window.addEventListener("pointerup", endDrag, { once: true });
+  }
+  function beginWidgetResize(e: React.PointerEvent, widget: DashboardWidget) {
+    e.preventDefault(); e.stopPropagation();
+    widgetDragRef.current = { mode: "resize", widgetId: widget.id, startClientX: e.clientX, startClientY: e.clientY, startLayout: { ...widget.layout } };
+    setDraggingWidgetId(widget.id); setSelectedWidgetId(widget.id);
+    document.body.classList.add("octolink-widget-dragging");
+    window.addEventListener("pointermove", handleDragMove); window.addEventListener("pointerup", endDrag, { once: true });
+  }
+  function handleDragMove(ev: PointerEvent) { const drag = widgetDragRef.current; const grid = dashboardGridRef.current; if (!drag || !grid) return; const rect = grid.getBoundingClientRect(); const cols = dashboardCanvasRef.current.layout.cols || 12; const rowH = dashboardCanvasRef.current.layout.rowHeight || 32; const gap = 10; const colW = (rect.width - gap * (cols - 1)) / cols; const dx = ev.clientX - drag.startClientX; const dy = ev.clientY - drag.startClientY; const dCol = Math.round(dx / (colW + gap)); const dRow = Math.round(dy / (rowH + gap)); if (drag.mode === "move") updateWidgetLayout(drag.widgetId, { x: drag.startLayout.x + dCol, y: drag.startLayout.y + dRow }); else updateWidgetLayout(drag.widgetId, { w: drag.startLayout.w + dCol, h: drag.startLayout.h + dRow }); }
+  function endDrag() { widgetDragRef.current = null; setDraggingWidgetId(null); document.body.classList.remove("octolink-widget-dragging"); window.removeEventListener("pointermove", handleDragMove); }
+
+  // ── Palette pointer drag ──────────────────────────────────────────────
+  function beginPalettePointerDrag(e: React.PointerEvent, type: DashboardWidgetType) {
+    if (e.button !== 0) return;
+    e.preventDefault(); e.stopPropagation();
+    const drag = { type, startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY, active: false };
+    paletteDragRef.current = drag; setPaletteDrag(drag);
+    document.body.classList.add("octolink-palette-dragging");
+    window.addEventListener("pointermove", handlePalettePointerMove);
+    window.addEventListener("pointerup", endPalettePointerDrag, { once: true });
+  }
+  function handlePalettePointerMove(ev: PointerEvent) {
+    const drag = paletteDragRef.current; if (!drag) return;
+    const dx = ev.clientX - drag.startX; const dy = ev.clientY - drag.startY;
+    const active = drag.active || Math.hypot(dx, dy) > 4;
+    const next = { ...drag, x: ev.clientX, y: ev.clientY, active };
+    paletteDragRef.current = next; setPaletteDrag(next);
+    if (!active) return;
+    const grid = dashboardGridRef.current;
+    if (!grid) { paletteDropPreviewRef.current = null; setPaletteDropPreview(null); return; }
+    const rect = grid.getBoundingClientRect();
+    const inside = ev.clientX >= rect.left && ev.clientX <= rect.right && ev.clientY >= rect.top && ev.clientY <= rect.bottom;
+    if (!inside) { paletteDropPreviewRef.current = null; setPaletteDropPreview(null); return; }
+    const pos = clientPointToGrid(ev.clientX, ev.clientY, drag.type);
+    const size = getDefaultWidgetSize(drag.type);
+    const preview = { type: drag.type, x: pos.x, y: pos.y, w: size.w, h: size.h };
+    paletteDropPreviewRef.current = preview; setPaletteDropPreview(preview);
+  }
+  function endPalettePointerDrag(ev: PointerEvent) {
+    const drag = paletteDragRef.current;
+    window.removeEventListener("pointermove", handlePalettePointerMove);
+    document.body.classList.remove("octolink-palette-dragging");
+    if (!drag) return;
+    const dx = ev.clientX - drag.startX; const dy = ev.clientY - drag.startY;
+    const active = drag.active || Math.hypot(dx, dy) > 4;
+    const preview = paletteDropPreviewRef.current;
+    paletteDragRef.current = null; paletteDropPreviewRef.current = null;
+    setPaletteDrag(null); setPaletteDropPreview(null);
+    if (active && preview) addWidgetAt(drag.type, { x: preview.x, y: preview.y });
+  }
+  function getWidgetTitle(type: DashboardWidgetType): string {
+    const item = WIDGET_CATALOG.find(x => x.type === type);
+    if (!item) return type;
+    return (t as Record<string, string>)[item.titleKey] || type;
+  }
+
+  // ── Widget config helpers ──────────────────────────────────────────────
+  function getWidgetConfigNumber(widget: DashboardWidget, key: string, fallback: number): number {
+    const v = widget.config?.[key]; return (typeof v === "number" && Number.isFinite(v)) ? v : fallback;
+  }
+  function getWidgetConfigString(widget: DashboardWidget, key: string, fallback: string): string {
+    const v = widget.config?.[key]; return typeof v === "string" ? v : fallback;
+  }
+  function getWidgetConfigBoolean(widget: DashboardWidget, key: string, fallback: boolean): boolean {
+    const v = widget.config?.[key]; return typeof v === "boolean" ? v : fallback;
+  }
+  function updateWidgetConfig(id: string, patch: Record<string, unknown>) {
+    setDashboardCanvas(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: prev.widgets.map(w => w.id !== id ? w : { ...w, config: { ...w.config, ...patch } }) }));
+  }
+  function parseFiniteNumberInput(value: string): number | null { if (value.trim() === "") return null; const n = Number(value); return Number.isFinite(n) ? n : null; }
+
+  // ── Widget Catalog ────────────────────────────────────────────────────
+  const WIDGET_CATALOG: Array<{ type: DashboardWidgetType; titleKey: string; descKey: string; useCaseKey: string; defaultSize: { w: number; h: number }; tags: string[]; icon: string }> = [
+    { type: "live_plot", titleKey: "livePlot", descKey: "widgetDescLivePlot", useCaseKey: "widgetUseCaseLivePlot", defaultSize: { w: 8, h: 8 }, tags: ["signal", "multi-channel"], icon: "📈" },
+    { type: "numeric_card", titleKey: "numericCard", descKey: "widgetDescNumericCard", useCaseKey: "widgetUseCaseNumericCard", defaultSize: { w: 3, h: 3 }, tags: ["scalar"], icon: "🔢" },
+    { type: "bitfield", titleKey: "bitfield", descKey: "widgetDescBitfield", useCaseKey: "widgetUseCaseBitfield", defaultSize: { w: 4, h: 4 }, tags: ["register"], icon: "🔲" },
+    { type: "bar_array", titleKey: "barArray", descKey: "widgetDescBarArray", useCaseKey: "widgetUseCaseBarArray", defaultSize: { w: 4, h: 5 }, tags: ["array","scalar"], icon: "📊" },
+    { type: "matrix", titleKey: "matrixHeatmap", descKey: "widgetDescMatrix", useCaseKey: "widgetUseCaseMatrix", defaultSize: { w: 5, h: 6 }, tags: ["array","image"], icon: "🧊" },
+    { type: "status_led", titleKey: "statusLed", descKey: "widgetDescStatusLed", useCaseKey: "widgetUseCaseStatusLed", defaultSize: { w: 3, h: 3 }, tags: ["status"], icon: "💡" },
+    { type: "raw_text", titleKey: "rawText", descKey: "widgetDescRawText", useCaseKey: "widgetUseCaseRawText", defaultSize: { w: 4, h: 4 }, tags: ["text"], icon: "📝" },
+  ];
+
+  // ── Palette drag-to-canvas ────────────────────────────────────────────
+  function clientPointToGrid(clientX: number, clientY: number, type?: DashboardWidgetType): { x: number; y: number } {
+    const el = dashboardGridRef.current; if (!el) return { x: 0, y: 0 };
+    const rect = el.getBoundingClientRect(); const cols = dashboardCanvasRef.current.layout.cols || 12; const rowH = dashboardCanvasRef.current.layout.rowHeight || 32; const gap = 10;
+    const colW = (rect.width - gap * (cols - 1)) / cols;
+    const size = type ? getDefaultWidgetSize(type) : { w: 1, h: 1 };
+    const rawX = Math.floor((clientX - rect.left) / (colW + gap));
+    const rawY = Math.floor((clientY - rect.top + el.scrollTop) / (rowH + gap));
+    return { x: Math.max(0, Math.min(cols - size.w, rawX)), y: Math.max(0, rawY) };
+  }
+  function getDefaultWidgetSize(type: DashboardWidgetType): { w: number; h: number } {
+    const s: Record<string,{w:number;h:number}> = { live_plot:{w:8,h:8}, numeric_card:{w:3,h:3}, bitfield:{w:4,h:4}, bar_array:{w:4,h:5}, matrix:{w:5,h:6}, status_led:{w:3,h:3}, raw_text:{w:4,h:4} };
+    return s[type] || {w:4,h:4};
+  }
+  function addWidgetAt(type: DashboardWidgetType, at?: { x: number; y: number }) {
+    const size = getDefaultWidgetSize(type); const id = `${type}-${Date.now()}`;
+    const widget: DashboardWidget = { id, type, title: type.replace(/_/g," "), layout: { x: at?.x ?? 0, y: at?.y ?? 0, w: size.w, h: size.h }, bindings: [], config: type==="bitfield"?{bits:32,layout:"row"}:{} };
+    commitCanvasChange(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: [...prev.widgets, widget] }));
+    setSelectedWidgetId(id); setDashboardMode("dashboard");
+  }
+
   function duplicateDashboardWidget(id: string) {
     setDashboardCanvas((prev) => {
       const src = prev.widgets.find((w) => w.id === id);
@@ -2424,34 +2954,152 @@ function App() {
     });
   }
 
+  // ── Binding helpers ─────────────────────────────────────────────────
+  function inferValueTypeFromExpression(expr: string): WatchVariable["value_type"] {
+    const existing = watchVars.find((v) => v.expression === expr);
+    if (existing) return existing.value_type;
+    const lower = expr.toLowerCase();
+    if (lower.includes("yaw") || lower.includes("roll") || lower.includes("pitch") || lower.includes("angle") || lower.includes("float") || lower.includes("gyro") || lower.includes("acc")) return "float";
+    if (lower.includes("tick") || lower.includes("time") || lower.includes("flag") || lower.includes("state") || lower.includes("count")) return "u32";
+    return "u32";
+  }
+  function makeWidgetBinding(expression: string, valueType?: WatchVariable["value_type"]): WidgetBinding {
+    const expr = expression.trim();
+    const vt = valueType || inferValueTypeFromExpression(expr);
+    return { expression: expr, valueType: vt, source: "watch", label: expr, scale: 1, offset: 0 };
+  }
+  function normalizeWidgetBindings(bindings: WidgetBinding[]): WidgetBinding[] {
+    const seen = new Set<string>();
+    return (bindings || []).map((b) => ({ expression: (b.expression || "").trim(), valueType: b.valueType || inferValueTypeFromExpression(b.expression || ""), source: b.source || "watch", shape: b.shape, addressExpression: b.addressExpression, label: b.label || b.expression, scale: typeof b.scale === "number" ? b.scale : 1, offset: typeof b.offset === "number" ? b.offset : 0 })).filter((b) => { if (!b.expression || seen.has(b.expression)) return false; seen.add(b.expression); return true; });
+  }
+  function getLatestWatchValue(expression: string): { found: boolean; valueRaw: string | null; numericValue: number | null; valueType?: WatchVariable["value_type"]; status: "ok" | "error" | "stale" | "missing"; lastUpdateMs?: number | null } {
+    const v = watchVars.find((w) => w.expression === expression);
+    if (!v) return { found: false, valueRaw: null, numericValue: null, status: "missing" };
+    const raw = v.value ?? null;
+    const numeric = parseWatchNumericValue(raw);
+    if (v.error || v.last_error) return { found: true, valueRaw: raw, numericValue: numeric, valueType: v.value_type, status: "error", lastUpdateMs: v.last_update_ms ?? null };
+    if (v.stale) return { found: true, valueRaw: raw, numericValue: numeric, valueType: v.value_type, status: "stale", lastUpdateMs: v.last_update_ms ?? null };
+    return { found: true, valueRaw: raw, numericValue: numeric, valueType: v.value_type, status: raw == null ? "missing" : "ok", lastUpdateMs: v.last_update_ms ?? null };
+  }
+  // ── Expression drag payload ────────────────────────────────────────────
+  interface ExpressionDragPayload { expression: string; valueType?: WatchVariable["value_type"]; source: "watch"|"symbol"|"recent"|"quickTemplate"|"manual"; label?: string; typeName?: string|null; }
+  function makeExpressionDragPayload(p: Omit<ExpressionDragPayload, "kind">): string { return JSON.stringify({ kind: "octolink.expression" as const, ...p }); }
+  function parseExpressionDragPayload(raw: string): ExpressionDragPayload|null {
+    try { if (!raw?.trim()) return null; if (raw.trim().startsWith("{")) { const p=JSON.parse(raw); if (p?.kind!=="octolink.expression"||!p.expression?.trim()) return null; return { expression:p.expression.trim(), valueType:p.valueType, source:p.source||"manual", label:p.label, typeName:p.typeName }; } const expr=raw.trim(); if(!expr)return null; return { expression:expr, valueType:inferValueTypeFromExpression(expr), source:"manual", label:expr.split(".").pop()||expr, typeName:null }; } catch { return null; }
+  }
+  function handleWidgetExpressionDragOver(e: React.DragEvent, widgetId: string) { const has=Array.from(e.dataTransfer.types).some(t=>t==="application/octolink-expression"||t==="text/plain"); if(!has)return; e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect="copy"; setBindingDropTargetId(widgetId); }
+  function handleWidgetExpressionDrop(e: React.DragEvent, widgetId: string) { e.preventDefault(); e.stopPropagation(); setBindingDropTargetId(null); const raw=e.dataTransfer.getData("application/octolink-expression")||e.dataTransfer.getData("text/plain"); const p=parseExpressionDragPayload(raw); if(!p)return; bindExpressionToWidget(widgetId, p.expression, { valueType: p.valueType??inferValueTypeFromExpression(p.expression), label: p.label??p.expression.split(".").pop()??p.expression, source:"watch", addMissingToWatch:true }); setSingleWidgetSelection(widgetId); }
+  function handleCanvasExpressionDrop(e: React.DragEvent) { const raw=e.dataTransfer.getData("application/octolink-expression"); const p=parseExpressionDragPayload(raw); if(!p)return; const pos=clientPointToGrid(e.clientX,e.clientY); const size=getDefaultWidgetSize("numeric_card"); const id=`numeric_card-${Date.now()}`; const w: DashboardWidget={id,type:"numeric_card",title:p.expression,layout:{x:pos.x,y:pos.y,w:size.w,h:size.h},bindings:[makeWidgetBinding(p.expression,p.valueType)],config:{}}; commitCanvasChange(prev=>({...prev,updatedAt:new Date().toISOString(),widgets:[...prev.widgets,w]})); setSelectedWidgetId(id); setDashboardMode("dashboard"); }
+
+  const [bindingDropTargetId, setBindingDropTargetId] = useState<string|null>(null);
+
+  // ── Widget binding status ──────────────────────────────────────────────
+  function getBindingStatus(b: WidgetBinding|undefined, wvs: WatchVariable[]): "no_binding"|"missing"|"no_data"|"ok"|"error"|"stale" { if(!b||!b.expression)return"no_binding";const wv=wvs.find(v=>v.expression===b.expression);if(!wv)return"missing";if(wv.stale)return"stale";if(wv.error||wv.last_error)return"error";if(wv.value==null||String(wv.value).trim()==="")return"no_data";return"ok"; }
+  function getWidgetBindingSummary(widget:DashboardWidget,wvs:WatchVariable[]):{status:string;label:string} { if(!widget.bindings||widget.bindings.length===0)return{status:"no_binding",label:t.noBinding||"No Binding"};const ss=widget.bindings.map(b=>getBindingStatus(b,wvs));if(ss.includes("error"))return{status:"error",label:t.bindingError||"Error"};if(ss.includes("stale"))return{status:"stale",label:t.bindingStale||"Stale"};if(ss.includes("missing"))return{status:"missing",label:t.missingWatch||"Missing"};if(ss.includes("no_data"))return{status:"no_data",label:t.noData||"No Data"};return{status:"ok",label:t.bindingOk||"OK"}; }
+  function getWatchExpressionUsage(expression:string):DashboardWidget[]{return dashboardCanvas.widgets.filter(w=>w.bindings?.some(b=>b.expression===expression));}
+
+  function bindExpressionToWidget(widgetId: string, expression: string, opts?: { valueType?: WatchVariable["value_type"]; label?: string; source?: string; addMissingToWatch?: boolean }) {
+    const expr = expression.trim();
+    if (!expr) return;
+    const vt = opts?.valueType || inferValueTypeFromExpression(expr);
+    if (opts?.addMissingToWatch !== false && !watchVars.some((v) => v.expression === expr)) {
+      addWatchExpression(expr, vt, { plotVisible: false });
+    }
+    const existing = dashboardCanvas.widgets.find(w => w.id === widgetId);
+    if (!existing) return;
+    if (existing.bindings?.some(b => b.expression === expr)) { setProfileMessage({ type: "info", text: language === "zh" ? `${expr} 已绑定` : `${expr} already bound` }); return; }
+    const nextBindings = normalizeWidgetBindings([...(existing.bindings || []), makeWidgetBinding(expr, vt)]);
+    commitCanvasChange(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: prev.widgets.map(w => w.id !== widgetId ? w : { ...w, bindings: nextBindings }) }));
+    setProfileMessage({ type: "success", text: language === "zh" ? `已绑定 ${expr}` : `Bound ${expr}` });
+  }
+  function newDashboard() {
+    const next = createDefaultDashboard();
+    setDashboardCanvas(next);
+    setCurrentDashboardPath(null);
+    setDashboardDirty(false);
+    setSelectedWidgetId(null);
+    setSelectedWidgetIds([]);
+    setDashboardUndoStack([]);
+    setDashboardRedoStack([]);
+    setDashboardMode("dashboard");
+  }
   async function saveDashboard() {
     try {
-      const canvas = { ...dashboardCanvas, updatedAt: new Date().toISOString() };
+      const path = currentDashboardPath;
+      if (!path) { await saveDashboardAs(); return; }
+      const canvas = { ...dashboardCanvasRef.current, updatedAt: new Date().toISOString() };
+      await invoke("write_text_file", { path, contents: JSON.stringify(canvas, null, 2) });
+      setDashboardCanvas(canvas);
+      setDashboardDirty(false);
+      setProfileMessage({ type: "success", text: language === "zh" ? "仪表盘已保存" : "Dashboard saved" });
+    } catch (e) { setProfileMessage({ type: "error", text: `${language === "zh" ? "保存失败" : "Save failed"}: ${String(e)}` }); }
+  }
+  async function saveDashboardAs() {
+    try {
+      const canvas = { ...dashboardCanvasRef.current, updatedAt: new Date().toISOString() };
       const defaultName = `${sanitizeFileName(canvas.name)}.octolink.dashboard.json`;
-      const selectedPath = await save({ title: "Save Dashboard", defaultPath: defaultName, filters: [{ name: "OctoLink Dashboard", extensions: ["octolink.dashboard.json"] }] }) as string | null;
+      const selectedPath = await save({ title: language === "zh" ? "仪表盘另存为" : "Save Dashboard As", defaultPath: defaultName, filters: [{ name: "OctoLink Dashboard", extensions: ["octolink.dashboard.json"] }] }) as string | null;
       if (!selectedPath) return;
       await invoke("write_text_file", { path: selectedPath, contents: JSON.stringify(canvas, null, 2) });
+      setDashboardCanvas(canvas);
+      setCurrentDashboardPath(selectedPath);
+      setDashboardDirty(false);
       setProfileMessage({ type: "success", text: language === "zh" ? "仪表盘已保存" : "Dashboard saved" });
-    } catch (e) { setProfileMessage({ type: "error", text: String(e) }); }
+    } catch (e) { setProfileMessage({ type: "error", text: `${language === "zh" ? "保存失败" : "Save failed"}: ${String(e)}` }); }
   }
-
   async function openDashboard() {
     try {
-      const selectedPath = await open({ title: "Open Dashboard", filters: [{ name: "OctoLink Dashboard", extensions: ["octolink.dashboard.json"] }] }) as string | null;
+      const selectedPath = await open({ title: language === "zh" ? "打开仪表盘" : "Open Dashboard", filters: [{ name: "OctoLink Dashboard", extensions: ["octolink.dashboard.json"] }] }) as string | null;
       if (!selectedPath) return;
       const contents = await invoke<string>("read_text_file", { path: selectedPath });
       const parsed = JSON.parse(contents);
       if (parsed.schemaVersion !== 1) { setProfileMessage({ type: "error", text: "Unsupported dashboard version" }); return; }
       setDashboardCanvas(parsed as DashboardCanvas);
-      setSelectedWidgetId(null);
+      setCurrentDashboardPath(selectedPath);
+      setDashboardDirty(false);
+      setSelectedWidgetId(null); setSelectedWidgetIds([]);
+      setDashboardUndoStack([]); setDashboardRedoStack([]);
+      setDashboardMode("dashboard");
       setProfileMessage({ type: "success", text: language === "zh" ? "仪表盘已加载" : "Dashboard loaded" });
     } catch (e) { setProfileMessage({ type: "error", text: String(e) }); }
   }
 
-  function newDashboard() {
-    setDashboardCanvas(createDefaultDashboard());
-    setSelectedWidgetId(null);
-  }
+  // ── Keyboard shortcuts ─────────────────────────────────────────────────
+  useEffect(() => {
+    function isTyping(t: EventTarget | null): boolean { return !!(t as HTMLElement)?.closest("input,textarea,select,[contenteditable]"); }
+    const onKey = (e: KeyboardEvent) => {
+      if (isTyping(e.target)) return;
+      const ctrl = e.ctrlKey || e.metaKey;
+      if (dashboardMode === "dashboard") {
+        if (ctrl && e.key === "z" && !e.shiftKey) { e.preventDefault(); undoCanvasChange(); }
+        else if (ctrl && e.key === "y" || (ctrl && e.key === "z" && e.shiftKey)) { e.preventDefault(); redoCanvasChange(); }
+        else if (ctrl && e.key === "c") { e.preventDefault(); copySelectedWidgets(); }
+        else if (ctrl && e.key === "v") { e.preventDefault(); pasteWidgets(); }
+        else if (ctrl && e.key === "s") { e.preventDefault(); saveWorkspace(); }
+        else if (ctrl && e.key === "d") { e.preventDefault(); duplicateSelectedWidgets(); }
+        else if (ctrl && e.key === "a") { e.preventDefault(); selectAllWidgets(); }
+        else if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); deleteSelectedWidgets(); }
+        else if (e.key === "ArrowLeft") { e.preventDefault(); dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id)).forEach(w => commitUpdateWidgetLayout(w.id, { x: w.layout.x - (e.shiftKey ? 4 : 1) })); }
+        else if (e.key === "ArrowRight") { e.preventDefault(); dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id)).forEach(w => commitUpdateWidgetLayout(w.id, { x: w.layout.x + (e.shiftKey ? 4 : 1) })); }
+        else if (e.key === "ArrowUp") { e.preventDefault(); dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id)).forEach(w => commitUpdateWidgetLayout(w.id, { y: w.layout.y - (e.shiftKey ? 4 : 1) })); }
+        else if (e.key === "ArrowDown") { e.preventDefault(); dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id)).forEach(w => commitUpdateWidgetLayout(w.id, { y: w.layout.y + (e.shiftKey ? 4 : 1) })); }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [dashboardMode, selectedWidgetIds, dashboardCanvas, dashboardUndoStack, dashboardRedoStack]);
+
+  // ── Symbol Cache ──────────────────────────────────────────────────────
+  interface SymbolCacheFile { kind: "octolink.symbol-cache"; schemaVersion: 1; elfPath: string; elfFingerprint: { size: number; modifiedMs: number }; createdAt: string; updatedAt: string; source: "offline-gdb"|"runtime-gdb"; variables: GdbVariableSymbol[]; sourceFiles: string[]; typeInfoByExpression?: Record<string, GdbTypeInfo>; expandedByExpression?: Record<string, GdbExpandExpressionResult>; }
+  type SymbolLoadSource = "none"|"cache"|"offline-gdb"|"runtime-gdb"|"fallback-runtime"|"error";
+  const [symbolLoadSource, setSymbolLoadSource] = useState<SymbolLoadSource>("none");
+  const [symbolLoadMessage, setSymbolLoadMessage] = useState("");
+  function getSymbolCachePath(elf: string): string { return elf + ".octolink.symbol-cache.json"; }
+  function isSymbolCacheValid(cache: SymbolCacheFile, fp: { size: number; modifiedMs: number }): boolean { return cache?.schemaVersion === 1 && cache?.kind === "octolink.symbol-cache" && cache?.elfFingerprint?.size === fp.size && cache?.elfFingerprint?.modifiedMs === fp.modifiedMs; }
+  async function readSymbolCache(elfPath: string): Promise<SymbolCacheFile|null> { try { const path = getSymbolCachePath(elfPath); const raw = await invoke<string>("read_text_file", { path }); const parsed = JSON.parse(raw); if (parsed?.kind === "octolink.symbol-cache" && parsed?.schemaVersion === 1) return parsed as SymbolCacheFile; return null; } catch { return null; } }
+  async function writeSymbolCache(cache: SymbolCacheFile): Promise<void> { try { const path = getSymbolCachePath(cache.elfPath); await invoke("write_text_file", { path, contents: JSON.stringify(cache, null, 2) }); } catch {} }
+  async function loadVariablesWithCache(forceReload: boolean) { setVariableTreeLoading(true); setVariableTreeError(""); setSymbolLoadSource("none"); setSymbolLoadMessage(""); try { if (!elfPath) { setSymbolLoadSource("error"); setSymbolLoadMessage(language==="zh"?"请先选择 ELF":"Select ELF first"); return; } if (!forceReload) { const fp = await invoke<{size:number;modifiedMs:number}>("get_file_fingerprint",{path:elfPath}).catch(()=>null); if (fp) { const cache = await readSymbolCache(elfPath); if (cache && isSymbolCacheValid(cache, fp)) { setVariableTreeFromResult({success:true,variables:cache.variables,sourceFiles:cache.sourceFiles,rawResponse:"",elapsedMs:0}); setSymbolLoadSource("cache"); setSymbolLoadMessage(language==="zh"?"已从缓存加载":"Loaded from cache"); return; } } } const result = await invoke<GdbListVariablesResult>("offline_gdb_list_variables",{req:{elfPath,gdbPath:gdbExePath||null}}); if (result?.success && result.variables?.length > 0) { setVariableTreeFromResult(result); setSymbolLoadSource("offline-gdb"); setSymbolLoadMessage(language==="zh"?"离线 GDB":"Offline GDB"); const fp2 = await invoke<{size:number;modifiedMs:number}>("get_file_fingerprint",{path:elfPath}).catch(()=>null); if (fp2) { await writeSymbolCache({kind:"octolink.symbol-cache",schemaVersion:1,elfPath,elfFingerprint:fp2,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),source:"offline-gdb",variables:result.variables,sourceFiles:result.sourceFiles}); } return; } if (gdbStatus.running) { loadGlobalVariables?.(); setSymbolLoadSource("fallback-runtime"); setSymbolLoadMessage(language==="zh"?"离线失败，回退在线":"Offline failed, using Runtime"); } else { setSymbolLoadSource("error"); setSymbolLoadMessage(language==="zh"?"离线解析失败":"Offline failed"); } } catch(e) { const msg = String(e); if (msg.includes("missing required key")) setVariableTreeError(language==="zh"?"离线 GDB 参数错误：缺少 req":"Offline GDB arg error: missing req"); else if (msg.includes("timeout")||msg.includes("timed out")) setVariableTreeError(language==="zh"?"离线 GDB 超时，请检查 GDB 路径和 ELF 调试信息":"Offline GDB timeout"); else if (msg.includes("spawn")||msg.includes("not found")) setVariableTreeError(language==="zh"?"无法启动 arm-none-eabi-gdb，请检查 GDB 路径":"Cannot start arm-none-eabi-gdb"); else setVariableTreeError(msg); setSymbolLoadSource("error"); setSymbolLoadMessage(String(e)); } finally { setVariableTreeLoading(false); } }
+  function setVariableTreeFromResult(result: GdbListVariablesResult) { const nodes: VariableTreeNode[] = (result.variables||[]).filter((v:GdbVariableSymbol)=>v.name&&v.expression&&!v.expression.startsWith("/")).map((v:GdbVariableSymbol)=>{const sk=v.sourcePath||v.sourceFile||"unknown";return{id:`var:${sk}:${v.expression}`,name:v.name,expression:v.expression,sourceFile:v.sourceFile||"unknown",sourcePath:v.sourcePath||null,typeName:v.typeText||null,valueTypeHint:null,drawable:true,expandable:true,loadedChildren:false,loadingChildren:false,children:[],raw:v};}); setVariableTree(nodes); setVariableSourceFiles(result.sourceFiles||[]); }
 
   // ── Variable Picker state ───────────────────────────────────────────────
   const [variablePickerOpen, setVariablePickerOpen] = useState(false);
@@ -4246,7 +4894,7 @@ function App() {
       { id: "open-session", title: t.openSession, group: "Session", keywords: ["open", "session"], enabled: true, run: openSession },
       { id: "dashboard-classic", title: language === "zh" ? "经典工作台" : "Classic Workspace", group: "Dashboard", keywords: ["classic", "workspace"], enabled: true, run: () => setDashboardMode("classic") },
       { id: "dashboard-canvas", title: t.dashboardCanvas, group: "Dashboard", keywords: ["dashboard", "canvas"], enabled: true, run: () => setDashboardMode("dashboard") },
-      { id: "widget-palette", title: t.widgetPalette, group: "Dashboard", keywords: ["widget", "palette", "add"], enabled: true, run: () => setWidgetPaletteOpen(true) },
+      { id: "widget-palette", title: t.widgetPalette, group: "Dashboard", keywords: ["widget", "palette", "add"], enabled: true, run: () => setActiveLeftTab("widgets") },
       { id: "save-dashboard", title: t.saveDashboard, group: "Dashboard", keywords: ["save", "dashboard"], enabled: true, run: saveDashboard },
       { id: "open-dashboard", title: t.openDashboard, group: "Dashboard", keywords: ["open", "dashboard"], enabled: true, run: openDashboard },
       { id: "new-dashboard", title: t.newDashboard, group: "Dashboard", keywords: ["new", "dashboard"], enabled: true, run: newDashboard },
@@ -4358,24 +5006,21 @@ function App() {
             <button className={`menu-button${activeMenu === "file" ? " active" : ""}`} onClick={(e) => toggleMenu("file", e)}>{t.file}</button>
             {activeMenu === "file" && (
               <div className="menu-dropdown" onClick={(e) => e.stopPropagation()}>
-                <button className="menu-dropdown-item" onClick={newProfile}>{t.newProfile}</button>
-                <button className="menu-dropdown-item" onClick={openProfile}>{t.openProfile}...</button>
-                <button className="menu-dropdown-item" onClick={saveProfile}>{t.saveProfile}{profileDirty ? " *" : ""}</button>
-                <button className="menu-dropdown-item" onClick={saveProfileAs}>{t.saveProfileAs}</button>
+                <div className="menu-dropdown-label">{t.workspace||"Workspace"}</div>
+                <button className="menu-dropdown-item" onClick={() => { newWorkspace(); setActiveMenu(null); }}>{t.newWorkspace||"New Workspace"}</button>
+                <button className="menu-dropdown-item" onClick={() => { openWorkspace(); setActiveMenu(null); }}>{t.openWorkspace||"Open Workspace..."}</button>
+                <button className="menu-dropdown-item" onClick={() => { saveWorkspace(); setActiveMenu(null); }}>{t.saveWorkspace||"Save Workspace"}{workspaceDirty ? " *" : ""}<span className="menu-shortcut">Ctrl+S</span></button>
+                <button className="menu-dropdown-item" onClick={() => { saveWorkspaceAs(); setActiveMenu(null); }}>{t.saveWorkspaceAs||"Save As..."}<span className="menu-shortcut">Ctrl+Shift+S</span></button>
+                <div className="menu-dropdown-divider" />
+                <button className="menu-dropdown-item" onClick={() => { saveDashboardAs(); setActiveMenu(null); }}>{t.exportDashboard||"Export Dashboard..."}</button>
+                <button className="menu-dropdown-item" onClick={() => { openDashboard(); setActiveMenu(null); }}>{t.importDashboard||"Import Dashboard..."}</button>
                 <div className="menu-dropdown-divider" />
                 <button className="menu-dropdown-item" onClick={exportWatchDataCsv}>{t.exportWatchDataCsv}</button>
                 <div className="menu-dropdown-divider" />
-                <div className="menu-dropdown-label">{t.recentProfiles}</div>
-                {recentProfiles.length === 0 && <div className="menu-dropdown-item disabled">{t.noRecentProfiles}</div>}
-                {recentProfiles.map((rp) => (
-                  <button key={rp.path} className="menu-dropdown-item" onClick={() => loadRecentProfile(rp)} title={rp.path}>{rp.name}</button>
+                {recentWorkspaces.length > 0 && <div className="menu-dropdown-label">{t.recentWorkspaces||"Recent Workspaces"}</div>}
+                {recentWorkspaces.slice(0,5).map((rw) => (
+                  <button key={rw.path} className="menu-dropdown-item" onClick={() => { setActiveMenu(null); openWorkspace(); }} title={rw.path}>{rw.name}</button>
                 ))}
-                {recentProfiles.length > 0 && (
-                  <>
-                    <div className="menu-dropdown-divider" />
-                    <button className="menu-dropdown-item" onClick={clearRecentProfiles}>{t.clearRecentProfiles}</button>
-                  </>
-                )}
               </div>
             )}
           </div>
@@ -4399,7 +5044,7 @@ function App() {
                 <div className="menu-dropdown-divider" />
                 <button className="menu-dropdown-item" onClick={() => { setDashboardMode("classic"); setActiveMenu(null); }}>{language === "zh" ? "经典工作台" : "Classic Workspace"}</button>
                 <button className="menu-dropdown-item" onClick={() => { setDashboardMode("dashboard"); setActiveMenu(null); }}>{t.dashboardCanvas}</button>
-                <button className="menu-dropdown-item" onClick={() => { setWidgetPaletteOpen(true); setActiveMenu(null); }}>{t.widgetPalette}</button>
+                <button className="menu-dropdown-item" onClick={() => { setActiveLeftTab("widgets"); setActiveMenu(null); }}>{t.widgetPalette}</button>
                 <button className="menu-dropdown-item" onClick={() => { saveDashboard(); setActiveMenu(null); }}>{t.saveDashboard}</button>
                 <button className="menu-dropdown-item" onClick={() => { openDashboard(); setActiveMenu(null); }}>{t.openDashboard}</button>
                 <button className="menu-dropdown-item" onClick={() => { newDashboard(); setActiveMenu(null); }}>{t.newDashboard}</button>
@@ -4472,10 +5117,32 @@ function App() {
         </div>
       )}
 
-      <div className="workbench" style={{ gridTemplateColumns: `${workspaceLayout.leftWidth}px 6px minmax(0, 1fr) 6px ${workspaceLayout.rightWidth}px` }}>
+      <div className="workbench" style={{ gridTemplateColumns: `52px ${workspaceLayout.leftWidth}px 6px minmax(0, 1fr) 6px ${workspaceLayout.rightWidth}px` }}>
 
-        {/* ═══════════════════ LEFT RAIL ═══════════════════ */}
-        <aside className="left-rail">
+        {/* ════════════ LEFT TAB RAIL ════════════ */}
+        <div className="left-tab-rail">
+          {([
+            { id: "device" as LeftWorkbenchTab, icon: "⛓", label: t.deviceTab },
+            { id: "variables" as LeftWorkbenchTab, icon: "ƒ", label: t.variablesTab },
+            { id: "widgets" as LeftWorkbenchTab, icon: "◧", label: t.widgetsTab },
+            { id: "watch" as LeftWorkbenchTab, icon: "◉", label: t.watchTab },
+            { id: "canvas" as LeftWorkbenchTab, icon: "▦", label: t.canvasTab },
+            { id: "logs" as LeftWorkbenchTab, icon: "≡", label: t.logsTab },
+            { id: "tools" as LeftWorkbenchTab, icon: "⚙", label: t.toolsTab },
+          ]).map(tab => (
+            <button key={tab.id} className={`left-tab-button${activeLeftTab === tab.id ? " active" : ""}`}
+              onClick={() => setActiveLeftTab(tab.id)} title={tab.label}>
+              <span className="left-tab-icon">{tab.icon}</span>
+            </button>
+          ))}
+        </div>
+
+        {/* ════════════ ACTIVE SIDE PANEL ════════════ */}
+        <aside className="active-side-panel">
+          <div className="side-panel-header"><span className="side-panel-title">{({device:t.deviceTab,variables:t.variablesTab,widgets:t.widgetsTab,watch:t.watchTab,canvas:t.canvasTab,logs:t.logsTab,tools:t.toolsTab,settings:t.settingsTab})[activeLeftTab]}</span></div>
+          <div className="side-panel-body">
+
+          {activeLeftTab === "device" && (<>
 
           {/* ── Connect to Device ──────────────────────────────── */}
           <div className="panel device-card">
@@ -4572,6 +5239,8 @@ function App() {
               </>
             )}
           </div>
+          </>)}
+          {activeLeftTab === "watch" && (<>
 
           {/* ── Add Watch ───────────────────────────────────── */}
           <div className="panel">
@@ -4614,13 +5283,9 @@ function App() {
                 <div className="panel-divider" />
                 <div className="panel-label"><span>{t.quickTemplates}</span></div>
                 <div className="template-chips">
-                  {["uwTick", "ins_data.yaw", "ins_data.roll", "ins_data.pitch"].map((tpl) => (
-                    <button key={tpl} className="template-chip" onClick={() => {
-                      const autoType = tpl.includes("yaw") || tpl.includes("roll") || tpl.includes("pitch") ? "float" : "u32";
-                      setWatchInput(tpl);
-                      setValueType(autoType as WatchVariable["value_type"]);
-                    }}>{tpl}</button>
-                  ))}
+                  {["uwTick", "ins_data.yaw", "ins_data.roll", "ins_data.pitch"].map((tpl) => { const autoType = (tpl.includes("yaw") || tpl.includes("roll") || tpl.includes("pitch") ? "float" : "u32") as WatchVariable["value_type"]; return (
+                    <ExpressionDragSource key={tpl} expression={tpl} valueType={autoType} source="quickTemplate" className="template-chip" onClick={()=>{setWatchInput(tpl);setValueType(autoType);}} onBeginDrag={beginExpressionPointerDrag}>{tpl}</ExpressionDragSource>
+                  );})}
                 </div>
               </>
             )}
@@ -4632,7 +5297,7 @@ function App() {
                 <div className="panel-label"><span>{t.recentExpressions}</span></div>
                 <div className="recent-expressions">
                   {recentWatchExpressions.slice(0, 5).map((expr) => (
-                    <button key={expr} className="recent-expr-chip" onClick={() => setWatchInput(expr)}>{expr}</button>
+                    <span key={expr} className="recent-expr-chip expression-draggable" draggable onDragStart={(ev)=>{const p=makeExpressionDragPayload({expression:expr,valueType:inferValueTypeFromExpression(expr),source:"recent",label:expr});ev.dataTransfer.setData("application/octolink-expression",p);ev.dataTransfer.setData("text/plain",expr);ev.dataTransfer.effectAllowed="copy";}} onClick={() => setWatchInput(expr)}>{expr}</span>
                   ))}
                 </div>
               </>
@@ -4704,7 +5369,7 @@ function App() {
               const cfg = getPlotConfigForVar(v, varIndex);
               return (
                 <>
-                  <div className="inspector-row"><span className="label">Expr</span><span className="mono" style={{ fontSize: "0.82em" }}>{v.expression}</span></div>
+                  <div className="inspector-row"><span className="label">Expr</span><ExpressionDragSource expression={v.expression} valueType={v.value_type} source="watch" label={v.expression} className="mono" onBeginDrag={beginExpressionPointerDrag}><span style={{fontSize:"0.82em"}}>{v.expression}</span></ExpressionDragSource></div>
                   <div className="inspector-row"><span className="label">Type</span><span>{v.value_type}</span></div>
                   <div className="inspector-row"><span className="label">Value</span><span className="watch-value">{v.value ?? "—"}</span></div>
                   <div className="inspector-row"><span className="label">Status</span>
@@ -4805,9 +5470,86 @@ function App() {
             <div className="inspector-row"><span className="label">{t.pollStatus}</span><span>{lastPollStatus || "—"}</span></div>
             {lastPollElapsed != null && <div className="inspector-row"><span className="label">{t.elapsed}</span><span>{lastPollElapsed}ms</span></div>}
           </div>
-        </aside>
+          </>)}
+          {activeLeftTab === "variables" && (<>
+            <div className="panel"><h3 className="panel-title">{t.variablesTab}</h3>
+              <div className="panel-row"><button className="btn-sm btn-accent" style={{flex:1}} onClick={() => { setVariablePickerOpen(true); if (variableTree.length === 0 && gdbStatus.running) loadGlobalVariables(); }}>{t.variablePicker}</button></div>
+              <div className="panel-row"><button className="btn-sm btn-secondary" style={{flex:1}} onClick={() => { setSymbolBrowserOpen(true); if (symbols.length === 0) loadElfSymbols(); }}>{t.symbolBrowser}</button></div>
+              {recentAddedExpressions.length > 0 && <div className="panel"><div className="panel-label"><span>{t.recentAdded}</span></div><div style={{display:"flex",gap:4,flexWrap:"wrap"}}>{recentAddedExpressions.slice(0,8).map(e=><span key={e} className="recent-expression-chip expression-draggable" title={e} draggable onDragStart={(ev)=>{const p=makeExpressionDragPayload({expression:e,valueType:inferValueTypeFromExpression(e),source:"recent",label:e});ev.dataTransfer.setData("application/octolink-expression",p);ev.dataTransfer.setData("text/plain",e);ev.dataTransfer.effectAllowed="copy";}}>{e}</span>)}</div></div>}
+              <div className="panel"><div className="panel-label"><span>{t.quickTemplates}</span></div><div className="template-chips">{["uwTick","ins_data.yaw","ins_data.roll","ins_data.pitch"].map(tpl=>{const vt=(tpl.includes("yaw")||tpl.includes("roll")||tpl.includes("pitch")?"float":"u32") as WatchVariable["value_type"];return <span key={tpl} className="template-chip expression-draggable" draggable onDragStart={(ev)=>{const p=makeExpressionDragPayload({expression:tpl,valueType:vt,source:"quickTemplate",label:tpl});ev.dataTransfer.setData("application/octolink-expression",p);ev.dataTransfer.setData("text/plain",tpl);ev.dataTransfer.effectAllowed="copy";}} onClick={()=>{setWatchInput(tpl);setValueType(vt);addWatch();}}>{tpl}</span>})}</div></div>
+            </div>
+          </>)}
+          {activeLeftTab === "widgets" && (<>
+            <div className="panel"><h3 className="panel-title">{t.widgetGallery || t.widgetsTab}</h3>
+              <p style={{fontSize:"0.75em",color:"var(--muted)",marginBottom:8}}>{t.widgetGalleryHint || (language==="zh"?"拖拽组件到画布":"Drag a component to the canvas")}</p>
+              <div className="widget-catalog-grid">
+                {WIDGET_CATALOG.map(item => {
+                  const tk = t as Record<string,string>;
+                  return (
+                    <div key={item.type} className={`widget-catalog-card${paletteDrag?.type === item.type && paletteDrag.active ? " dragging" : ""}`}
+                      draggable
+                      onDragStart={e => { e.dataTransfer.setData("application/octolink-widget-type", item.type); e.dataTransfer.setData("text/plain", item.type); e.dataTransfer.effectAllowed = "copy"; }}
+                      onPointerDown={(e) => beginPalettePointerDrag(e, item.type)}
+                      onDoubleClick={() => addWidgetAt(item.type)}
+                    >
+                      <div className="widget-catalog-preview">
+                        <WidgetCatalogPreview type={item.type} />
+                      </div>
+                      <div className="widget-catalog-info">
+                        <div className="widget-catalog-title">{tk[item.titleKey] || item.type}</div>
+                        <div className="widget-catalog-desc">{tk[item.descKey] || ""}</div>
+                        <div className="widget-catalog-meta">
+                          <span className="widget-catalog-size">{item.defaultSize.w}×{item.defaultSize.h}</span>
+                          {item.tags.map(tag => <span key={tag} className="widget-catalog-tag">{tag}</span>)}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </>)}
+          {activeLeftTab === "canvas" && (<>
+            <div className="panel"><h3 className="panel-title">{t.canvasTab}</h3>
+              <div style={{marginBottom:8}}>
+                <button className="btn-sm btn-secondary" onClick={()=>setDashboardMode(dashboardMode==="dashboard"?"classic":"dashboard")}>{dashboardMode==="dashboard"?(language==="zh"?"经典":"Classic"):(language==="zh"?"仪表盘":"Dashboard")}</button>
+              </div>
+              <div style={{fontSize:"0.72em",color:"var(--muted)",marginBottom:4}}>{currentDashboardPath ? (currentDashboardPath.split(/[\\/]/).pop() || currentDashboardPath) : (language==="zh"?"未保存":"Unsaved")}{dashboardDirty ? " *" : ""}</div>
+              <div style={{fontSize:"0.72em",color:"var(--muted)",marginBottom:8}}>{dashboardCanvas.widgets.length} widgets · {dashboardCanvas.layout.cols}×{dashboardCanvas.layout.rowHeight}px</div>
+              {selectedWidgetId && (()=>{const w=dashboardCanvas.widgets.find(x=>x.id===selectedWidgetId);if(!w)return null;return <div><h4 style={{fontSize:"0.82em",margin:"0 0 4px"}}>{w.title} <span className="dashboard-widget-type-badge">{w.type}</span></h4><div style={{fontSize:"0.72em",color:"var(--muted)"}}>Layout: x={w.layout.x} y={w.layout.y} w={w.layout.w} h={w.layout.h}</div></div>;})()}
+              {!selectedWidgetId && <div style={{color:"var(--muted)",fontSize:"0.82em"}}>{t.selectWidgetHint}</div>}
+            </div>
+          </>)}
+          {activeLeftTab === "logs" && (<>
+            <div className="panel"><h3 className="panel-title">{t.logsTab}</h3>
+              <div className="panel-row"><button className={`btn-sm ${logTab==="gdb"?"btn-accent":"btn-secondary"}`} onClick={()=>setLogTab("gdb")}>GDB</button><button className={`btn-sm ${logTab==="openocd"?"btn-accent":"btn-secondary"}`} onClick={()=>setLogTab("openocd")}>OpenOCD</button></div>
+              <div className="panel-row"><label className="watch-interval-label"><input type="checkbox" checked={autoScrollLogs} onChange={e=>setAutoScrollLogs(e.target.checked)}/><span>{t.autoScroll}</span></label></div>
+              <div style={{fontSize:"0.75em",color:"var(--muted)"}}>{(logTab==="gdb"?gdbLogs:ocdLogs).length} lines</div>
+            </div>
+          </>)}
+          {activeLeftTab === "tools" && (<>
+            <div className="panel"><h3 className="panel-title">{t.toolsTab}</h3>
+              <div style={{display:"flex",flexDirection:"column",gap:4}}>
+                <button className="btn-sm btn-secondary" onClick={()=>setDebugSnapshotOpen(true)}>{t.debugSnapshot}</button>
+                <button className="btn-sm btn-secondary" onClick={()=>setAgentBridgeOpen(true)}>{t.agentBridge}</button>
+                <button className="btn-sm btn-secondary" onClick={()=>setDevToolsOpen(true)}>{t.developerTools}</button>
+                <button className="btn-sm btn-secondary" onClick={()=>setCommandPaletteOpen(true)}>{t.commandPalette}</button>
+                <button className="btn-sm btn-secondary" onClick={exportWatchDataCsv}>{t.exportWatchDataCsv}</button>
+              </div>
+            </div>
+          </>)}
+          {activeLeftTab === "settings" && (<>
+            <div className="panel"><h3 className="panel-title">{t.settingsTab}</h3>
+              <div className="widget-config-row"><span className="label">{t.language}</span><select value={language} onChange={e=>setLanguage(e.target.value as "zh"|"en")}><option value="zh">中文</option><option value="en">English</option></select></div>
+              <div className="widget-config-row"><span className="label">GDB</span><input type="text" value={gdbExePath} onChange={e=>setGdbExePath(e.target.value)} style={{flex:1,fontSize:"0.75em"}}/></div>
+              <div className="widget-config-row"><span className="label">OpenOCD</span><input type="text" value={ocdExePath} onChange={e=>setOcdExePath(e.target.value)} style={{flex:1,fontSize:"0.75em"}}/></div>
+              <button className="btn-sm btn-secondary" style={{marginTop:6}} onClick={resetWorkspaceLayout}>{t.resetLayout}</button>
+            </div>
+          </>)}
+          </div>{/* side-panel-body */}
+        </aside>{/* active-side-panel */}
 
-        {/* Resizer: left | center */}
+        {/* Resizer: side panel | main */}
         <div className="workspace-resizer vertical" onPointerDown={handleWsResizerDown("left")} />
 
         {/* ═══════════════════ CENTER STAGE ═══════════════════ */}
@@ -4817,29 +5559,44 @@ function App() {
             <div className="dashboard-canvas">
               <div className="dashboard-canvas-header">
                 <h2>{t.dashboardCanvas}</h2>
-                <div style={{ display: "flex", gap: 6 }}>
-                  <button className="btn-sm btn-secondary" onClick={() => setWidgetPaletteOpen(true)}>+ {t.addWidget}</button>
-                </div>
+                <span style={{fontSize:"0.75em",color:"var(--muted)"}}>{dashboardCanvas.widgets.length} widgets</span>
               </div>
-              <div className="dashboard-canvas-grid" style={{ gridAutoRows: dashboardCanvas.layout.rowHeight }}>
+              <div className="dashboard-canvas-grid" ref={dashboardGridRef} style={{ gridAutoRows: dashboardCanvas.layout.rowHeight }}
+                onPointerDown={beginCanvasMarquee}
+                onContextMenu={onCanvasContext}
+                onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = "copy"; }}
+                onDrop={(e) => { e.preventDefault(); e.stopPropagation(); const rawWidget = e.dataTransfer.getData("application/octolink-widget-type") || e.dataTransfer.getData("text/plain"); const type = WIDGET_CATALOG.some(c => c.type === rawWidget) ? rawWidget as DashboardWidgetType : null; if (type) { const pos = clientPointToGrid(e.clientX, e.clientY, type); addWidgetAt(type, pos); return; } const rawExpr = e.dataTransfer.getData("application/octolink-expression"); if (rawExpr) { handleCanvasExpressionDrop(e); } }}
+              >
+                {paletteDropPreview && (
+                  <div className="dashboard-drop-preview" style={{ gridColumn: `${paletteDropPreview.x + 1} / span ${paletteDropPreview.w}`, gridRow: `${paletteDropPreview.y + 1} / span ${paletteDropPreview.h}` }} />
+                )}
                 {dashboardCanvas.widgets.map((widget) => (
                   <div key={widget.id}
-                    className={`dashboard-widget${selectedWidgetId === widget.id ? " selected" : ""}`}
+                    data-dashboard-widget-id={widget.id}
+                    className={`dashboard-widget${isPrimaryWidget(widget.id) ? " primary-selected" : ""}${isWidgetSelected(widget.id) && !isPrimaryWidget(widget.id) ? " multi-selected" : ""}${draggingWidgetId === widget.id ? " dragging" : ""}${bindingDropTargetId === widget.id ? " binding-drop-target" : ""}`}
                     style={{ gridColumn: `${widget.layout.x + 1} / span ${widget.layout.w}`, gridRow: `${widget.layout.y + 1} / span ${widget.layout.h}` }}
-                    onClick={() => setSelectedWidgetId(widget.id)}
+                    onClick={(e) => { e.stopPropagation(); if (e.ctrlKey || e.metaKey) toggleWidgetSelection(widget.id); else setSingleWidgetSelection(widget.id); }}
+                    onContextMenu={(e) => onDashboardWidgetContext(e, widget.id)}
+                    onDragOver={(e) => handleWidgetExpressionDragOver(e, widget.id)}
+                    onDragLeave={() => setBindingDropTargetId(null)}
+                    onDrop={(e) => handleWidgetExpressionDrop(e, widget.id)}
                   >
-                    <div className="dashboard-widget-header">
+                    <div className="dashboard-widget-header" onPointerDown={(e) => beginWidgetMove(e, widget)}>
                       <span className="dashboard-widget-title">{widget.title}</span>
+                      {(() => { const s = getWidgetBindingSummary(widget, watchVars); return <span className={`widget-binding-status ${s.status}`} title={s.label}>{s.label}</span>; })()}
                       <span className="dashboard-widget-type-badge">{widget.type}</span>
                     </div>
                     <div className="dashboard-widget-body">
                       {renderDashboardWidget(widget, watchVars, watchHistoryRef, chartVisibleIds, plotChannelConfig, chartWindowSec, chartVersion, autoScaleY, chartYZoom, plotYScaleMode, plotXMode, selectedWatchId, language, sessionMarkers)}
                     </div>
+                    <div className="dashboard-widget-resize-handle" onPointerDown={(e) => beginWidgetResize(e, widget)} />
                   </div>
                 ))}
                 {dashboardCanvas.widgets.length === 0 && (
                   <div style={{ gridColumn: "1 / -1", padding: 40, textAlign: "center", color: "var(--muted)" }}>{t.noWidgetData}</div>
                 )}
+                {/* Marquee overlay */}
+                {marqueeSelection?.active && (() => { const r = { left: Math.min(marqueeSelection.startX, marqueeSelection.currentX), top: Math.min(marqueeSelection.startY, marqueeSelection.currentY), width: Math.abs(marqueeSelection.currentX - marqueeSelection.startX), height: Math.abs(marqueeSelection.currentY - marqueeSelection.startY) }; return <div className="dashboard-marquee" style={{ left: r.left, top: r.top, width: r.width, height: r.height }} />; })()}
               </div>
             </div>
           ) : (
@@ -5026,6 +5783,35 @@ function App() {
         {/* ═══════════════════ RIGHT RAIL ═══════════════════ */}
         <aside className="right-rail">
 
+          {/* ── Multi-Selection Inspector ──────────────────────────── */}
+          {dashboardMode === "dashboard" && selectedWidgetIds.length > 1 && (
+            <div className="panel multi-selection-inspector">
+              <h3 className="panel-title">{selectedWidgetIds.length} widgets selected</h3>
+              <div className="multi-selection-actions" style={{display:"flex",flexDirection:"column",gap:4}}>
+                <button className="btn-sm btn-secondary" onClick={tidyArrangeSelected}>{t.tidyArrange||"Tidy Arrange"}</button>
+                <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:4}}>
+                  <button className="btn-sm btn-secondary" onClick={()=>alignSelected("left")}>{t.alignLeft||"Align L"}</button>
+                  <button className="btn-sm btn-secondary" onClick={()=>alignSelected("top")}>{t.alignTop||"Align T"}</button>
+                  <button className="btn-sm btn-secondary" onClick={()=>alignSelected("right")}>{t.alignRight||"Align R"}</button>
+                  <button className="btn-sm btn-secondary" onClick={()=>alignSelected("bottom")}>{t.alignBottom||"Align B"}</button>
+                </div>
+                <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:4}}>
+                  <button className="btn-sm btn-secondary" onClick={()=>distributeSelected("horizontal")}>{t.distributeHorizontal||"Distribute H"}</button>
+                  <button className="btn-sm btn-secondary" onClick={()=>distributeSelected("vertical")}>{t.distributeVertical||"Distribute V"}</button>
+                </div>
+                <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:4}}>
+                  <button className="btn-sm btn-secondary" onClick={()=>equalizeSelected("width")}>{t.equalizeWidth||"=W"}</button>
+                  <button className="btn-sm btn-secondary" onClick={()=>equalizeSelected("height")}>{t.equalizeHeight||"=H"}</button>
+                  <button className="btn-sm btn-secondary" onClick={()=>equalizeSelected("both")}>{t.equalizeBoth||"=Both"}</button>
+                </div>
+                <div style={{display:"flex",gap:4}}>
+                  <button className="btn-sm btn-secondary" style={{flex:1}} onClick={duplicateSelectedWidgets}>{t.duplicateSelectedWidgets||"Duplicate"}</button>
+                  <button className="btn-sm btn-danger" style={{flex:1}} onClick={deleteSelectedWidgets}>{t.deleteSelectedWidgets||"Delete"}</button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* ── Watch Variables ──────────────────────────────────── */}
           <div className="watch-sidebar-panel">
             <div className="panel-header">
@@ -5069,14 +5855,17 @@ function App() {
                       <div key={v.id} className={`watch-sidebar-item${selectedWatchId === v.id ? " active" : ""}`} onClick={() => setSelectedWatchId(v.id)}>
                         <input type="checkbox" checked={isPlotted} onClick={(e) => e.stopPropagation()} onChange={(e) => { updatePlotChannelConfig(v.id, { visible: e.target.checked }); }} />
                         <div className="watch-sidebar-main">
-                          <div className="watch-sidebar-expr">{v.expression}</div>
-                          <div className="watch-sidebar-meta">{v.value_type} · <span className={`badge ${statusBadge}`} style={{ fontSize: "0.85em" }}>{statusLabel}</span> · {v.success_count} {t.samples}</div>
+                          <ExpressionDragSource expression={v.expression} valueType={v.value_type} source="watch" label={v.expression} className="watch-sidebar-expression-drag" onClick={() => setSelectedWatchId(v.id)} onBeginDrag={beginExpressionPointerDrag}>
+                            <span className="watch-sidebar-expr">{v.expression}</span>
+                          </ExpressionDragSource>
+                          <div className="watch-sidebar-meta">{v.value_type} · <span className={`badge ${statusBadge}`} style={{ fontSize: "0.85em" }}>{statusLabel}</span> · {v.success_count} {t.samples}{(() => { const usage = getWatchExpressionUsage(v.expression); return usage.length > 0 ? <span className="watch-usage-badge" title={usage.map(w => w.title).join("\n")} onClick={(e) => { e.stopPropagation(); setMultiWidgetSelection(usage.map(w => w.id)); setDashboardMode("dashboard"); }}>{usage.length} widgets</span> : null; })()}</div>
                         </div>
                         <div className="watch-sidebar-value">{v.value ?? "—"}</div>
                         <button className="icon-action-button" onClick={(e) => { e.stopPropagation(); copyVariableName(v.expression); }} title={t.copy}>
                           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
                         </button>
                         <button className="icon-danger-button" onClick={(e) => { e.stopPropagation(); removeWatch(v.id); }}>&times;</button>
+                        <button className="btn-sm btn-secondary" style={{ fontSize: "0.6em", height: 18, padding: "0 4px", marginLeft: 2 }} onClick={(e) => { e.stopPropagation(); if (!selectedWidgetId) { setProfileMessage({ type: "info", text: language === "zh" ? "请先选择一个组件" : "Select a widget first" }); setDashboardMode("dashboard"); return; } bindExpressionToWidget(selectedWidgetId, v.expression, { valueType: v.value_type }); }} title={t.bindToSelectedWidget || "Bind"}>Bind</button>
                       </div>
                     );
                   })
@@ -5106,8 +5895,10 @@ function App() {
                             <div key={v.id} className={`watch-sidebar-item watch-sidebar-item-grouped${selectedWatchId === v.id ? " active" : ""}`} onClick={() => setSelectedWatchId(v.id)}>
                               <input type="checkbox" checked={isPlotted} onClick={(e) => e.stopPropagation()} onChange={(e) => { updatePlotChannelConfig(v.id, { visible: e.target.checked }); }} />
                               <div className="watch-sidebar-main">
-                                <div className="watch-sidebar-expr">{v.expression.includes(".") ? v.expression.split(".").slice(1).join(".") : v.expression}</div>
-                                <div className="watch-sidebar-meta">{v.value_type} · <span className={`badge ${statusBadge}`} style={{ fontSize: "0.85em" }}>{statusLabel}</span></div>
+                                <ExpressionDragSource expression={v.expression} valueType={v.value_type} source="watch" label={v.expression} className="watch-sidebar-expression-drag" onClick={() => setSelectedWatchId(v.id)} onBeginDrag={beginExpressionPointerDrag}>
+                                  <span className="watch-sidebar-expr">{v.expression.includes(".") ? v.expression.split(".").slice(1).join(".") : v.expression}</span>
+                                </ExpressionDragSource>
+                                <div className="watch-sidebar-meta">{v.value_type} · <span className={`badge ${statusBadge}`} style={{ fontSize: "0.85em" }}>{statusLabel}</span>{(() => { const usage = getWatchExpressionUsage(v.expression); return usage.length > 0 ? <span className="watch-usage-badge" title={usage.map(w => w.title).join("\n")} onClick={(e) => { e.stopPropagation(); setMultiWidgetSelection(usage.map(w => w.id)); setDashboardMode("dashboard"); }}>{usage.length} widgets</span> : null; })()}</div>
                               </div>
                               <div className="watch-sidebar-value">{v.value ?? "—"}</div>
                               <button className="icon-action-button" onClick={(e) => { e.stopPropagation(); copyVariableName(v.expression); }} title={t.copy}>
@@ -5131,21 +5922,76 @@ function App() {
             if (!widget) return null;
             return (
               <div className="panel widget-config-panel">
-                <h3 className="panel-title">{t.widgetConfig}</h3>
-                <div className="widget-config-row">
-                  <span className="label">Title</span>
-                  <input type="text" value={widget.title} onChange={e => updateDashboardWidget(widget.id, { title: e.target.value })} style={{ flex: 1 }} />
+                <div className="inspector-section"><div className="inspector-section-title">{t.basic}</div>
+                  <div className="widget-config-row"><span className="label">Title</span><input type="text" value={widget.title} onChange={e => updateDashboardWidget(widget.id, { title: e.target.value })} style={{ flex: 1 }} /></div>
+                  <div className="widget-config-row"><span className="label">Type</span><span className="dashboard-widget-type-badge">{widget.type}</span></div>
                 </div>
-                <div className="widget-config-row">
-                  <span className="label">X</span><input type="number" value={widget.layout.x} onChange={e => updateDashboardWidget(widget.id, { layout: { ...widget.layout, x: Number(e.target.value) } })} style={{ width: 50 }} />
-                  <span className="label">Y</span><input type="number" value={widget.layout.y} onChange={e => updateDashboardWidget(widget.id, { layout: { ...widget.layout, y: Number(e.target.value) } })} style={{ width: 50 }} />
-                  <span className="label">W</span><input type="number" value={widget.layout.w} onChange={e => updateDashboardWidget(widget.id, { layout: { ...widget.layout, w: Number(e.target.value) } })} style={{ width: 50 }} />
-                  <span className="label">H</span><input type="number" value={widget.layout.h} onChange={e => updateDashboardWidget(widget.id, { layout: { ...widget.layout, h: Number(e.target.value) } })} style={{ width: 50 }} />
+                <div className="inspector-section"><div className="inspector-section-title">{t.layout_}</div>
+                  <div className="widget-layout-grid">
+                    <div className="widget-layout-field"><span className="label">X</span><input type="number" value={widget.layout.x} onChange={e => { const v = parseFiniteNumberInput(e.target.value); if (v !== null) updateWidgetLayout(widget.id, { x: v }); }} /></div>
+                    <div className="widget-layout-field"><span className="label">Y</span><input type="number" value={widget.layout.y} onChange={e => { const v = parseFiniteNumberInput(e.target.value); if (v !== null) updateWidgetLayout(widget.id, { y: v }); }} /></div>
+                    <div className="widget-layout-field"><span className="label">W</span><input type="number" value={widget.layout.w} onChange={e => { const v = parseFiniteNumberInput(e.target.value); if (v !== null) updateWidgetLayout(widget.id, { w: v }); }} /></div>
+                    <div className="widget-layout-field"><span className="label">H</span><input type="number" value={widget.layout.h} onChange={e => { const v = parseFiniteNumberInput(e.target.value); if (v !== null) updateWidgetLayout(widget.id, { h: v }); }} /></div>
+                  </div>
                 </div>
-                <div className="widget-config-row">
-                  <span className="label">{t.configJson}</span>
+                <div className="inspector-section"><div className="inspector-section-title">{t.bindings} ({widget.bindings.length})</div>
+                  <select className="plot-mode-select" value="" onChange={e => { const v = e.target.value; if (v) bindExpressionToWidget(widget.id, v); e.target.value = ""; }} style={{ fontSize: "0.7em", width: "100%", marginBottom: 4 }}>
+                    <option value="">{t.fromWatch || "From Watch"}</option>
+                    {watchVars.map(v => <option key={v.expression} value={v.expression}>{v.expression}</option>)}
+                  </select>
+                  {widget.bindings.map((b, i) => {
+                    const stat = getLatestWatchValue(b.expression);
+                    return (<div key={i} style={{ display: "flex", gap: 4, alignItems: "center", marginBottom: 3, fontSize: "0.72em" }}><input type="text" value={b.expression} onChange={e => { const next = [...widget.bindings]; next[i] = { ...next[i], expression: e.target.value }; updateDashboardWidget(widget.id, { bindings: normalizeWidgetBindings(next) }); }} style={{ flex: 1, fontSize: "0.85em", minWidth: 0 }} /><span className={`badge ${stat.status === "ok" ? "badge-ok" : stat.status === "error" ? "badge-missing" : stat.status === "stale" ? "badge-stale" : "badge-neutral"}`} style={{ fontSize: "0.6em", flexShrink: 0 }}>{stat.status}</span><button style={{ fontSize: "0.6em", height: 18, padding: "0 3px", flexShrink: 0, border: "none", background: "var(--surface-3)", borderRadius: 4, cursor: "pointer" }} onClick={() => { const next = widget.bindings.filter((_, j) => j !== i); updateDashboardWidget(widget.id, { bindings: next }); }}>×</button></div>);
+                  })}
+                  <div style={{ display: "flex", gap: 4 }}><input type="text" placeholder="expression" style={{ flex: 1, fontSize: "0.75em", height: 24 }} onKeyDown={e => { if (e.key === "Enter") { bindExpressionToWidget(widget.id, (e.target as HTMLInputElement).value); (e.target as HTMLInputElement).value = ""; } }} /><button className="btn-sm btn-accent" style={{ fontSize: "0.7em", height: 24 }} onClick={() => { const inp = document.querySelector(".widget-config-panel input[placeholder]") as HTMLInputElement; if (inp) { bindExpressionToWidget(widget.id, inp.value); inp.value = ""; } }}>+Bind</button></div>
                 </div>
-                <textarea className="widget-config-textarea" rows={4} value={JSON.stringify(widget.config, null, 2)} onChange={e => { try { updateDashboardWidget(widget.id, { config: JSON.parse(e.target.value) }); } catch {} }} />
+                {/* Type-specific settings */}
+                {widget.type === "numeric_card" && (<div className="inspector-section"><div className="inspector-section-title">{t.numericSettings}</div>
+                  <div className="widget-layout-grid">
+                    <div className="widget-layout-field"><span className="label">Precision</span><input type="number" value={getWidgetConfigNumber(widget,"precision",3)} onChange={e=>{const v=parseInt(e.target.value);if(Number.isFinite(v))updateWidgetConfig(widget.id,{precision:Math.max(0,Math.min(8,v))});}} min={0} max={8} /></div>
+                    <div className="widget-layout-field"><span className="label">Unit</span><input type="text" value={getWidgetConfigString(widget,"unit","")} onChange={e=>updateWidgetConfig(widget.id,{unit:e.target.value})} /></div>
+                  </div>
+                  <div className="widget-layout-grid">
+                    <div className="widget-layout-field"><span className="label">Warn Below</span><input type="number" value={getWidgetConfigNumber(widget,"warnBelow",0)} onChange={e=>{const v=parseFloat(e.target.value);if(Number.isFinite(v))updateWidgetConfig(widget.id,{warnBelow:v});}} /></div>
+                    <div className="widget-layout-field"><span className="label">Warn Above</span><input type="number" value={getWidgetConfigNumber(widget,"warnAbove",0)} onChange={e=>{const v=parseFloat(e.target.value);if(Number.isFinite(v))updateWidgetConfig(widget.id,{warnAbove:v});}} /></div>
+                  </div>
+                </div>)}
+                {widget.type === "bitfield" && (<div className="inspector-section"><div className="inspector-section-title">{t.bitfieldSettings}</div>
+                  <div className="widget-layout-grid">
+                    <div className="widget-layout-field"><span className="label">Bits</span><select value={String(getWidgetConfigNumber(widget,"bits",32))} onChange={e=>updateWidgetConfig(widget.id,{bits:parseInt(e.target.value)})}><option value="8">8</option><option value="16">16</option><option value="32">32</option></select></div>
+                    <div className="widget-layout-field"><span className="label">Layout</span><select value={getWidgetConfigString(widget,"layout","row")} onChange={e=>updateWidgetConfig(widget.id,{layout:e.target.value})}><option value="row">Row</option><option value="grid">Grid</option></select></div>
+                  </div>
+                  <div className="widget-layout-grid">
+                    <div className="widget-layout-field"><span className="label">Cols</span><input type="number" value={getWidgetConfigNumber(widget,"cols",8)} onChange={e=>{const v=parseInt(e.target.value);if(Number.isFinite(v))updateWidgetConfig(widget.id,{cols:v});}} /></div>
+                    <div className="widget-layout-field"><span className="label">MSB First</span><input type="checkbox" checked={getWidgetConfigBoolean(widget,"msbFirst",true)} onChange={e=>updateWidgetConfig(widget.id,{msbFirst:e.target.checked})} /></div>
+                  </div>
+                  <div className="widget-layout-grid">
+                    <div className="widget-layout-field"><span className="label">Active</span><input type="color" value={getWidgetConfigString(widget,"activeColor","#d97706")} onChange={e=>updateWidgetConfig(widget.id,{activeColor:e.target.value})} /></div>
+                    <div className="widget-layout-field"><span className="label">Inactive</span><input type="color" value={getWidgetConfigString(widget,"inactiveColor","#eee7da")} onChange={e=>updateWidgetConfig(widget.id,{inactiveColor:e.target.value})} /></div>
+                  </div>
+                </div>)}
+                {widget.type === "bar_array" && (<div className="inspector-section"><div className="inspector-section-title">{t.barArraySettings}</div>
+                  <div className="widget-layout-grid">
+                    <div className="widget-layout-field"><span className="label">Min</span><input type="number" value={getWidgetConfigNumber(widget,"min",0)} onChange={e=>{const v=parseFloat(e.target.value);if(Number.isFinite(v))updateWidgetConfig(widget.id,{min:v});}} /></div>
+                    <div className="widget-layout-field"><span className="label">Max</span><input type="number" value={getWidgetConfigNumber(widget,"max",4095)} onChange={e=>{const v=parseFloat(e.target.value);if(Number.isFinite(v))updateWidgetConfig(widget.id,{max:v});}} /></div>
+                  </div>
+                  <div className="widget-config-row"><span className="label">Show Values</span><input type="checkbox" checked={getWidgetConfigBoolean(widget,"showValues",true)} onChange={e=>updateWidgetConfig(widget.id,{showValues:e.target.checked})} /></div>
+                </div>)}
+                {widget.type === "matrix" && (<div className="inspector-section"><div className="inspector-section-title">{t.matrixSettings}</div>
+                  <div className="widget-layout-grid">
+                    <div className="widget-layout-field"><span className="label">Rows</span><input type="number" value={getWidgetConfigNumber(widget,"rows",8)} onChange={e=>{const v=parseInt(e.target.value);if(Number.isFinite(v))updateWidgetConfig(widget.id,{rows:v});}} /></div>
+                    <div className="widget-layout-field"><span className="label">Cols</span><input type="number" value={getWidgetConfigNumber(widget,"cols",8)} onChange={e=>{const v=parseInt(e.target.value);if(Number.isFinite(v))updateWidgetConfig(widget.id,{cols:v});}} /></div>
+                  </div>
+                  <div className="widget-layout-grid">
+                    <div className="widget-layout-field"><span className="label">Min</span><input type="number" value={getWidgetConfigNumber(widget,"min",0)} onChange={e=>{const v=parseFloat(e.target.value);if(Number.isFinite(v))updateWidgetConfig(widget.id,{min:v});}} /></div>
+                    <div className="widget-layout-field"><span className="label">Max</span><input type="number" value={getWidgetConfigNumber(widget,"max",255)} onChange={e=>{const v=parseFloat(e.target.value);if(Number.isFinite(v))updateWidgetConfig(widget.id,{max:v});}} /></div>
+                  </div>
+                  <div className="widget-config-row"><span className="label">Color Mode</span><select value={getWidgetConfigString(widget,"colorMode","grayscale")} onChange={e=>updateWidgetConfig(widget.id,{colorMode:e.target.value})}><option value="grayscale">Grayscale</option><option value="threshold">Threshold</option><option value="heatmap">Heatmap</option></select></div>
+                  <div className="widget-config-row"><span className="label">Show Values</span><input type="checkbox" checked={getWidgetConfigBoolean(widget,"showValues",false)} onChange={e=>updateWidgetConfig(widget.id,{showValues:e.target.checked})} /></div>
+                </div>)}
+                <details className="inspector-section" style={{marginTop:6}}><summary className="inspector-section-title" style={{cursor:"pointer"}}>{t.advanced} JSON</summary>
+                  <textarea className="widget-config-textarea" rows={3} value={JSON.stringify(widget.config, null, 2)} onChange={e => { try { updateDashboardWidget(widget.id, { config: JSON.parse(e.target.value) }); } catch(e) { /* show error */ } }} style={{marginTop:4}} />
+                </details>
                 <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
                   <button className="btn-sm btn-secondary" onClick={() => duplicateDashboardWidget(widget.id)}>{t.duplicateWidget}</button>
                   <button className="btn-sm btn-danger" onClick={() => deleteDashboardWidget(widget.id)}>{t.deleteWidget}</button>
@@ -5360,6 +6206,7 @@ function App() {
       )}
 
       {/* ── Variable Picker Modal ───────────────────────────────── */}
+      {(() => { /* Auto-load cache on open */ if (variablePickerOpen && variableTree.length === 0 && !variableTreeLoading && elfPath && symbolLoadSource === "none") { loadVariablesWithCache(false); } return null; })()}
       {variablePickerOpen && (
         <div className="settings-backdrop" onClick={() => setVariablePickerOpen(false)}>
           <div className="variable-picker-modal" onClick={(e) => e.stopPropagation()}>
@@ -5368,17 +6215,20 @@ function App() {
                 <h2>{t.variablePicker}</h2>
                 <p style={{ margin: 0, fontSize: "0.8em", color: "var(--muted)", maxWidth: "600px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{elfPath}</p>
               </div>
-              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                <button className="btn-sm btn-secondary" onClick={() => { loadGlobalVariables(); }} disabled={variableTreeLoading || !gdbStatus.running}>
-                  {variableTreeLoading ? "..." : t.reloadVariables}
-                </button>
+              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                {symbolLoadSource !== "none" && <span className={`badge ${symbolLoadSource === "cache" ? "badge-ok" : symbolLoadSource === "error" ? "badge-missing" : "badge-accent"}`} style={{fontSize:"0.68em"}} title={symbolLoadMessage}>{symbolLoadSource === "cache" ? (language==="zh"?"缓存":"Cache") : symbolLoadSource === "offline-gdb" ? "Offline GDB" : symbolLoadSource === "fallback-runtime" ? "Runtime" : symbolLoadSource === "error" ? "Error" : symbolLoadSource}</span>}
+                {elfPath && <button className="btn-sm btn-accent" onClick={() => loadVariablesWithCache(false)} disabled={variableTreeLoading} title={language==="zh"?"从 ELF 离线加载变量":"Load variables from ELF offline"}>{variableTreeLoading ? "..." : (language==="zh"?"从 ELF 加载":"Load from ELF")}</button>}
+                {elfPath && <button className="btn-sm btn-secondary" onClick={() => loadVariablesWithCache(true)} disabled={variableTreeLoading}>{t.reloadVariables}</button>}
                 <button className="settings-close" onClick={() => setVariablePickerOpen(false)}>&times;</button>
               </div>
             </div>
 
-            {!gdbStatus.running ? (
+            {variableTree.length === 0 && !variableTreeLoading ? (
               <div className="variable-picker-empty">
-                <p>{t.requiresGdb}</p>
+                {symbolLoadSource === "error" ? <p style={{color:"var(--danger)"}}>{symbolLoadMessage || (language==="zh"?"加载失败":"Load failed")}</p>
+                : elfPath ? <p>{language==="zh" ? '尚未加载变量。点击右上角「从 ELF 加载」' : 'Variables not loaded yet. Click "Load from ELF" above.'}</p>
+                : !gdbStatus.running ? <p>{t.requiresGdb}</p>
+                : <p>{language==="zh" ? '点击「重新加载变量」' : 'Click "Reload Variables"'}</p>}
               </div>
             ) : (
               <div className="variable-picker-layout" style={{ gridTemplateColumns: `${pickerLeftWidth}px 6px 1fr 6px ${pickerRightWidth}px` }}>
@@ -5531,6 +6381,9 @@ function App() {
                           <button className="btn-sm btn-secondary" onClick={() => { navigator.clipboard.writeText(selNode.expression); setProfileMessage({ type: "success", text: t.copied }); }}>
                             {t.copyExpression}
                           </button>
+                          {selNode.drawable && !selNode.expandable && (
+                            <button className="btn-sm btn-accent" onClick={() => { if (!selectedWidgetId) { setProfileMessage({ type: "info", text: language === "zh" ? "请先在画布中选择一个组件" : "Select a widget first" }); setDashboardMode("dashboard"); return; } bindExpressionToWidget(selectedWidgetId, selNode.expression, { valueType: (selNode.valueTypeHint as WatchVariable["value_type"]) || "u32" }); }}>{t.bindToSelectedWidget || "Bind"}</button>
+                          )}
                         </div>
                         {selNode.expandable && selNode.loadedChildren && selNode.children && selNode.children.length > 0 && (
                           <div className="variable-detail-action-group">
@@ -5808,29 +6661,58 @@ function App() {
       )}
 
       {/* ── Widget Palette Modal ────────────────────────────────────── */}
-      {widgetPaletteOpen && (
-        <div className="settings-backdrop" onClick={() => setWidgetPaletteOpen(false)}>
-          <div className="settings-modal" style={{ width: 640, maxWidth: "92vw" }} onClick={(e) => e.stopPropagation()}>
-            <div className="settings-header">
-              <h2>{t.widgetPalette}</h2>
-              <button className="settings-close" onClick={() => setWidgetPaletteOpen(false)}>&times;</button>
-            </div>
-            <div className="widget-palette-grid">
-              {([
-                { type: "live_plot" as DashboardWidgetType, title: t.livePlot, desc: language === "zh" ? "显示变量曲线，支持多通道、标记和缩放" : "Plot variables with multi-channel, markers and zoom" },
-                { type: "numeric_card" as DashboardWidgetType, title: t.numericCard, desc: language === "zh" ? "单个变量的数值大卡片，适合关键指标" : "Large numeric card for a single variable" },
-                { type: "bitfield" as DashboardWidgetType, title: t.bitfield, desc: language === "zh" ? "按位显示 u8/u16/u32 变量，适合寄存器" : "Bit-level display for u8/u16/u32, ideal for registers" },
-                { type: "bar_array" as DashboardWidgetType, title: t.barArray, desc: language === "zh" ? "多变量柱状图，适合 ADC 通道、电流等" : "Multi-variable bar chart for ADC channels, currents etc." },
-                { type: "matrix" as DashboardWidgetType, title: t.matrixHeatmap, desc: language === "zh" ? "矩阵/热力图，适合传感器阵列、图像数据" : "Matrix/heatmap for sensor arrays, image data" },
-              ] as { type: DashboardWidgetType; title: string; desc: string }[]).map((item) => (
-                <div key={item.type} className="widget-palette-card" onClick={() => { addDashboardWidget(item.type); setWidgetPaletteOpen(false); }}>
-                  <div className="widget-palette-card-title">{item.title}</div>
-                  <div className="widget-palette-card-desc">{item.desc}</div>
-                  <button className="btn-sm btn-accent" style={{ marginTop: 8 }}>+ Add</button>
-                </div>
-              ))}
+      {/* ── Context Menu ─────────────────────────────────────────── */}
+      {dashboardContextMenu && (() => {
+        const cm = dashboardContextMenu;
+        const menuX = Math.min(cm.x, window.innerWidth - 220);
+        const menuY = Math.min(cm.y, window.innerHeight - 320);
+        return (
+          <div className="dashboard-context-menu-backdrop" onClick={closeContextMenu} onContextMenu={e => e.preventDefault()}>
+            <div className="dashboard-context-menu" style={{ left: menuX, top: menuY }}>
+              {cm.kind === "widget" && cm.widgetId && (<>
+                <div className="dashboard-context-menu-title">{language==="zh"?"组件":"Widget"}</div>
+                <button className="dashboard-context-menu-item" onClick={()=>{closeContextMenu();}}>{t.openInspector||"Open Inspector"}</button>
+                <button className="dashboard-context-menu-item" onClick={()=>{duplicateDashboardWidget(cm.widgetId!);closeContextMenu();}}>{t.duplicateWidget}</button>
+                <button className="dashboard-context-menu-item" onClick={()=>{navigator.clipboard.writeText(JSON.stringify(dashboardCanvas.widgets.find(w=>w.id===cm.widgetId),null,2));closeContextMenu();}}>{t.copyWidgetJson||"Copy JSON"}</button>
+                <div className="dashboard-context-menu-divider" />
+                <button className="dashboard-context-menu-item danger" onClick={()=>{deleteDashboardWidget(cm.widgetId!);closeContextMenu();}}>{t.deleteWidget||"Delete"}</button>
+              </>)}
+              {cm.kind === "selection" && (<>
+                <div className="dashboard-context-menu-title">{selectedWidgetIds.length} {language==="zh"?"个组件":"widgets"}</div>
+                <button className="dashboard-context-menu-item" onClick={()=>{tidyArrangeSelected();closeContextMenu();}}>{t.tidyArrange||"Tidy Arrange"}</button>
+                <button className="dashboard-context-menu-item" onClick={()=>{alignSelected("left");closeContextMenu();}}>{t.alignLeft||"Align Left"}</button>
+                <button className="dashboard-context-menu-item" onClick={()=>{alignSelected("top");closeContextMenu();}}>{t.alignTop||"Align Top"}</button>
+                <button className="dashboard-context-menu-item" onClick={()=>{equalizeSelected("both");closeContextMenu();}}>{t.equalizeBoth||"Equalize Size"}</button>
+                <button className="dashboard-context-menu-item" onClick={()=>{distributeSelected("horizontal");closeContextMenu();}}>{t.distributeHorizontal||"Distribute H"}</button>
+                <div className="dashboard-context-menu-divider" />
+                <button className="dashboard-context-menu-item" onClick={()=>{duplicateSelectedWidgets();closeContextMenu();}}>{t.duplicateSelectedWidgets||"Duplicate"}</button>
+                <button className="dashboard-context-menu-item danger" onClick={()=>{deleteSelectedWidgets();closeContextMenu();}}>{t.deleteSelectedWidgets||"Delete All"}</button>
+              </>)}
+              {cm.kind === "canvas" && (<>
+                <div className="dashboard-context-menu-title">{language==="zh"?"画布":"Canvas"}</div>
+                <button className="dashboard-context-menu-item" onClick={()=>{selectAllWidgets();closeContextMenu();}}>{t.selectAllWidgets||"Select All"}</button>
+                <button className="dashboard-context-menu-item" onClick={()=>{const ws=dashboardCanvas.widgets;if(ws.length){setMultiWidgetSelection(ws.map(w=>w.id));tidyArrangeSelected();}closeContextMenu();}}>{t.tidyArrangeAll||"Tidy All"}</button>
+                <button className="dashboard-context-menu-item" onClick={()=>{clearWidgetSelection();closeContextMenu();}}>{t.clearSelection||"Clear Selection"}</button>
+              </>)}
             </div>
           </div>
+        );
+      })()}
+
+      {/* ── Expression Drag Ghost ────────────────────────────────── */}
+      {expressionDrag?.active && (
+        <div className="expression-drag-ghost" style={{ left: expressionDrag.x + 12, top: expressionDrag.y + 12 }}>
+          {expressionDrag.payload.label || expressionDrag.payload.expression}
+        </div>
+      )}
+
+      {/* ── Palette Drag Ghost ────────────────────────────────────── */}
+      {paletteDrag?.active && (
+        <div className="widget-drag-ghost" style={{ left: paletteDrag.x + 12, top: paletteDrag.y + 12 }}>
+          <div className="widget-drag-ghost-preview">
+            <WidgetCatalogPreview type={paletteDrag.type} />
+          </div>
+          <div className="widget-drag-ghost-title">{getWidgetTitle(paletteDrag.type)}</div>
         </div>
       )}
     </div>
