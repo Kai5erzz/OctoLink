@@ -3329,4 +3329,46 @@ body.octolink-palette-dragging * { cursor: copy !important; }
 .workspace-resizer { position: relative; }
 .workspace-resizer::before { content: ""; position: absolute; left: -10px; right: -10px; top: -10px; bottom: -10px; z-index: -1; }
 .workspace-resizer.horizontal::before { left: -10px; right: -10px; top: -4px; bottom: -4px; }
+
+/* ── Drag no-select (v0.9) ──────────────────────────────────────────── */
+html.octolink-no-select,
+html.octolink-no-select body,
+html.octolink-no-select * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  -ms-user-select: none !important;
+}
+body.octolink-expr-dragging,
+body.octolink-expr-dragging * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+.no-text-select,
+.expression-drag-source,
+.data-source-drag-source,
+.data-source-main,
+.variable-tree-expression-drag,
+.watch-sidebar-expression-drag,
+.recent-expr-chip,
+.quick-template-chip {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: none;
+}
+.expression-drag-source,
+.data-source-drag-source {
+  cursor: grab;
+  touch-action: none;
+}
+.expression-drag-source:active,
+.data-source-drag-source:active {
+  cursor: grabbing;
+}
+body.octolink-expr-dragging input,
+body.octolink-expr-dragging textarea,
+body.octolink-expr-dragging select,
+.allow-text-select {
+  user-select: text !important;
+  -webkit-user-select: text !important;
+}
 }

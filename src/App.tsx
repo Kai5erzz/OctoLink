@@ -1312,9 +1312,9 @@ function resolveNumeric(b: WidgetBinding): number { const r = resolveBinding(b);
 // ── Expression Drag Source ──────────────────────────────────────────────
 function ExpressionDragSource({ expression, valueType, source, label, typeName, shape, className, children, onClick, onBeginDrag }: { expression: string; valueType?: WatchVariable["value_type"]; source: "watch"|"symbol"|"recent"|"quickTemplate"|"manual"|"stream"; label?: string; typeName?: string|null; shape?: number[]; className?: string; children: React.ReactNode; onClick?: () => void; onBeginDrag: (e: React.PointerEvent, payload: {expression:string;valueType?:WatchVariable["value_type"];source:string;label:string;typeName?:string|null;shape?:number[]}) => void; }) {
   const payload = { expression, valueType, source, label: label || expression.split(".").pop() || expression, typeName, shape };
-  const start = (e: React.PointerEvent) => { if (e.button !== 0) return; const t = e.target as HTMLElement; if (t.closest("button,input,select,textarea,a,[contenteditable]")) return; e.preventDefault(); e.stopPropagation(); onBeginDrag(e, payload); };
+  const start = (e: React.PointerEvent) => { if (e.button !== 0) return; const t = e.target as HTMLElement; if (t.closest("button,input,select,textarea,a,[contenteditable],.allow-text-select")) return; e.preventDefault(); e.stopPropagation(); window.getSelection()?.removeAllRanges(); try { (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId); } catch {} document.body.classList.add("octolink-expr-dragging"); document.documentElement.classList.add("octolink-no-select"); onBeginDrag(e, payload); };
   return (
-    <span className={`expression-drag-source ${className ?? ""}`}
+    <span className={`expression-drag-source no-text-select ${className ?? ""}`}
       draggable={false}
       onDragStart={(e) => e.preventDefault()}
       onPointerDown={start}
@@ -1837,6 +1837,11 @@ function App() {
       noNewline: "不追加",
       streamVariables: "数据流变量",
       streamVarCount: "数据流变量",
+      clearStreamVariables: "清空数据流变量",
+      clearStreamAndTerminal: "清空数据流和终端",
+      streamCleared: "已清空数据流变量",
+      streamValuesCleared: "已清空数据流数值与历史",
+      streamClearConfirm: "确定清空当前所有数据流变量和历史数据吗？这不会关闭串口，也不会删除仪表盘组件。",
       bind: "绑定",
       createCard: "卡片",
       createPlot: "曲线",
@@ -2188,6 +2193,11 @@ function App() {
       noNewline: "No NL",
       streamVariables: "Stream Variables",
       streamVarCount: "Stream vars",
+      clearStreamVariables: "Clear Stream Variables",
+      clearStreamAndTerminal: "Clear Stream + Terminal",
+      streamCleared: "Stream variables cleared",
+      streamValuesCleared: "Stream values and history cleared",
+      streamClearConfirm: "Clear all current stream variables and history? This will not close the serial port or delete dashboard widgets.",
       bind: "Bind",
       createCard: "Card",
       createPlot: "Plot",
@@ -2938,13 +2948,17 @@ function App() {
   function beginExpressionPointerDrag(e: React.PointerEvent, payload: {expression:string;valueType?:WatchVariable["value_type"];source:string;label:string;typeName?:string|null;shape?:number[]}) {
     const d = { payload, startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY, active: false };
     exprDragRef.current = d; setExpressionDrag(d);
+    window.getSelection()?.removeAllRanges();
     document.body.classList.add("octolink-expr-dragging");
+    document.documentElement.classList.add("octolink-no-select");
     const onMove = (ev: PointerEvent) => {
       const dr = exprDragRef.current; if (!dr) return;
       const dx = ev.clientX - dr.startX, dy = ev.clientY - dr.startY;
       const active = dr.active || Math.hypot(dx, dy) > 4;
       exprDragRef.current = { ...dr, x: ev.clientX, y: ev.clientY, active };
       setExpressionDrag(exprDragRef.current);
+      ev.preventDefault?.();
+      window.getSelection()?.removeAllRanges();
       if (!active) return;
       const wid = (document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement)?.closest("[data-dashboard-widget-id]")?.getAttribute("data-dashboard-widget-id");
       setBindingDropTargetId(wid || null);
@@ -2954,6 +2968,8 @@ function App() {
       window.removeEventListener("pointercancel", cleanup);
       window.removeEventListener("blur", cleanup);
       document.body.classList.remove("octolink-expr-dragging");
+      document.documentElement.classList.remove("octolink-no-select");
+      window.getSelection()?.removeAllRanges();
     };
     const onUp = (ev: PointerEvent) => {
       cleanup();
@@ -3003,6 +3019,8 @@ function App() {
   function beginWidgetMove(e: React.PointerEvent, widget: DashboardWidget) {
     if ((e.target as HTMLElement).closest("button,input,select,textarea,.dashboard-widget-resize-handle")) return;
     e.preventDefault(); e.stopPropagation();
+    window.getSelection()?.removeAllRanges();
+    document.documentElement.classList.add("octolink-no-select");
     widgetDragRef.current = { mode: "move", widgetId: widget.id, startClientX: e.clientX, startClientY: e.clientY, startLayout: { ...widget.layout } };
     setDraggingWidgetId(widget.id); setSelectedWidgetId(widget.id);
     document.body.classList.add("octolink-widget-dragging");
@@ -3010,18 +3028,22 @@ function App() {
   }
   function beginWidgetResize(e: React.PointerEvent, widget: DashboardWidget) {
     e.preventDefault(); e.stopPropagation();
+    window.getSelection()?.removeAllRanges();
+    document.documentElement.classList.add("octolink-no-select");
     widgetDragRef.current = { mode: "resize", widgetId: widget.id, startClientX: e.clientX, startClientY: e.clientY, startLayout: { ...widget.layout } };
     setDraggingWidgetId(widget.id); setSelectedWidgetId(widget.id);
     document.body.classList.add("octolink-widget-dragging");
     window.addEventListener("pointermove", handleDragMove); window.addEventListener("pointerup", endDrag, { once: true });
   }
   function handleDragMove(ev: PointerEvent) { const drag = widgetDragRef.current; const grid = dashboardGridRef.current; if (!drag || !grid) return; const rect = grid.getBoundingClientRect(); const cols = dashboardCanvasRef.current.layout.cols || 12; const rowH = dashboardCanvasRef.current.layout.rowHeight || 32; const gap = 10; const colW = (rect.width - gap * (cols - 1)) / cols; const dx = ev.clientX - drag.startClientX; const dy = ev.clientY - drag.startClientY; const dCol = Math.round(dx / (colW + gap)); const dRow = Math.round(dy / (rowH + gap)); if (drag.mode === "move") updateWidgetLayout(drag.widgetId, { x: drag.startLayout.x + dCol, y: drag.startLayout.y + dRow }); else updateWidgetLayout(drag.widgetId, { w: drag.startLayout.w + dCol, h: drag.startLayout.h + dRow }); }
-  function endDrag() { widgetDragRef.current = null; setDraggingWidgetId(null); document.body.classList.remove("octolink-widget-dragging"); window.removeEventListener("pointermove", handleDragMove); }
+  function endDrag() { widgetDragRef.current = null; setDraggingWidgetId(null); document.body.classList.remove("octolink-widget-dragging"); document.documentElement.classList.remove("octolink-no-select"); window.getSelection()?.removeAllRanges(); window.removeEventListener("pointermove", handleDragMove); }
 
   // ── Palette pointer drag ──────────────────────────────────────────────
   function beginPalettePointerDrag(e: React.PointerEvent, type: DashboardWidgetType) {
     if (e.button !== 0) return;
     e.preventDefault(); e.stopPropagation();
+    window.getSelection()?.removeAllRanges();
+    document.documentElement.classList.add("octolink-no-select");
     const drag = { type, startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY, active: false };
     paletteDragRef.current = drag; setPaletteDrag(drag);
     document.body.classList.add("octolink-palette-dragging");
@@ -3049,6 +3071,8 @@ function App() {
     const drag = paletteDragRef.current;
     window.removeEventListener("pointermove", handlePalettePointerMove);
     document.body.classList.remove("octolink-palette-dragging");
+    document.documentElement.classList.remove("octolink-no-select");
+    window.getSelection()?.removeAllRanges();
     if (!drag) return;
     const dx = ev.clientX - drag.startX; const dy = ev.clientY - drag.startY;
     const active = drag.active || Math.hypot(dx, dy) > 4;
@@ -3692,8 +3716,18 @@ function App() {
   const serialAutoOpenedRef = useRef(false);
   const serialDecoderModeRef = useRef<StreamDecoderMode>("raw");
   serialDecoderModeRef.current = serialDecoderMode;
+  const serialTerminalPausedRef = useRef(false);
+  serialTerminalPausedRef.current = serialTerminalPaused;
   const streamHistoryRef = useRef<Record<string, StreamSamplePoint[]>>({});
   const MAX_TERMINAL_LINES = 2000;
+  // Serial RX UI batching refs (v0.9 performance patch)
+  const serialTerminalQueueRef = useRef<SerialTerminalLine[]>([]);
+  const serialRxBytesPendingRef = useRef(0);
+  const streamDirtyRef = useRef(false);
+  const serialUiFlushTimerRef = useRef<number | null>(null);
+  const lastSerialUiFlushRef = useRef(0);
+  const SERIAL_UI_FLUSH_MS = 50; // 20 FPS
+  const MAX_TERMINAL_APPEND_PER_FLUSH = 60;
   // Data Sources panel
   type DataSourceFilter = "all" | "gdb" | "stream";
   const [dataSourceFilter, setDataSourceFilter] = useState<DataSourceFilter>("all");
@@ -5452,7 +5486,46 @@ function App() {
   }
   function appendTerminalLine(direction: "rx"|"tx"|"system", text: string, hex: string, bytes: number[]) {
     const line: SerialTerminalLine = { id: `sl-${Date.now()}-${Math.random().toString(36).slice(2,6)}`, t: Date.now(), direction, text, hex, bytes };
-    setSerialTerminalLines(prev => { const next = [...prev, line]; return next.length > MAX_TERMINAL_LINES ? next.slice(-MAX_TERMINAL_LINES) : next; });
+    serialTerminalQueueRef.current.push(line);
+    if (serialTerminalQueueRef.current.length > 2000) {
+      serialTerminalQueueRef.current = serialTerminalQueueRef.current.slice(-1000);
+    }
+    scheduleSerialUiFlush();
+  }
+  function scheduleSerialUiFlush() {
+    if (serialUiFlushTimerRef.current != null) return;
+    const now = performance.now();
+    const elapsed = now - lastSerialUiFlushRef.current;
+    const delay = Math.max(0, SERIAL_UI_FLUSH_MS - elapsed);
+    serialUiFlushTimerRef.current = window.setTimeout(() => {
+      serialUiFlushTimerRef.current = null;
+      flushSerialUi();
+    }, delay);
+  }
+  function flushSerialUi() {
+    lastSerialUiFlushRef.current = performance.now();
+    const queuedLines = serialTerminalQueueRef.current;
+    serialTerminalQueueRef.current = [];
+    const pendingBytes = serialRxBytesPendingRef.current;
+    serialRxBytesPendingRef.current = 0;
+    if (queuedLines.length > 0) {
+      const linesToAppend = queuedLines.length > MAX_TERMINAL_APPEND_PER_FLUSH ? queuedLines.slice(-MAX_TERMINAL_APPEND_PER_FLUSH) : queuedLines;
+      setSerialTerminalLines(prev => {
+        const next = prev.concat(linesToAppend);
+        return next.length > MAX_TERMINAL_LINES ? next.slice(-MAX_TERMINAL_LINES) : next;
+      });
+    }
+    if (pendingBytes > 0) {
+      setSerialStatus(prev => ({ ...prev, rxBytes: prev.rxBytes + pendingBytes }));
+    }
+    if (streamDirtyRef.current) {
+      streamDirtyRef.current = false;
+      setStreamVariables({ ...streamLatestRef.current });
+      setStreamDataVersion(v => v + 1);
+    }
+    if (serialTerminalQueueRef.current.length > 0 || serialRxBytesPendingRef.current > 0 || streamDirtyRef.current) {
+      scheduleSerialUiFlush();
+    }
   }
   function clearSerialTerminal() { setSerialTerminalLines([]); }
   async function copySerialTerminal() {
@@ -5469,9 +5542,35 @@ function App() {
 
 
   // ── Serial RX Handler ──────────────────────────────────────────────────
+  function isLikelyBinary(bytes: number[]): boolean {
+    if (bytes.length === 0) return false;
+    const sample = bytes.slice(0, Math.min(bytes.length, 128));
+    let bad = 0;
+    for (const b of sample) {
+      const printable = b === 9 || b === 10 || b === 13 || (b >= 32 && b <= 126);
+      if (!printable) bad++;
+    }
+    return bad / sample.length > 0.25;
+  }
+  function formatSerialRxForTerminal(event: SerialRxEvent): { text: string; hex: string; bytes: number[] } {
+    const bytes = event.bytes;
+    const maxPreview = 160;
+    const preview = bytes.slice(0, maxPreview);
+    const truncated = bytes.length > maxPreview;
+    const hex = preview.map(b => b.toString(16).padStart(2, "0").toUpperCase()).join(" ") + (truncated ? ` … +${bytes.length - maxPreview}B` : "");
+    let text: string;
+    if (isLikelyBinary(bytes)) {
+      text = `[binary ${bytes.length}B]`;
+    } else {
+      text = event.textLossy;
+      if (text.length > 300) text = text.slice(0, 300) + ` … +${text.length - 300} chars`;
+    }
+    return { text, hex, bytes: preview };
+  }
   function handleSerialRx(event: SerialRxEvent) {
-    appendTerminalLine("rx", event.textLossy, event.bytes.map(b => b.toString(16).padStart(2, "0").toUpperCase()).join(" "), event.bytes);
-    setSerialStatus(prev => ({ ...prev, rxBytes: prev.rxBytes + event.bytes.length }));
+    const formatted = formatSerialRxForTerminal(event);
+    appendTerminalLine("rx", formatted.text, formatted.hex, formatted.bytes);
+    serialRxBytesPendingRef.current += event.bytes.length;
     // Auto-open serial console on first data
     if (!serialAutoOpenedRef.current) {
       serialAutoOpenedRef.current = true;
@@ -5649,6 +5748,12 @@ function App() {
           if (streamHistoryRef.current[ak].length > MAX_STREAM_HISTORY) streamHistoryRef.current[ak] = streamHistoryRef.current[ak].slice(-MAX_STREAM_HISTORY);
         }
       }
+      const firstNumber = value.find((x) => typeof x === "number" && Number.isFinite(x)) as number | undefined;
+      if (firstNumber !== undefined) {
+        if (!streamHistoryRef.current[key]) streamHistoryRef.current[key] = [];
+        streamHistoryRef.current[key].push({ t: now, value: firstNumber, raw, source: "serial" });
+        if (streamHistoryRef.current[key].length > MAX_STREAM_HISTORY) streamHistoryRef.current[key] = streamHistoryRef.current[key].slice(-MAX_STREAM_HISTORY);
+      }
     } else {
       lastValue = raw;
     }
@@ -5668,8 +5773,46 @@ function App() {
       sampleCount: (existing?.sampleCount ?? 0) + 1,
     };
     streamLatestRef.current = { ...streamLatestRef.current, [key]: nextVar };
-    setStreamVariables(streamLatestRef.current);
+    streamDirtyRef.current = true;
+    scheduleSerialUiFlush();
+  }
+
+  function clearStreamData(options?: { clearTerminal?: boolean; keepMetadata?: boolean }) {
+    const keepMetadata = options?.keepMetadata === true;
+    if (keepMetadata) {
+      const metadataOnly: Record<string, StreamVariable> = {};
+      for (const sv of Object.values(streamLatestRef.current)) {
+        metadataOnly[sv.key] = { ...sv, lastRaw: null, lastValue: null, lastDisplayValue: "—", lastUpdateMs: null, sampleCount: 0, stale: true };
+      }
+      streamLatestRef.current = metadataOnly;
+      setStreamVariables({ ...metadataOnly });
+    } else {
+      streamLatestRef.current = {};
+      setStreamVariables({});
+    }
+    streamHistoryRef.current = {};
+    serialDecodeBufferRef.current = [];
+    serialLineBufferRef.current = "";
     setStreamDataVersion(v => v + 1);
+    setWorkspaceDirty(true);
+    if (options?.clearTerminal) {
+      setSerialTerminalLines([]);
+    }
+    setProfileMessage({
+      type: "success",
+      text: language === "zh"
+        ? (keepMetadata ? "已清空数据流数值与历史" : "已清空数据流变量")
+        : (keepMetadata ? "Stream values and history cleared" : "Stream variables cleared"),
+    });
+  }
+  function confirmAndClearStreamData(clearTerminal = false) {
+    const ok = window.confirm(
+      language === "zh"
+        ? "确定清空当前所有数据流变量和历史数据吗？这不会关闭串口，也不会删除仪表盘组件。"
+        : "Clear all current stream variables and history? This will not close the serial port or delete dashboard widgets."
+    );
+    if (!ok) return;
+    clearStreamData({ clearTerminal });
   }
 
   function injectDemoSerialData() {
@@ -5685,7 +5828,7 @@ function App() {
   }
 
   // ── Stream binding resolver ────────────────────────────────────────────
-  type BindingResult = { found: boolean; valueRaw: string | null; numericValue: number | null; arrayValue?: number[] | null; displayValue?: string; valueType?: WatchVariable["value_type"]; status: "ok"|"missing"|"stale"|"error"|"no_data"; lastUpdateMs?: number | null; sourceName?: string };
+  type BindingResult = { found: boolean; valueRaw: string | null; numericValue: number | null; arrayValue?: number[] | null; displayValue?: string; valueType?: WatchVariable["value_type"]; status: "ok"|"missing"|"stale"|"error"|"no_data"; lastUpdateMs?: number | null; sourceName?: string; shape?: number[] };
 
   function getStreamValueByExpression(expression: string): BindingResult {
     const sv = streamLatestRef.current[expression];
@@ -5695,16 +5838,16 @@ function App() {
     if (sv.stale) {
       const num = typeof sv.lastValue === "number" ? sv.lastValue : null;
       const arr = Array.isArray(sv.lastValue) ? sv.lastValue : undefined;
-      return { found: true, valueRaw: displayValue, numericValue: num, arrayValue: arr, displayValue, valueType: sv.valueType, status: "stale", lastUpdateMs: sv.lastUpdateMs, sourceName };
+      return { found: true, valueRaw: displayValue, numericValue: num, arrayValue: arr, displayValue, valueType: sv.valueType, status: "stale", lastUpdateMs: sv.lastUpdateMs, sourceName, shape: sv.shape };
     }
     if (typeof sv.lastValue === "number") {
-      return { found: true, valueRaw: displayValue, numericValue: sv.lastValue, displayValue, valueType: sv.valueType, status: "ok", lastUpdateMs: sv.lastUpdateMs, sourceName };
+      return { found: true, valueRaw: displayValue, numericValue: sv.lastValue, displayValue, valueType: sv.valueType, status: "ok", lastUpdateMs: sv.lastUpdateMs, sourceName, shape: sv.shape };
     }
     if (Array.isArray(sv.lastValue)) {
       const first = sv.lastValue.length > 0 && typeof sv.lastValue[0] === "number" ? sv.lastValue[0] : null;
-      return { found: true, valueRaw: displayValue, numericValue: first, arrayValue: sv.lastValue, displayValue, valueType: sv.valueType, status: "ok", lastUpdateMs: sv.lastUpdateMs, sourceName };
+      return { found: true, valueRaw: displayValue, numericValue: first, arrayValue: sv.lastValue, displayValue, valueType: sv.valueType, status: "ok", lastUpdateMs: sv.lastUpdateMs, sourceName, shape: sv.shape };
     }
-    return { found: true, valueRaw: displayValue, numericValue: null, displayValue, valueType: sv.valueType, status: sv.lastValue != null ? "ok" : "no_data", lastUpdateMs: sv.lastUpdateMs, sourceName };
+    return { found: true, valueRaw: displayValue, numericValue: null, displayValue, valueType: sv.valueType, status: sv.lastValue != null ? "ok" : "no_data", lastUpdateMs: sv.lastUpdateMs, sourceName, shape: sv.shape };
   }
 
   function getBindingRuntimeValue(binding: WidgetBinding): BindingResult {
@@ -5721,6 +5864,51 @@ function App() {
   }
   _bindingResolverRef.current = getBindingRuntimeValue;
 
+  // ── Dashboard runtime vars (merge stream + GDB watch for widgets) ────
+  const streamVirtualWatchVars = useMemo(() => {
+    return Object.values(streamVariables).map((sv) => ({
+      id: sv.key,
+      expression: sv.key,
+      enabled: true,
+      value_type: sv.valueType,
+      value: sv.lastDisplayValue ?? formatStreamDisplayValue(sv.lastValue),
+      last_update_ms: sv.lastUpdateMs ?? null,
+      success_count: sv.sampleCount ?? 0,
+      error_count: 0,
+      stale: sv.stale,
+    } satisfies WatchVariable));
+  }, [streamVariables, _streamDataVersion]);
+
+  const dashboardRuntimeVars = useMemo(() => {
+    return [...watchVars, ...streamVirtualWatchVars];
+  }, [watchVars, streamVirtualWatchVars]);
+
+  const dashboardRuntimeHistoryRef = useRef<WatchHistoryMap>({});
+  dashboardRuntimeHistoryRef.current = {
+    ...watchHistoryRef.current,
+    ...streamHistoryRef.current,
+  };
+
+  const dashboardRuntimeVisibleIds = useMemo(() => {
+    const next: Record<string, boolean> = { ...chartVisibleIds };
+    for (const sv of Object.values(streamVariables)) {
+      if (next[sv.key] === undefined) next[sv.key] = true;
+    }
+    return next;
+  }, [chartVisibleIds, streamVariables, _streamDataVersion]);
+
+  const dashboardRuntimePlotConfig = useMemo(() => {
+    const next: Record<string, PlotChannelConfig> = { ...plotChannelConfig };
+    let idx = 0;
+    for (const sv of Object.values(streamVariables)) {
+      if (!next[sv.key]) {
+        next[sv.key] = { visible: true, color: CHART_COLORS[idx % CHART_COLORS.length], lineWidth: 1.5, yMode: "auto", yScale: 1 };
+      }
+      idx++;
+    }
+    return next;
+  }, [plotChannelConfig, streamVariables, _streamDataVersion]);
+
   // Serial event listeners
   useEffect(() => {
     let unlistenRx: (() => void) | undefined;
@@ -5728,11 +5916,21 @@ function App() {
     listen<SerialRxEvent>("serial-rx", (e) => { handleSerialRx(e.payload); }).then(fn => { unlistenRx = fn; });
     listen("serial-status-updated", () => refreshSerialStatus()).then(fn => { unlistenStatus = fn; });
     return () => { unlistenRx?.(); unlistenStatus?.(); };
-  }, [serialTerminalPaused, serialDecoderMode]);
+  }, []);
+  // Cleanup flush timer on unmount
+  useEffect(() => {
+    return () => {
+      if (serialUiFlushTimerRef.current != null) {
+        clearTimeout(serialUiFlushTimerRef.current);
+        serialUiFlushTimerRef.current = null;
+      }
+    };
+  }, []);
 
   function renderSerialTerminalPanel(opts?: { compact?: boolean }) {
     const isCompact = opts?.compact;
-    const recentLines = isCompact ? serialTerminalLines.slice(-60) : serialTerminalLines;
+    const SERIAL_TERMINAL_RENDER_LIMIT = 300;
+    const recentLines = isCompact ? serialTerminalLines.slice(-60) : serialTerminalLines.slice(-SERIAL_TERMINAL_RENDER_LIMIT);
     return (
       <div className={`serial-terminal${isCompact ? " serial-terminal-compact" : ""}`}>
         <div className="serial-terminal-header">
@@ -6364,14 +6562,27 @@ function App() {
               </div>
               <div className="panel-row">
                 <button className="serial-primary-button btn-secondary" onClick={injectDemoSerialData}>{t.injectDemoData}</button>
+                <button className="serial-primary-button btn-secondary" onClick={() => confirmAndClearStreamData(false)}>{t.clearStreamVariables}</button>
+                <button className="serial-small-button btn-secondary" onClick={() => confirmAndClearStreamData(true)}>{t.clearStreamAndTerminal}</button>
               </div>
               <div style={{fontSize:12,color:"var(--muted)",marginTop:6}}>
                 {language === "zh" ? "原始终端也显示在下方，可打开底部完整控制台。" : "Raw terminal is shown below. You can also open the full bottom console."}
                 {" "}<button className="serial-small-button" style={{display:"inline"}} onClick={()=>{setLogTab("serial");setShowLogs(true);}}>{t.openFullConsole}</button>
               </div>
             </div>
-            <div className="panel"><h3 className="panel-title">{t.rawTerminal}</h3>
-              {renderSerialTerminalPanel({ compact: true })}
+            <div className="panel serial-terminal-hint-panel">
+              <h3 className="panel-title">{t.rawTerminal}</h3>
+              <p className="panel-hint" style={{fontSize:12,color:"var(--muted)",margin:"4px 0 8px"}}>
+                {language === "zh"
+                  ? "原始串口数据仅在底部控制台显示，避免重复渲染导致卡顿。"
+                  : "Raw serial data is shown only in the bottom console to avoid duplicate rendering."}
+              </p>
+              <div className="panel-status-row" style={{fontSize:12,color:"var(--muted)",display:"flex",gap:12,marginBottom:8}}>
+                <span>{t.rxBytes}: {serialStatus.rxBytes}</span>
+                <span>{t.txBytes}: {serialStatus.txBytes}</span>
+                <span>{t.decoder}: {serialDecoderMode}</span>
+              </div>
+              <button className="serial-primary-button" onClick={() => { setLogTab("serial"); setShowLogs(true); }}>{t.openFullConsole}</button>
             </div>
             <div className="panel">
               {Object.keys(streamVariables).length === 0 ? (
@@ -6395,8 +6606,11 @@ function App() {
               )}
             </div>
             <div className="panel">
-              <div style={{fontSize:12,color:"var(--muted)"}}>
-                {t.decoder}: {serialDecoderMode} · {t.streamVarCount}: {Object.keys(streamVariables).length}
+              <div style={{fontSize:12,color:"var(--muted)",display:"flex",alignItems:"center",gap:8}}>
+                <span>{t.decoder}: {serialDecoderMode} · {t.streamVarCount}: {Object.keys(streamVariables).length}</span>
+                {Object.keys(streamVariables).length > 0 && (
+                  <button className="serial-small-button btn-secondary" onClick={() => confirmAndClearStreamData(false)}>{t.clearStreamVariables}</button>
+                )}
               </div>
             </div>
           </>)}
@@ -6469,11 +6683,11 @@ function App() {
                   >
                     <div className="dashboard-widget-header" onPointerDown={(e) => beginWidgetMove(e, widget)}>
                       <span className="dashboard-widget-title">{widget.title}</span>
-                      {(() => { const s = getWidgetBindingSummary(widget, watchVars); return <span className={`widget-binding-status ${s.status}`} title={s.label}>{s.label}</span>; })()}
+                      {(() => { const s = getWidgetBindingSummary(widget, dashboardRuntimeVars); return <span className={`widget-binding-status ${s.status}`} title={s.label}>{s.label}</span>; })()}
                       <span className="dashboard-widget-type-badge">{widget.type}</span>
                     </div>
                     <div className="dashboard-widget-body">
-                      {renderDashboardWidget(widget, watchVars, watchHistoryRef, chartVisibleIds, plotChannelConfig, chartWindowSec, chartVersion, autoScaleY, chartYZoom, plotYScaleMode, plotXMode, selectedWatchId, language, sessionMarkers)}
+                      {renderDashboardWidget(widget, dashboardRuntimeVars, dashboardRuntimeHistoryRef, dashboardRuntimeVisibleIds, dashboardRuntimePlotConfig, chartWindowSec, chartVersion + _streamDataVersion, autoScaleY, chartYZoom, plotYScaleMode, plotXMode, selectedWatchId, language, sessionMarkers)}
                     </div>
                     <div className="dashboard-widget-resize-handle" onPointerDown={(e) => beginWidgetResize(e, widget)} />
                   </div>
