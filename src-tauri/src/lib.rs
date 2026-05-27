@@ -3693,9 +3693,14 @@ fn is_c_keyword(s: &str) -> bool {
 fn extract_last_identifier(decl: &str) -> String {
     // Remove trailing semicolons, braces, and initialization
     let s = decl.trim().trim_end_matches(';').trim();
+    // Remove leading } for nested struct closing lines like "} nested;" or "} nested[2];"
+    let s = if s.starts_with('}') {
+        s[1..].trim()
+    } else {
+        s
+    };
     // Remove = ... initialization
     let s = if let Some(eq_pos) = s.rfind('=') {
-        // Make sure it's not inside a brace or bracket
         let before_eq = &s[..eq_pos];
         if !before_eq.contains('{') && !before_eq.contains('[') {
             before_eq.trim()
@@ -4086,7 +4091,7 @@ fn parse_struct_children(ptype_text: &str, parent_expr: &str) -> Vec<GdbExpressi
         // Determine expandability: arrays and structs are expandable
         let lower = line.to_lowercase();
         let is_array_field = line.contains('[');
-        let is_struct_field = lower.starts_with("struct ") || lower.starts_with("union ") || lower.starts_with("class ");
+        let is_struct_field = lower.starts_with("struct ") || lower.starts_with("union ") || lower.starts_with("class ") || line.starts_with('}');
 
         let (vt, drawable, expandable) = if is_array_field || is_struct_field {
             (None, false, true)
@@ -4151,17 +4156,20 @@ fn parse_top_level_array_type(ptype_text: &str) -> Option<usize> {
 
 fn parse_ptype_children(raw_ptype: &str, parent_expr: &str, max_array: usize) -> Vec<GdbExpressionChild> {
     let ptype_text = decode_gdb_console_text(raw_ptype);
+    parse_ptype_children_from_text(&ptype_text, parent_expr, max_array)
+}
 
-    // 1. If contains top-level struct/union/class braces, parse as struct
-    if has_top_level_braces(&ptype_text) {
-        return parse_struct_children(&ptype_text, parent_expr);
+fn parse_ptype_children_from_text(ptype_text: &str, parent_expr: &str, max_array: usize) -> Vec<GdbExpressionChild> {
+    let text = ptype_text.trim();
+    if text.is_empty() {
+        return vec![];
     }
-
-    // 2. Otherwise if top-level type is an array, parse as array
-    if let Some(len) = parse_top_level_array_type(&ptype_text) {
+    if has_top_level_braces(text) {
+        return parse_struct_children(text, parent_expr);
+    }
+    if let Some(len) = parse_top_level_array_type(text) {
         return parse_array_children(parent_expr, len, max_array);
     }
-
     vec![]
 }
 
@@ -4423,9 +4431,13 @@ fn offline_gdb_expand_expression(req: OfflineExpandRequest) -> Result<GdbExpandE
     let cmd = format!("ptype {}", req.expression);
     let raw_ptype = run_offline_gdb_batch(gdb_exe, &req.elf_path, &["set pagination off", &cmd], 15)?;
     let decoded = decode_gdb_console_text(&raw_ptype);
-    let cleaned = decoded.trim().to_string();
+    let cleaned = if decoded.trim().is_empty() {
+        raw_ptype.clone()
+    } else {
+        decoded.trim().to_string()
+    };
     let type_name = parse_gdb_type_from_console(&raw_ptype);
-    let children = parse_ptype_children(&cleaned, &req.expression, req.max_array_items.unwrap_or(16));
+    let children = parse_ptype_children_from_text(&cleaned, &req.expression, req.max_array_items.unwrap_or(16));
     Ok(GdbExpandExpressionResult {
         success: true, expression: req.expression.clone(), type_name, children, raw_ptype: cleaned, error: None,
     })

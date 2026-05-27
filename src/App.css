@@ -3313,11 +3313,31 @@ body.octolink-palette-dragging * { cursor: copy !important; }
 .inspector-section { border-bottom: 1px solid var(--border); }
 .inspector-section-header { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; cursor: pointer; user-select: none; -webkit-user-select: none; }
 .inspector-section-header:hover { background: var(--surface-3); }
-.inspector-section-title { font-size: 12px; font-weight: 600; color: var(--text); }
+.inspector-section-title { font-size: 12px; font-weight: 600; color: var(--text); padding: 6px 10px; }
 .inspector-section-arrow { font-size: 10px; color: var(--muted); transition: transform 0.15s; }
 .inspector-section-arrow.collapsed { transform: rotate(-90deg); }
 .inspector-section-body { padding: 6px 10px 10px; }
 .inspector-section-body.collapsed { display: none; }
+
+/* ── Widget Inspector Scrollable Panel ─────────────────────────────── */
+.widget-inspector-panel { display: flex; flex-direction: column; min-height: 0; height: 100%; overflow: hidden; }
+.widget-inspector-header { flex: 0 0 auto; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+.widget-inspector-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; padding-right: 4px; scrollbar-gutter: stable; }
+.widget-inspector-scroll::-webkit-scrollbar { width: 6px; }
+.widget-inspector-scroll::-webkit-scrollbar-thumb { background: rgba(180, 140, 90, 0.3); border-radius: 999px; }
+.widget-inspector-scroll::-webkit-scrollbar-thumb:hover { background: rgba(180, 140, 90, 0.5); }
+
+/* ── Widget Config Grid Fields ─────────────────────────────────────── */
+.widget-config-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; padding: 4px 10px 8px; }
+.widget-config-field { display: flex; flex-direction: column; gap: 3px; }
+.widget-config-field label { font-size: 11px; color: var(--muted); font-weight: 600; }
+.widget-config-field input, .widget-config-field select { height: 30px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); padding: 0 8px; font-size: 12px; }
+.widget-config-field input[type="color"] { height: 30px; padding: 2px 4px; cursor: pointer; }
+.widget-config-field input[type="checkbox"] { height: auto; width: auto; accent-color: var(--accent); }
+.widget-config-row { display: flex; align-items: center; gap: 8px; padding: 3px 10px; }
+.widget-config-row .label { font-size: 11px; color: var(--muted); font-weight: 600; min-width: 60px; flex-shrink: 0; }
+.widget-config-row input, .widget-config-row select { height: 30px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); padding: 0 8px; font-size: 12px; flex: 1; min-width: 0; }
+.widget-config-row input[type="checkbox"] { height: auto; width: auto; flex: 0; accent-color: var(--accent); }
 
 /* ── Data Source Item Compact ──────────────────────────────────────── */
 .data-source-item { padding: 5px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface-2); }
@@ -3371,4 +3391,55 @@ body.octolink-expr-dragging select,
   user-select: text !important;
   -webkit-user-select: text !important;
 }
+
+/* ── Workspace Title Chip ───────────────────────────────────────────── */
+.workspace-title-chip { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; padding: 2px 8px; border-radius: 4px; transition: background 0.15s; }
+.workspace-title-chip:hover { background: var(--surface-3); }
+.workspace-title-prefix { color: var(--muted); font-size: 0.85em; }
+.workspace-title-name { font-weight: 600; }
+.workspace-title-dirty { color: var(--accent); font-weight: 700; }
+
+/* ── Rename Workspace Modal ─────────────────────────────────────────── */
+/* ── Compact Modal Backdrop ─────────────────────────────────────────── */
+.compact-modal-backdrop { display: flex; align-items: center; justify-content: center; padding: 24px; }
+
+/* ── Rename Workspace Modal ─────────────────────────────────────────── */
+.rename-workspace-modal { width: min(520px, calc(100vw - 48px)); max-height: calc(100vh - 96px); background: var(--surface); border: 1px solid var(--border); border-radius: 18px; box-shadow: 0 24px 70px rgba(70, 55, 35, 0.28); padding: 20px 22px 18px; display: flex; flex-direction: column; gap: 16px; }
+.rename-workspace-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.rename-workspace-header h2 { margin: 0; font-size: 20px; line-height: 1.2; color: var(--text); }
+.modal-close-button { width: 30px; height: 30px; border: none; border-radius: 8px; background: transparent; color: var(--muted); font-size: 22px; line-height: 1; cursor: pointer; }
+.modal-close-button:hover { background: var(--surface-2); color: var(--text); }
+.rename-workspace-field { display: grid; grid-template-columns: 86px minmax(0, 1fr); gap: 12px; align-items: center; }
+.rename-workspace-field span { font-size: 13px; font-weight: 600; color: var(--muted); }
+.rename-workspace-input { height: 42px; border: 1px solid var(--accent); border-radius: 10px; padding: 0 12px; font-size: 14px; background: var(--surface); color: var(--text); outline: none; box-shadow: 0 0 0 3px var(--accent-soft); }
+.rename-workspace-hint { font-size: 12px; line-height: 1.5; color: var(--muted); background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+.rename-workspace-actions { display: flex; justify-content: flex-end; gap: 10px; }
+.rename-workspace-actions button { min-width: 82px; height: 38px; border-radius: 9px; font-size: 13px; font-weight: 600; }
+@media (max-width: 560px) { .rename-workspace-field { grid-template-columns: 1fr; gap: 6px; } .rename-workspace-actions { flex-direction: column-reverse; } .rename-workspace-actions button { width: 100%; } }
+
+/* ── Menu Dropdown Hint ─────────────────────────────────────────────── */
+.menu-dropdown-hint { font-size: 11px; color: var(--muted); padding: 4px 12px; }
+
+/* ── Compact Panel Polish ───────────────────────────────────────────── */
+.side-panel-body { gap: 8px; }
+.side-panel-body .panel { margin-bottom: 0; }
+.panel-title { font-size: 12px; margin-bottom: 6px; }
+.panel-label { margin-bottom: 4px; }
+.panel-row { margin-bottom: 4px; }
+
+/* ── Watch Quick Controls ───────────────────────────────────────────── */
+.watch-quickbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 14px; border-bottom: 1px solid var(--border); background: rgba(255, 248, 235, 0.82); backdrop-filter: blur(8px); }
+.watch-quickbar-left { display: flex; align-items: center; gap: 8px; min-width: 180px; }
+.watch-quickbar-title { font-weight: 700; font-size: 13px; }
+.watch-status-pill { font-size: 11px; border-radius: 999px; padding: 3px 8px; border: 1px solid var(--border); color: var(--muted); }
+.watch-status-pill.running { background: #dcfce7; color: #15803d; border-color: #bbf7d0; }
+.watch-status-pill.stopped { background: var(--surface-2); }
+.watch-quickbar-stat { font-size: 11px; color: var(--muted); }
+.watch-quickbar-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.watch-quick-add-input { width: 220px; height: 32px; border: 1px solid var(--border); border-radius: 8px; padding: 0 10px; background: var(--surface); }
+.watch-quick-type-select { height: 32px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.watch-quickbar button { height: 32px; border-radius: 8px; padding: 0 10px; font-size: 12px; }
+.watch-quick-interval { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }
+.watch-quick-interval input { width: 72px; height: 32px; }
+@media (max-width: 1100px) { .watch-quickbar { align-items: stretch; flex-direction: column; } .watch-quickbar-actions { justify-content: flex-start; } .watch-quick-add-input { width: 100%; min-width: 180px; } }
 }
