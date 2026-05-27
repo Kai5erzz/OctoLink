@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
@@ -4279,6 +4280,7 @@ fn run_offline_gdb_batch_out(gdb_exe: &str, elf_path: &str, gdb_commands: &[&str
             Ok(None) => {
                 if start.elapsed() > timeout {
                     let _ = child.kill();
+                    let _ = timed_out; // suppress unused warning
                     timed_out = true;
                     // Wait for kill to finalize
                     let _ = child.wait();
@@ -4478,7 +4480,7 @@ fn offline_nm_list_variables(req: OfflineNmListRequest) -> Result<GdbListVariabl
         if line.is_empty() { continue; }
         let parts: Vec<&str> = line.splitn(3, ' ').collect();
         if parts.len() < 2 { continue; }
-        let (addr, sym_type, name) = if parts.len() == 2 { (parts[0], "", parts[1]) } else { (parts[0], parts[1], parts[2]) };
+        let (_addr, sym_type, name) = if parts.len() == 2 { (parts[0], "", parts[1]) } else { (parts[0], parts[1], parts[2]) };
         let name = name.trim();
         if name.is_empty() || name.starts_with("__") || name.starts_with("_e") || name.starts_with("_s") { continue; }
         let s_type = sym_type.trim().to_uppercase();
@@ -4897,6 +4899,295 @@ fn offline_expand_expression(
     })
 }
 
+// ── Serial Port Management ─────────────────────────────────────────────────
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SerialPortInfoDto {
+    port_name: String,
+    port_type: String,
+    manufacturer: Option<String>,
+    product: Option<String>,
+    serial_number: Option<String>,
+    vid: Option<u16>,
+    pid: Option<u16>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SerialOpenRequest {
+    port_name: String,
+    baud_rate: u32,
+    data_bits: Option<u8>,
+    stop_bits: Option<u8>,
+    parity: Option<String>,
+    flow_control: Option<String>,
+    timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SerialWriteRequest {
+    data: Vec<u8>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SerialStatus {
+    open: bool,
+    port_name: Option<String>,
+    baud_rate: Option<u32>,
+    rx_bytes: u64,
+    tx_bytes: u64,
+    last_error: Option<String>,
+    message: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SerialRxEvent {
+    port_name: String,
+    bytes: Vec<u8>,
+    text_lossy: String,
+    timestamp_ms: u128,
+}
+
+struct SerialPortState {
+    writer: Mutex<Option<Box<dyn serialport::SerialPort>>>,
+    running: Arc<AtomicBool>,
+    port_name: Mutex<Option<String>>,
+    baud_rate: Mutex<Option<u32>>,
+    rx_bytes: Arc<Mutex<u64>>,
+    tx_bytes: Arc<Mutex<u64>>,
+    last_error: Arc<Mutex<Option<String>>>,
+}
+
+fn map_data_bits(bits: u8) -> serialport::DataBits {
+    match bits {
+        5 => serialport::DataBits::Five,
+        6 => serialport::DataBits::Six,
+        7 => serialport::DataBits::Seven,
+        _ => serialport::DataBits::Eight,
+    }
+}
+
+fn map_stop_bits(bits: u8) -> serialport::StopBits {
+    match bits {
+        2 => serialport::StopBits::Two,
+        _ => serialport::StopBits::One,
+    }
+}
+
+fn map_parity(p: &str) -> serialport::Parity {
+    match p.to_lowercase().as_str() {
+        "even" => serialport::Parity::Even,
+        "odd" => serialport::Parity::Odd,
+        _ => serialport::Parity::None,
+    }
+}
+
+fn map_flow_control(fc: &str) -> serialport::FlowControl {
+    match fc.to_lowercase().as_str() {
+        "software" => serialport::FlowControl::Software,
+        "hardware" => serialport::FlowControl::Hardware,
+        _ => serialport::FlowControl::None,
+    }
+}
+
+fn make_serial_status(state: &SerialPortState) -> SerialStatus {
+    let port_name = state.port_name.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let baud_rate = *state.baud_rate.lock().unwrap_or_else(|e| e.into_inner());
+    let rx_bytes = *state.rx_bytes.lock().unwrap_or_else(|e| e.into_inner());
+    let tx_bytes = *state.tx_bytes.lock().unwrap_or_else(|e| e.into_inner());
+    let last_error = state.last_error.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let running = state.running.load(Ordering::SeqCst);
+    let message = if running {
+        format!("Serial port {} open at {} baud", port_name.as_deref().unwrap_or("?"), baud_rate.unwrap_or(0))
+    } else {
+        "Serial port closed".to_string()
+    };
+    SerialStatus { open: running, port_name, baud_rate, rx_bytes, tx_bytes, last_error, message }
+}
+
+#[tauri::command]
+fn list_serial_ports() -> Result<Vec<SerialPortInfoDto>, String> {
+    let ports = serialport::available_ports().map_err(|e| e.to_string())?;
+    Ok(ports.into_iter().map(|p| {
+        let port_type = match &p.port_type {
+            serialport::SerialPortType::UsbPort(info) => {
+                SerialPortInfoDto {
+                    port_name: p.port_name.clone(),
+                    port_type: "usb".to_string(),
+                    manufacturer: info.manufacturer.clone(),
+                    product: info.product.clone(),
+                    serial_number: info.serial_number.clone(),
+                    vid: Some(info.vid),
+                    pid: Some(info.pid),
+                }
+            }
+            serialport::SerialPortType::BluetoothPort => SerialPortInfoDto {
+                port_name: p.port_name.clone(),
+                port_type: "bluetooth".to_string(),
+                manufacturer: None, product: None, serial_number: None, vid: None, pid: None,
+            },
+            serialport::SerialPortType::PciPort => SerialPortInfoDto {
+                port_name: p.port_name.clone(),
+                port_type: "pci".to_string(),
+                manufacturer: None, product: None, serial_number: None, vid: None, pid: None,
+            },
+            _ => SerialPortInfoDto {
+                port_name: p.port_name.clone(),
+                port_type: "unknown".to_string(),
+                manufacturer: None, product: None, serial_number: None, vid: None, pid: None,
+            },
+        };
+        port_type
+    }).collect())
+}
+
+#[tauri::command]
+fn open_serial(
+    request: SerialOpenRequest,
+    app: AppHandle,
+    state: tauri::State<'_, SerialPortState>,
+) -> Result<SerialStatus, String> {
+    // Close existing port first
+    {
+        let mut w = state.writer.lock().map_err(|e| e.to_string())?;
+        *w = None;
+    }
+    state.running.store(false, Ordering::SeqCst);
+    // Give old reader thread time to exit
+    std::thread::sleep(Duration::from_millis(80));
+
+    // Reset counters for new session
+    if let Ok(mut rx) = state.rx_bytes.lock() { *rx = 0; }
+    if let Ok(mut tx) = state.tx_bytes.lock() { *tx = 0; }
+    if let Ok(mut le) = state.last_error.lock() { *le = None; }
+
+    let data_bits = map_data_bits(request.data_bits.unwrap_or(8));
+    let stop_bits = map_stop_bits(request.stop_bits.unwrap_or(1));
+    let parity = map_parity(&request.parity.as_deref().unwrap_or("none"));
+    let flow_control = map_flow_control(&request.flow_control.as_deref().unwrap_or("none"));
+    let timeout = Duration::from_millis(request.timeout_ms.unwrap_or(50));
+
+    let port = serialport::new(&request.port_name, request.baud_rate)
+        .data_bits(data_bits)
+        .stop_bits(stop_bits)
+        .parity(parity)
+        .flow_control(flow_control)
+        .timeout(timeout)
+        .open()
+        .map_err(|e| format!("Failed to open {}: {}", request.port_name, e))?;
+
+    let mut reader_port = port.try_clone().map_err(|e| format!("Failed to clone port: {}", e))?;
+
+    {
+        let mut w = state.writer.lock().map_err(|e| e.to_string())?;
+        *w = Some(port);
+    }
+    {
+        let mut pn = state.port_name.lock().map_err(|e| e.to_string())?;
+        *pn = Some(request.port_name.clone());
+    }
+    {
+        let mut br = state.baud_rate.lock().map_err(|e| e.to_string())?;
+        *br = Some(request.baud_rate);
+    }
+    state.running.store(true, Ordering::SeqCst);
+
+    let running_flag = Arc::clone(&state.running);
+    let rx_bytes_shared = Arc::clone(&state.rx_bytes);
+    let last_error_shared = Arc::clone(&state.last_error);
+    let app_clone = app.clone();
+    let port_name_clone = request.port_name.clone();
+
+    std::thread::spawn(move || {
+        let mut buf = vec![0u8; 4096];
+        loop {
+            if !running_flag.load(Ordering::SeqCst) {
+                break;
+            }
+            match reader_port.read(&mut buf) {
+                Ok(0) => {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+                Ok(n) => {
+                    let bytes = buf[..n].to_vec();
+                    let text_lossy = String::from_utf8_lossy(&bytes).to_string();
+                    if let Ok(mut rx) = rx_bytes_shared.lock() {
+                        *rx += n as u64;
+                    }
+                    let _ = app_clone.emit("serial-rx", SerialRxEvent {
+                        port_name: port_name_clone.clone(),
+                        bytes: bytes.clone(),
+                        text_lossy,
+                        timestamp_ms: timestamp_ms(),
+                    });
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::TimedOut || e.kind() == std::io::ErrorKind::WouldBlock => {
+                    continue;
+                }
+                Err(e) => {
+                    if let Ok(mut le) = last_error_shared.lock() { *le = Some(e.to_string()); }
+                    let _ = app_clone.emit("serial-status-updated", &());
+                    break;
+                }
+            }
+        }
+    });
+
+    let _ = app.emit("serial-status-updated", &());
+    Ok(make_serial_status(&state))
+}
+
+#[tauri::command]
+fn close_serial(state: tauri::State<'_, SerialPortState>) -> Result<SerialStatus, String> {
+    state.running.store(false, Ordering::SeqCst);
+    {
+        let mut w = state.writer.lock().map_err(|e| e.to_string())?;
+        *w = None;
+    }
+    {
+        let mut pn = state.port_name.lock().map_err(|e| e.to_string())?;
+        *pn = None;
+    }
+    {
+        let mut br = state.baud_rate.lock().map_err(|e| e.to_string())?;
+        *br = None;
+    }
+    Ok(make_serial_status(&state))
+}
+
+#[tauri::command]
+fn get_serial_status(state: tauri::State<'_, SerialPortState>) -> Result<SerialStatus, String> {
+    Ok(make_serial_status(&state))
+}
+
+#[tauri::command]
+fn write_serial(
+    request: SerialWriteRequest,
+    state: tauri::State<'_, SerialPortState>,
+) -> Result<SerialStatus, String> {
+    let mut w = state.writer.lock().map_err(|e| e.to_string())?;
+    let writer = w.as_mut().ok_or("Serial port is not open".to_string())?;
+    writer.write_all(&request.data).map_err(|e| format!("Write error: {}", e))?;
+    writer.flush().map_err(|e| format!("Flush error: {}", e))?;
+    if let Ok(mut tx) = state.tx_bytes.lock() {
+        *tx += request.data.len() as u64;
+    }
+    Ok(make_serial_status(&state))
+}
+
+#[tauri::command]
+fn clear_serial_counters(state: tauri::State<'_, SerialPortState>) -> Result<SerialStatus, String> {
+    if let Ok(mut rx) = state.rx_bytes.lock() { *rx = 0; }
+    if let Ok(mut tx) = state.tx_bytes.lock() { *tx = 0; }
+    if let Ok(mut le) = state.last_error.lock() { *le = None; }
+    Ok(make_serial_status(&state))
+}
+
 // ── App Entry ───────────────────────────────────────────────────────────────
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -4944,6 +5235,15 @@ pub fn run() {
             source_count: Mutex::new(0),
             variable_count: Mutex::new(0),
         })
+        .manage(SerialPortState {
+            writer: Mutex::new(None),
+            running: Arc::new(AtomicBool::new(false)),
+            port_name: Mutex::new(None),
+            baud_rate: Mutex::new(None),
+            rx_bytes: Arc::new(Mutex::new(0)),
+            tx_bytes: Arc::new(Mutex::new(0)),
+            last_error: Arc::new(Mutex::new(None)),
+        })
         .invoke_handler(tauri::generate_handler![
             get_backend_status,
             check_toolchain,
@@ -4989,7 +5289,13 @@ pub fn run() {
             offline_gdb_list_variables,
             offline_gdb_query_type,
             offline_gdb_expand_expression,
-            offline_nm_list_variables
+            offline_nm_list_variables,
+            list_serial_ports,
+            open_serial,
+            close_serial,
+            get_serial_status,
+            write_serial,
+            clear_serial_counters
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

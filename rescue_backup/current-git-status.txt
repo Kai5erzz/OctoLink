@@ -1,0 +1,14 @@
+On branch main
+Changes not staged for commit:
+  (use "git add <file>..." to update what will be committed)
+  (use "git restore <file>..." to discard changes in working directory)
+	modified:   src-tauri/Cargo.toml
+	modified:   src-tauri/src/lib.rs
+	modified:   src/App.css
+	modified:   src/App.tsx
+
+Untracked files:
+  (use "git add <file>..." to include in what will be committed)
+	rescue_backup/
+
+no changes added to commit (use "git add" and/or "git commit -a")

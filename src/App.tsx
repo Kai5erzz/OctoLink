@@ -225,6 +225,18 @@ type WatchHistoryMap = Record<string, WatchSamplePoint[]>;
 
 interface SessionMarker { id: string; t: number; label: string; sessionId?: number; }
 
+// ── Stream / Serial types ──────────────────────────────────────────────────
+
+type StreamDecoderMode = "raw" | "line_kv" | "json_lines" | "octolink_binary";
+type LogTab = "gdb" | "openocd" | "serial";
+
+interface SerialPortInfo { portName: string; portType: string; manufacturer?: string | null; product?: string | null; serialNumber?: string | null; vid?: number | null; pid?: number | null; }
+interface SerialStatus { open: boolean; portName?: string | null; baudRate?: number | null; rxBytes: number; txBytes: number; lastError?: string | null; message: string; }
+interface SerialRxEvent { portName: string; bytes: number[]; textLossy: string; timestampMs: number; }
+interface SerialTerminalLine { id: string; t: number; direction: "rx"|"tx"|"system"; text: string; hex: string; bytes: number[]; }
+interface StreamVariable { key: string; varId?: number; name: string; displayName?: string; valueType: WatchVariable["value_type"]; source: "serial"; unit?: string; shape?: number[]; lastRaw?: string | null; lastValue?: number | string | number[] | null; lastDisplayValue?: string; lastUpdateMs?: number | null; sampleCount: number; stale?: boolean; }
+interface StreamSamplePoint { t: number; value: number; raw: string; source: "serial"; }
+
 // ── Dashboard Canvas types ───────────────────────────────────────────────
 
 type DashboardWidgetType = "live_plot" | "numeric_card" | "bitfield" | "bar_array" | "matrix" | "status_led" | "raw_text";
@@ -266,6 +278,7 @@ interface OctoLinkWorkspace {
   watch: { mode: string; intervalMs: number; variables: Array<{ expression: string; valueType: string; enabled: boolean; plotVisible: boolean; color?: string; lineWidth?: number; yMode?: string; yMin?: number; yMax?: number; yScale?: number }> };
   plot: { windowSec: number; yZoom: number; autoScaleY: boolean; yScaleMode: string; xMode: string };
   dashboard: DashboardCanvas;
+  stream?: { serial: { portName: string; baudRate: number; dataBits: number; stopBits: number; parity: string; flowControl: string; decoderMode: StreamDecoderMode; terminalViewMode?: "text"|"hex"|"mixed"; appendNewline?: "none"|"lf"|"crlf" }; variables: Array<{ key: string; varId?: number; name: string; displayName?: string; valueType: WatchVariable["value_type"]; unit?: string; shape?: number[] }> };
   ui: { language: "zh"|"en"; showLogs: boolean; logTab: string; activeLeftTab?: string; dashboardMode?: string; leftPanelWidth?: number; rightPanelWidth?: number; consoleHeight?: number };
 }
 
@@ -1092,26 +1105,27 @@ function LivePlotCanvas({
 
 // ── Dashboard Widget Components ──────────────────────────────────────────
 
-function NumericCardWidget({ widget, watchVars }: { widget: DashboardWidget; watchVars: WatchVariable[] }) {
+function NumericCardWidget({ widget }: { widget: DashboardWidget }) {
   const binding = widget.bindings[0];
-  const wv = binding ? watchVars.find((v) => v.expression === binding.expression) : null;
   const prec = (widget.config.precision as number) ?? 3;
   const unit = (widget.config.unit as string) || "";
   if (!binding || !binding.expression) return <div className="numeric-card-empty">No binding</div>;
-  if (!wv) return <div className="numeric-card-empty">Missing in Watch</div>;
-  const sClass = wv.stale ? "badge-stale" : wv.error ? "badge-missing" : "badge-ok";
+  const r = resolveBinding(binding);
+  if (!r.found) return <div className="numeric-card-empty">Missing Source</div>;
+  if (r.valueRaw == null && r.numericValue == null) return <div className="numeric-card-empty">No Data</div>;
+  const displayNum = r.numericValue;
+  const sClass = r.status === "stale" ? "badge-stale" : r.status === "error" ? "badge-missing" : "badge-ok";
   return (
     <div className="numeric-card-widget">
-      <div className="numeric-card-value">{wv.value != null ? (typeof wv.value === "number" ? (wv.value as number).toFixed(prec) : String(wv.value)) : "—"}{unit}</div>
+      <div className="numeric-card-value">{displayNum != null ? displayNum.toFixed(prec) : (r.displayValue ?? r.valueRaw ?? "—")}{unit}</div>
       <div className="numeric-card-meta" title={binding.expression}>{binding.label || binding.expression}</div>
-      <span className={`badge ${sClass}`} style={{fontSize:"0.7em"}}>{wv.stale ? "STALE" : wv.error ? "ERR" : "OK"}</span>
+      <span className={`badge ${sClass}`} style={{fontSize:"0.7em"}}>{r.status === "stale" ? "STALE" : r.status === "error" ? "ERR" : "OK"}</span>
     </div>
   );
 }
 
-function BitfieldWidget({ widget, watchVars }: { widget: DashboardWidget; watchVars: WatchVariable[] }) {
+function BitfieldWidget({ widget }: { widget: DashboardWidget }) {
   const binding = widget.bindings[0];
-  const wv = binding ? watchVars.find((v) => v.expression === binding.expression) : null;
   const bits = (widget.config.bits as number) || 32;
   const layout = (widget.config.layout as string) || "row";
   const cols = (widget.config.cols as number) || bits;
@@ -1119,12 +1133,12 @@ function BitfieldWidget({ widget, watchVars }: { widget: DashboardWidget; watchV
   const labels = (widget.config.labels as Record<string, string>) || {};
   const activeColor = (widget.config.activeColor as string) || "#d97706";
   const inactiveColor = (widget.config.inactiveColor as string) || "#eee7da";
+  if (!binding || !binding.expression) return <div className="numeric-card-empty">No binding</div>;
+  const r = resolveBinding(binding);
   let val = 0;
-  if (wv?.value != null) {
-    const n = Number(wv.value);
-    if (Number.isFinite(n)) val = Math.abs(Math.round(n));
-  } else if (!wv) return <div className="numeric-card-empty">No binding</div>;
-  else return <div className="numeric-card-empty">No data</div>;
+  if (r.numericValue != null) { val = Math.abs(Math.round(r.numericValue)); }
+  else if (!r.found) return <div className="numeric-card-empty">Missing Source</div>;
+  else return <div className="numeric-card-empty">No Data</div>;
 
   const bitIndices: number[] = [];
   for (let i = 0; i < bits; i++) bitIndices.push(msbFirst ? bits - 1 - i : i);
@@ -1148,7 +1162,7 @@ function BitfieldWidget({ widget, watchVars }: { widget: DashboardWidget; watchV
   );
 }
 
-function BarArrayWidget({ widget, watchVars }: { widget: DashboardWidget; watchVars: WatchVariable[] }) {
+function BarArrayWidget({ widget }: { widget: DashboardWidget }) {
   const min = (widget.config.min as number) ?? 0;
   const max = (widget.config.max as number) ?? 4095;
   const showValues = (widget.config.showValues as boolean) ?? true;
@@ -1156,12 +1170,11 @@ function BarArrayWidget({ widget, watchVars }: { widget: DashboardWidget; watchV
   return (
     <div className="bar-array-widget">
       {widget.bindings.map((b, i) => {
-        const wv = watchVars.find((v) => v.expression === b.expression);
-        const val = wv?.value != null ? Number(wv.value) : NaN;
+        const val = resolveNumeric(b);
         const pct = Number.isFinite(val) ? Math.max(0, Math.min(100, ((val - min) / range) * 100)) : 0;
         return (
           <div key={i} className="bar-array-item">
-            <div className="bar-array-label" title={b.expression}>{b.expression.split(".").pop() || b.expression}</div>
+            <div className="bar-array-label" title={b.expression}>{b.label || b.expression.split(".").pop() || b.expression}</div>
             <div className="bar-array-track">
               <div className="bar-array-fill" style={{ width: `${pct}%` }} />
             </div>
@@ -1174,7 +1187,7 @@ function BarArrayWidget({ widget, watchVars }: { widget: DashboardWidget; watchV
   );
 }
 
-function MatrixWidget({ widget, watchVars }: { widget: DashboardWidget; watchVars: WatchVariable[] }) {
+function MatrixWidget({ widget }: { widget: DashboardWidget }) {
   const rows = (widget.config.rows as number) || 8;
   const cols = (widget.config.cols as number) || 8;
   const min = (widget.config.min as number) ?? 0;
@@ -1190,8 +1203,7 @@ function MatrixWidget({ widget, watchVars }: { widget: DashboardWidget; watchVar
       const idx = r * cols + c;
       const b = widget.bindings[idx];
       if (b) {
-        const wv = watchVars.find((v) => v.expression === b.expression);
-        const val = wv?.value != null ? Number(wv.value) : NaN;
+        const val = resolveNumeric(b);
         cells.push({ r, c, val, expr: b.expression });
       }
     }
@@ -1227,29 +1239,29 @@ function renderDashboardWidget(widget: DashboardWidget, watchVars: WatchVariable
     case "live_plot":
       return <LivePlotCanvas watchVars={watchVars.filter(v => widget.bindings.length === 0 || widget.bindings.some(b => b.expression === v.expression))} historyRef={historyRef} visibleIds={visibleIds} plotChannelCfg={plotChannelCfg} windowSec={windowSec} version={chartVersion} autoScale={autoScaleY} yZoom={chartYZoom} yScaleMode={plotYScaleMode} plotXMode={plotXMode} selectedWatchId={selectedWatchId} lang={lang} markers={markers} emptyMessage="No data" />;
     case "numeric_card":
-      return <NumericCardWidget widget={widget} watchVars={watchVars} />;
+      return <NumericCardWidget widget={widget} />;
     case "bitfield":
-      return <BitfieldWidget widget={widget} watchVars={watchVars} />;
+      return <BitfieldWidget widget={widget} />;
     case "bar_array":
-      return <BarArrayWidget widget={widget} watchVars={watchVars} />;
+      return <BarArrayWidget widget={widget} />;
     case "matrix":
-      return <MatrixWidget widget={widget} watchVars={watchVars} />;
+      return <MatrixWidget widget={widget} />;
     case "status_led":
-      return <StatusLedWidget widget={widget} watchVars={watchVars} />;
+      return <StatusLedWidget widget={widget} />;
     case "raw_text":
-      return <RawTextWidget widget={widget} watchVars={watchVars} />;
+      return <RawTextWidget widget={widget} />;
     default:
       return <div className="numeric-card-empty">Unknown widget: {widget.type}</div>;
   }
 }
 
 // ── Status LED Widget ──────────────────────────────────────────────────
-function StatusLedWidget({ widget, watchVars }: { widget: DashboardWidget; watchVars: WatchVariable[] }) {
+function StatusLedWidget({ widget }: { widget: DashboardWidget }) {
   const binding = widget.bindings[0];
   if (!binding || !binding.expression) return <div className="numeric-card-empty">No binding</div>;
-  const wv = watchVars.find(v => v.expression === binding.expression);
-  if (!wv) return <div className="numeric-card-empty">Missing in Watch</div>;
-  const val = wv.value != null ? Number(wv.value) : NaN;
+  const r = resolveBinding(binding);
+  if (!r.found) return <div className="numeric-card-empty">Missing Source</div>;
+  const val = r.numericValue ?? NaN;
   const onTh = (widget.config.onThreshold as number) ?? 1;
   const invert = (widget.config.invert as boolean) ?? false;
   const onLabel = (widget.config.onLabel as string) || "ON";
@@ -1258,18 +1270,18 @@ function StatusLedWidget({ widget, watchVars }: { widget: DashboardWidget; watch
   const offColor = (widget.config.offColor as string) || "#d9d9d9";
   let isOn = Number.isFinite(val) ? val >= onTh : false;
   if (invert) isOn = !isOn;
-  const blink = wv.stale && ((widget.config.blinkOnStale as boolean) ?? false);
+  const blink = r.status === "stale" && ((widget.config.blinkOnStale as boolean) ?? false);
   return (
     <div className="status-led-widget" style={{display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",height:"100%",gap:6}}>
       <span className={`status-led-dot${isOn ? " on" : ""}${blink ? " blink" : ""}`} style={{background:isOn?onColor:offColor,boxShadow:isOn?`0 0 8px ${onColor}`:"none"}} />
       <span style={{fontSize:"0.85em",fontWeight:600}}>{isOn ? onLabel : offLabel}</span>
-      {wv.stale && <span className="badge badge-stale" style={{fontSize:"0.6em"}}>STALE</span>}
+      {r.status === "stale" && <span className="badge badge-stale" style={{fontSize:"0.6em"}}>STALE</span>}
     </div>
   );
 }
 
 // ── Raw Text Widget ────────────────────────────────────────────────────
-function RawTextWidget({ widget, watchVars }: { widget: DashboardWidget; watchVars: WatchVariable[] }) {
+function RawTextWidget({ widget }: { widget: DashboardWidget }) {
   const mono = (widget.config.monospace as boolean) ?? true;
   const showTs = (widget.config.showTimestamp as boolean) ?? false;
   const maxLines = (widget.config.maxLines as number) || 10;
@@ -1277,11 +1289,12 @@ function RawTextWidget({ widget, watchVars }: { widget: DashboardWidget; watchVa
   const lines: string[] = [];
   if (widget.bindings.length === 0) return <div className="numeric-card-empty">No bindings</div>;
   widget.bindings.forEach(b => {
-    const wv = watchVars.find(v => v.expression === b.expression);
-    if (!wv) { lines.push(`${b.expression}: missing`); return; }
-    const ts = showTs && wv.last_update_ms ? `[${new Date(wv.last_update_ms).toLocaleTimeString()}] ` : "";
-    const status = wv.stale ? " STALE" : wv.error ? " ERR" : "";
-    lines.push(`${ts}${b.expression} = ${wv.value ?? "—"}${status}`);
+    const r = resolveBinding(b);
+    if (!r.found) { lines.push(`${b.label || b.expression}: missing source`); return; }
+    const ts = showTs && r.lastUpdateMs ? `[${new Date(r.lastUpdateMs).toLocaleTimeString()}] ` : "";
+    const status = r.status === "stale" ? " STALE" : r.status === "error" ? " ERR" : "";
+    const val = r.displayValue ?? r.valueRaw ?? "—";
+    lines.push(`${ts}${b.label || b.expression} = ${val}${status}`);
   });
   return (
     <div className="raw-text-widget" style={{fontFamily:mono?"monospace":"inherit",fontSize:"0.72em",whiteSpace:wrap?"pre-wrap":"pre",overflow:"hidden",height:"100%",padding:4,lineHeight:1.4}}>
@@ -1290,9 +1303,15 @@ function RawTextWidget({ widget, watchVars }: { widget: DashboardWidget; watchVa
   );
 }
 
+// ── Module-level binding resolver (set by App component each render) ──
+type BindingResolver = (binding: WidgetBinding) => { found: boolean; valueRaw: string | null; numericValue: number | null; arrayValue?: number[] | null; displayValue?: string; valueType?: WatchVariable["value_type"]; status: "ok"|"missing"|"stale"|"error"|"no_data"; lastUpdateMs?: number | null };
+const _bindingResolverRef: { current: BindingResolver | null } = { current: null };
+function resolveBinding(b: WidgetBinding) { return _bindingResolverRef.current?.(b) ?? { found: false, valueRaw: null, numericValue: null, status: "missing" as const, lastUpdateMs: null }; }
+function resolveNumeric(b: WidgetBinding): number { const r = resolveBinding(b); if (r.numericValue != null) return r.numericValue; if (Array.isArray(r.arrayValue) && r.arrayValue.length > 0) return r.arrayValue[0]; return NaN; }
+
 // ── Expression Drag Source ──────────────────────────────────────────────
-function ExpressionDragSource({ expression, valueType, source, label, typeName, className, children, onClick, onBeginDrag }: { expression: string; valueType?: WatchVariable["value_type"]; source: "watch"|"symbol"|"recent"|"quickTemplate"|"manual"; label?: string; typeName?: string|null; className?: string; children: React.ReactNode; onClick?: () => void; onBeginDrag: (e: React.PointerEvent, payload: {expression:string;valueType?:WatchVariable["value_type"];source:string;label:string;typeName?:string|null}) => void; }) {
-  const payload = { expression, valueType, source, label: label || expression.split(".").pop() || expression, typeName };
+function ExpressionDragSource({ expression, valueType, source, label, typeName, shape, className, children, onClick, onBeginDrag }: { expression: string; valueType?: WatchVariable["value_type"]; source: "watch"|"symbol"|"recent"|"quickTemplate"|"manual"|"stream"; label?: string; typeName?: string|null; shape?: number[]; className?: string; children: React.ReactNode; onClick?: () => void; onBeginDrag: (e: React.PointerEvent, payload: {expression:string;valueType?:WatchVariable["value_type"];source:string;label:string;typeName?:string|null;shape?:number[]}) => void; }) {
+  const payload = { expression, valueType, source, label: label || expression.split(".").pop() || expression, typeName, shape };
   const start = (e: React.PointerEvent) => { if (e.button !== 0) return; const t = e.target as HTMLElement; if (t.closest("button,input,select,textarea,a,[contenteditable]")) return; e.preventDefault(); e.stopPropagation(); onBeginDrag(e, payload); };
   return (
     <span className={`expression-drag-source ${className ?? ""}`}
@@ -1781,6 +1800,67 @@ function App() {
       unknownSource: "未知文件",
       variablesInFile: "个变量",
       projectRoot: "工程根目录",
+      streamTab: "数据流",
+      serialConnection: "串口连接",
+      serialPort: "串口",
+      refreshPorts: "刷新",
+      baudRate: "波特率",
+      dataBits: "数据位",
+      parity: "校验",
+      stopBits: "停止位",
+      flowControl: "流控",
+      openSerial: "打开串口",
+      closeSerial: "关闭串口",
+      serialOpen: "已打开",
+      serialClosed: "已关闭",
+      rxBytes: "接收",
+      txBytes: "发送",
+      decoder: "解码器",
+      decoderRaw: "原始流",
+      decoderRawHint: "仅显示终端原始数据",
+      decoderLineKv: "键值行",
+      decoderJsonLines: "JSON 行",
+      decoderOctolinkBinary: "OctoLink 二进制",
+      injectDemoData: "注入演示数据",
+      openFullConsole: "打开完整控制台",
+      orViewBelow: "也可以直接在下方查看",
+      rawTerminal: "原始终端",
+      terminalView: "显示",
+      terminalText: "文本",
+      terminalHex: "十六进制",
+      terminalMixed: "混合",
+      timestamp: "时间戳",
+      noSerialData: "暂无数据。请打开串口或注入演示数据。",
+      saveFile: "保存",
+      txPlaceholder: "输入要发送的数据...",
+      newline: "换行",
+      noNewline: "不追加",
+      streamVariables: "数据流变量",
+      streamVarCount: "数据流变量",
+      bind: "绑定",
+      createCard: "卡片",
+      createPlot: "曲线",
+      createText: "文本",
+      selectWidgetFirst: "请先选择组件",
+      noStreamVars: "暂无数据流变量。切换到 Line KV / JSON Lines / OctoLink Binary 后接收数据。",
+      streamSubtitle: "串口原始流、文本协议和 OctoLink Binary 调试",
+      serialStatLine: "接收",
+      dataSources: "数据源",
+      allSources: "全部",
+      gdbSource: "GDB",
+      streamSource: "数据流",
+      sourceName: "名称",
+      sourceValue: "值",
+      sourceType: "类型",
+      sourceStatus: "状态",
+      sourceSamples: "样本",
+      rename: "重命名",
+      noDataSources: "暂无数据源",
+      missingSource: "数据源缺失",
+      noStreamData: "暂无数据",
+      restoreWorkspaceCache: "已恢复上次工作区缓存",
+      openDataSources: "打开数据源",
+      streamVarsSummary: "个数据流变量，右侧数据源栏可绑定/拖拽/改名",
     },
     en: {
       connection: "Connection", addWatch: "Add Watch", watchVariables: "Watch Variables",
@@ -2071,6 +2151,67 @@ function App() {
       unknownSource: "Unknown",
       variablesInFile: "vars",
       projectRoot: "Project Root",
+      streamTab: "Stream",
+      serialConnection: "Serial Connection",
+      serialPort: "Port",
+      refreshPorts: "Refresh",
+      baudRate: "Baud",
+      dataBits: "Data",
+      parity: "Parity",
+      stopBits: "Stop",
+      flowControl: "Flow",
+      openSerial: "Open",
+      closeSerial: "Close",
+      serialOpen: "Open",
+      serialClosed: "Closed",
+      rxBytes: "RX",
+      txBytes: "TX",
+      decoder: "Decoder",
+      decoderRaw: "Raw",
+      decoderRawHint: "terminal only",
+      decoderLineKv: "Line KV",
+      decoderJsonLines: "JSON Lines",
+      decoderOctolinkBinary: "OctoLink Binary",
+      injectDemoData: "Inject Demo Data",
+      openFullConsole: "Open Full Console",
+      orViewBelow: "or view below",
+      rawTerminal: "Raw Terminal",
+      terminalView: "View",
+      terminalText: "Text",
+      terminalHex: "Hex",
+      terminalMixed: "Mixed",
+      timestamp: "TS",
+      noSerialData: "No data. Open a serial port or inject demo data.",
+      saveFile: "Save",
+      txPlaceholder: "TX...",
+      newline: "NL",
+      noNewline: "No NL",
+      streamVariables: "Stream Variables",
+      streamVarCount: "Stream vars",
+      bind: "Bind",
+      createCard: "Card",
+      createPlot: "Plot",
+      createText: "Text",
+      selectWidgetFirst: "Select a widget first",
+      noStreamVars: "No stream variables yet. Use Line KV, JSON Lines, or OctoLink Binary and receive data.",
+      streamSubtitle: "Serial raw stream, text protocols, and OctoLink Binary debugging",
+      serialStatLine: "RX",
+      dataSources: "Data Sources",
+      allSources: "All",
+      gdbSource: "GDB",
+      streamSource: "Stream",
+      sourceName: "Name",
+      sourceValue: "Value",
+      sourceType: "Type",
+      sourceStatus: "Status",
+      sourceSamples: "Samples",
+      rename: "Rename",
+      noDataSources: "No data sources",
+      missingSource: "Missing Source",
+      noStreamData: "No Data",
+      restoreWorkspaceCache: "Restored last workspace cache",
+      openDataSources: "Open Data Sources",
+      streamVarsSummary: "stream variables. Right-side Data Sources panel for bind/drag/rename.",
     },
   };
   const t = i18n[language];
@@ -2166,7 +2307,7 @@ function App() {
         }),
       },
       plot: { windowSec: chartWindowSec, yZoom: chartYZoom, autoScaleY, yScaleMode: plotYScaleMode, xMode: plotXMode },
-      ui: { language, showLogs, logTab },
+      ui: { language, showLogs, logTab: logTab as "gdb"|"openocd" },
     };
   }
 
@@ -2628,15 +2769,36 @@ function App() {
   const [currentWorkspacePath, setCurrentWorkspacePath] = useState<string|null>(() => localStorage.getItem("octolink.currentWorkspacePath") || null);
   const [workspaceDirty, setWorkspaceDirty] = useState(false);
   const [recentWorkspaces, setRecentWorkspaces] = useState<Array<{path:string;name:string;updatedAt:string}>>(() => { try { return JSON.parse(localStorage.getItem("octolink.recentWorkspaces")||"[]"); } catch { return []; } });
-  function buildWorkspaceFromState(): OctoLinkWorkspace { return { kind:"octolink.workspace",schemaVersion:1,name:workspaceName,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),paths:{elfPath,gdbExePath,toolchainBinDir,openocdExePath:ocdExePath,openocdScriptsDir:ocdScriptsDir},openocd:{mode:ocdMode,cfgFile:ocdCfgFile,interfaceCfg,targetCfg,adapterSpeed,extraCommands:ocdExtraCommands,disableTelnetTcl,deviceProfile},watch:{mode:watchMode,intervalMs:watchInterval,variables:watchVars.map(v=>({expression:v.expression,valueType:v.value_type,enabled:v.enabled,plotVisible:chartVisibleIds[v.id]===true,color:plotChannelConfig[v.id]?.color,lineWidth:plotChannelConfig[v.id]?.lineWidth,yMode:plotChannelConfig[v.id]?.yMode,yMin:plotChannelConfig[v.id]?.yMin,yMax:plotChannelConfig[v.id]?.yMax,yScale:plotChannelConfig[v.id]?.yScale}))},plot:{windowSec:chartWindowSec,yZoom:chartYZoom,autoScaleY,yScaleMode:plotYScaleMode,xMode:plotXMode},dashboard:dashboardCanvas,ui:{language,showLogs,logTab,activeLeftTab,dashboardMode,leftPanelWidth:workspaceLayout.leftWidth,rightPanelWidth:workspaceLayout.rightWidth,consoleHeight:workspaceLayout.consoleHeight} }; }
+  function buildWorkspaceFromState(): OctoLinkWorkspace { return { kind:"octolink.workspace",schemaVersion:1,name:workspaceName,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),paths:{elfPath,gdbExePath,toolchainBinDir,openocdExePath:ocdExePath,openocdScriptsDir:ocdScriptsDir},openocd:{mode:ocdMode,cfgFile:ocdCfgFile,interfaceCfg,targetCfg,adapterSpeed,extraCommands:ocdExtraCommands,disableTelnetTcl,deviceProfile},watch:{mode:watchMode,intervalMs:watchInterval,variables:watchVars.map(v=>({expression:v.expression,valueType:v.value_type,enabled:v.enabled,plotVisible:chartVisibleIds[v.id]===true,color:plotChannelConfig[v.id]?.color,lineWidth:plotChannelConfig[v.id]?.lineWidth,yMode:plotChannelConfig[v.id]?.yMode,yMin:plotChannelConfig[v.id]?.yMin,yMax:plotChannelConfig[v.id]?.yMax,yScale:plotChannelConfig[v.id]?.yScale}))},plot:{windowSec:chartWindowSec,yZoom:chartYZoom,autoScaleY,yScaleMode:plotYScaleMode,xMode:plotXMode},dashboard:dashboardCanvas,stream:{serial:{portName:serialPortName,baudRate:serialBaudRate,dataBits:serialDataBits,stopBits:serialStopBits,parity:serialParity,flowControl:serialFlowControl,decoderMode:serialDecoderMode,terminalViewMode:serialTerminalViewMode,appendNewline:serialAppendNewline},variables:Object.values(streamLatestRef.current).map(sv=>({key:sv.key,varId:sv.varId,name:sv.name,displayName:sv.displayName,valueType:sv.valueType,unit:sv.unit,shape:sv.shape}))},ui:{language,showLogs,logTab,activeLeftTab,dashboardMode,leftPanelWidth:workspaceLayout.leftWidth,rightPanelWidth:workspaceLayout.rightWidth,consoleHeight:workspaceLayout.consoleHeight} }; }
   async function writeWorkspaceToPath(path:string,ws:OctoLinkWorkspace){await invoke("write_text_file",{path,contents:JSON.stringify(ws,null,2)});setWorkspaceDirty(false);addRecentWorkspace(path,ws.name);}
   function createDefaultWorkspace():OctoLinkWorkspace{return{kind:"octolink.workspace",schemaVersion:1,name:"Untitled Workspace",createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),paths:{elfPath:"",gdbExePath:"",toolchainBinDir:"",openocdExePath:"",openocdScriptsDir:""},openocd:{mode:"split",cfgFile:"",interfaceCfg:"cmsis-dap.cfg",targetCfg:"stm32h7x.cfg",adapterSpeed:"10000",extraCommands:"",disableTelnetTcl:false,deviceProfile:"stm32h743"},watch:{mode:"gdb_display_poll",intervalMs:500,variables:[]},plot:{windowSec:10,yZoom:1,autoScaleY:true,yScaleMode:"stacked",xMode:"auto_fit"},dashboard:createDefaultDashboard(),ui:{language:"zh",showLogs:true,logTab:"gdb"}};}
   async function saveWorkspace(){if(!currentWorkspacePath){await saveWorkspaceAs();return;}const ws=buildWorkspaceFromState();await writeWorkspaceToPath(currentWorkspacePath,ws);setProfileMessage({type:"success",text:language==="zh"?"工作区已保存":"Workspace saved"});}
   async function saveWorkspaceAs(){try{const ws=buildWorkspaceFromState();const dn=`${sanitizeFileName(ws.name)}.octolink.json`;const sp=await save({title:language==="zh"?"工作区另存为":"Save Workspace As",defaultPath:dn,filters:[{name:"OctoLink Workspace",extensions:["octolink.json"]}]})as string|null;if(!sp)return;await writeWorkspaceToPath(sp,ws);setCurrentWorkspacePath(sp);localStorage.setItem("octolink.currentWorkspacePath",sp);setProfileMessage({type:"success",text:language==="zh"?"工作区已保存":"Workspace saved"});}catch(e){setProfileMessage({type:"error",text:String(e)});}}
-  async function openWorkspace(){try{const sp=await open({title:language==="zh"?"打开工作区":"Open Workspace",filters:[{name:"OctoLink Workspace",extensions:["octolink.json","json"]}]})as string|null;if(!sp)return;const text=await invoke<string>("read_text_file",{path:sp});const parsed=JSON.parse(text);if(parsed?.kind==="octolink.workspace"){const ws=parsed as OctoLinkWorkspace;setWorkspaceName(ws.name||"Imported");if(ws.paths){setElfPath(ws.paths.elfPath||"");setGdbExePath(ws.paths.gdbExePath||"");setToolchainBinDir(ws.paths.toolchainBinDir||"");setOcdExePath(ws.paths.openocdExePath||"");setOcdScriptsDir(ws.paths.openocdScriptsDir||"");}if(ws.openocd){const o=ws.openocd;setOcdMode((o.mode as "custom"|"split")||"split");setOcdCfgFile(o.cfgFile||"");setInterfaceCfg(o.interfaceCfg||"cmsis-dap.cfg");setTargetCfg(o.targetCfg||"stm32h7x.cfg");setAdapterSpeed(o.adapterSpeed||"10000");setOcdExtraCommands(o.extraCommands||"");setDisableTelnetTcl(o.disableTelnetTcl||false);setDeviceProfile(o.deviceProfile||"");}if(ws.watch){setWatchMode(ws.watch.mode as WatchMode||"gdb_display_poll");setWatchInterval(ws.watch.intervalMs||500);if(ws.watch.variables)ws.watch.variables.forEach((vw:any)=>{if(!watchVarsRef.current.some(v=>v.expression===vw.expression))addWatchExpression(vw.expression,(vw.valueType as WatchVariable["value_type"])||"u32",{plotVisible:vw.plotVisible!==false});});}if(ws.plot){setChartWindowSec(ws.plot.windowSec||10);setChartYZoom(ws.plot.yZoom||1);setAutoScaleY(ws.plot.autoScaleY!==false);if(ws.plot.yScaleMode)setPlotYScaleMode(ws.plot.yScaleMode as PlotYScaleMode);if(ws.plot.xMode)setPlotXMode(ws.plot.xMode as PlotXMode);}if(ws.dashboard){setDashboardCanvas(ws.dashboard);setDashboardUndoStack([]);setDashboardRedoStack([]);}if(ws.ui){if(ws.ui.language)setLanguage(ws.ui.language);if(typeof ws.ui.showLogs==="boolean")setShowLogs(ws.ui.showLogs);if(ws.ui.logTab)setLogTab(ws.ui.logTab as "gdb"|"openocd");if(ws.ui.activeLeftTab)setActiveLeftTab(ws.ui.activeLeftTab as LeftWorkbenchTab);if(ws.ui.dashboardMode)setDashboardMode(ws.ui.dashboardMode as "classic"|"dashboard");}setCurrentWorkspacePath(sp);localStorage.setItem("octolink.currentWorkspacePath",sp);setWorkspaceDirty(false);setDashboardUndoStack([]);setDashboardRedoStack([]);setSelectedWidgetId(null);setSelectedWidgetIds([]);addRecentWorkspace(sp,ws.name||"Imported");setProfileMessage({type:"success",text:language==="zh"?"工作区已加载":"Workspace loaded"});}else if(parsed?.kind==="octolink.dashboard"){setDashboardCanvas(parsed as DashboardCanvas);setWorkspaceDirty(true);setProfileMessage({type:"info",text:language==="zh"?"已导入旧仪表盘，请另存为工作区":"Legacy dashboard imported. Save as Workspace."});}else{setProfileMessage({type:"error",text:"Unknown file format"});}}catch(e){setProfileMessage({type:"error",text:String(e)});}}
+  async function openWorkspace(){try{const sp=await open({title:language==="zh"?"打开工作区":"Open Workspace",filters:[{name:"OctoLink Workspace",extensions:["octolink.json","json"]}]})as string|null;if(!sp)return;const text=await invoke<string>("read_text_file",{path:sp});const parsed=JSON.parse(text);if(parsed?.kind==="octolink.workspace"){const ws=parsed as OctoLinkWorkspace;setWorkspaceName(ws.name||"Imported");if(ws.paths){setElfPath(ws.paths.elfPath||"");setGdbExePath(ws.paths.gdbExePath||"");setToolchainBinDir(ws.paths.toolchainBinDir||"");setOcdExePath(ws.paths.openocdExePath||"");setOcdScriptsDir(ws.paths.openocdScriptsDir||"");}if(ws.openocd){const o=ws.openocd;setOcdMode((o.mode as "custom"|"split")||"split");setOcdCfgFile(o.cfgFile||"");setInterfaceCfg(o.interfaceCfg||"cmsis-dap.cfg");setTargetCfg(o.targetCfg||"stm32h7x.cfg");setAdapterSpeed(o.adapterSpeed||"10000");setOcdExtraCommands(o.extraCommands||"");setDisableTelnetTcl(o.disableTelnetTcl||false);setDeviceProfile(o.deviceProfile||"");}if(ws.watch){setWatchMode(ws.watch.mode as WatchMode||"gdb_display_poll");setWatchInterval(ws.watch.intervalMs||500);if(ws.watch.variables)ws.watch.variables.forEach((vw:any)=>{if(!watchVarsRef.current.some(v=>v.expression===vw.expression))addWatchExpression(vw.expression,(vw.valueType as WatchVariable["value_type"])||"u32",{plotVisible:vw.plotVisible!==false});});}if(ws.plot){setChartWindowSec(ws.plot.windowSec||10);setChartYZoom(ws.plot.yZoom||1);setAutoScaleY(ws.plot.autoScaleY!==false);if(ws.plot.yScaleMode)setPlotYScaleMode(ws.plot.yScaleMode as PlotYScaleMode);if(ws.plot.xMode)setPlotXMode(ws.plot.xMode as PlotXMode);}if(ws.dashboard){setDashboardCanvas(ws.dashboard);setDashboardUndoStack([]);setDashboardRedoStack([]);}if(ws.ui){if(ws.ui.language)setLanguage(ws.ui.language);if(typeof ws.ui.showLogs==="boolean")setShowLogs(ws.ui.showLogs);if(ws.ui.logTab)setLogTab(ws.ui.logTab as "gdb"|"openocd");if(ws.ui.activeLeftTab)setActiveLeftTab(ws.ui.activeLeftTab as LeftWorkbenchTab);if(ws.ui.dashboardMode)setDashboardMode(ws.ui.dashboardMode as "classic"|"dashboard");}if(ws.stream){if(ws.stream.serial){const s=ws.stream.serial;if(s.portName)setSerialPortName(s.portName);if(s.baudRate)setSerialBaudRate(s.baudRate);if(s.dataBits)setSerialDataBits(s.dataBits);if(s.stopBits)setSerialStopBits(s.stopBits);if(s.parity)setSerialParity(s.parity);if(s.flowControl)setSerialFlowControl(s.flowControl);if(s.decoderMode)setSerialDecoderMode(s.decoderMode);if(s.terminalViewMode)setSerialTerminalViewMode(s.terminalViewMode);if(s.appendNewline)setSerialAppendNewline(s.appendNewline);}if(ws.stream.variables){const restored:Record<string,StreamVariable>={};ws.stream.variables.forEach(v=>{restored[v.key]={key:v.key,varId:v.varId,name:v.name,displayName:v.displayName??v.name,valueType:v.valueType||"float",source:"serial",unit:v.unit,shape:v.shape,lastRaw:null,lastValue:null,lastDisplayValue:"—",lastUpdateMs:null,sampleCount:0};});streamLatestRef.current=restored;setStreamVariables(restored);}}setCurrentWorkspacePath(sp);localStorage.setItem("octolink.currentWorkspacePath",sp);setWorkspaceDirty(false);setDashboardUndoStack([]);setDashboardRedoStack([]);setSelectedWidgetId(null);setSelectedWidgetIds([]);addRecentWorkspace(sp,ws.name||"Imported");setProfileMessage({type:"success",text:language==="zh"?"工作区已加载":"Workspace loaded"});}else if(parsed?.kind==="octolink.dashboard"){setDashboardCanvas(parsed as DashboardCanvas);setWorkspaceDirty(true);setProfileMessage({type:"info",text:language==="zh"?"已导入旧仪表盘，请另存为工作区":"Legacy dashboard imported. Save as Workspace."});}else{setProfileMessage({type:"error",text:"Unknown file format"});}}catch(e){setProfileMessage({type:"error",text:String(e)});}}
   function newWorkspace(){const ws=createDefaultWorkspace();setWorkspaceName(ws.name);setCurrentWorkspacePath(null);localStorage.removeItem("octolink.currentWorkspacePath");setWorkspaceDirty(false);setElfPath("");setGdbExePath("");setToolchainBinDir("");setOcdExePath("");setOcdScriptsDir("");setOcdMode("split");setWatchVars([]);watchHistoryRef.current={};setChartVersion(v=>v+1);setDashboardCanvas(createDefaultDashboard());setDashboardUndoStack([]);setDashboardRedoStack([]);setSelectedWidgetId(null);setSelectedWidgetIds([]);}
   function addRecentWorkspace(path:string,name:string){const rw={path,name,updatedAt:new Date().toISOString()};setRecentWorkspaces(prev=>{const filtered=prev.filter(r=>r.path!==path);const next=[rw,...filtered].slice(0,10);localStorage.setItem("octolink.recentWorkspaces",JSON.stringify(next));return next;});}
   const watchVarsRef=useRef(watchVars);useEffect(()=>{watchVarsRef.current=watchVars;},[watchVars]);
+
+  // ── Config cache: auto-save workspace snapshot to localStorage ──
+  // ── Config cache: restore from localStorage on startup ──
+  useEffect(() => {
+    if (currentWorkspacePath) return; // already have a workspace path
+    try {
+      const raw = localStorage.getItem("octolink.lastWorkspaceSnapshot");
+      if (!raw) return;
+      const { ws } = JSON.parse(raw) as { ws: OctoLinkWorkspace; path: string | null; updatedAt: string };
+      if (!ws || ws.kind !== "octolink.workspace") return;
+      if (ws.paths) { setElfPath(ws.paths.elfPath||""); setGdbExePath(ws.paths.gdbExePath||""); setToolchainBinDir(ws.paths.toolchainBinDir||""); setOcdExePath(ws.paths.openocdExePath||""); setOcdScriptsDir(ws.paths.openocdScriptsDir||""); }
+      if (ws.openocd) { const o=ws.openocd; setOcdMode((o.mode as "custom"|"split")||"split"); setOcdCfgFile(o.cfgFile||""); setInterfaceCfg(o.interfaceCfg||"cmsis-dap.cfg"); setTargetCfg(o.targetCfg||"stm32h7x.cfg"); setAdapterSpeed(o.adapterSpeed||"10000"); setOcdExtraCommands(o.extraCommands||""); setDisableTelnetTcl(o.disableTelnetTcl||false); setDeviceProfile(o.deviceProfile||""); }
+      if (ws.watch) { setWatchMode(ws.watch.mode as WatchMode||"gdb_display_poll"); setWatchInterval(ws.watch.intervalMs||500); }
+      if (ws.plot) { setChartWindowSec(ws.plot.windowSec||10); setChartYZoom(ws.plot.yZoom||1); setAutoScaleY(ws.plot.autoScaleY!==false); if(ws.plot.yScaleMode)setPlotYScaleMode(ws.plot.yScaleMode as PlotYScaleMode); if(ws.plot.xMode)setPlotXMode(ws.plot.xMode as PlotXMode); }
+      if (ws.dashboard) { setDashboardCanvas(ws.dashboard); }
+      if (ws.stream) { if(ws.stream.serial){const s=ws.stream.serial;if(s.portName)setSerialPortName(s.portName);if(s.baudRate)setSerialBaudRate(s.baudRate);if(s.dataBits)setSerialDataBits(s.dataBits);if(s.stopBits)setSerialStopBits(s.stopBits);if(s.parity)setSerialParity(s.parity);if(s.flowControl)setSerialFlowControl(s.flowControl);if(s.decoderMode)setSerialDecoderMode(s.decoderMode);if(s.terminalViewMode)setSerialTerminalViewMode(s.terminalViewMode);if(s.appendNewline)setSerialAppendNewline(s.appendNewline);} if(ws.stream.variables){const restored:Record<string,StreamVariable>={};ws.stream.variables.forEach(v=>{restored[v.key]={key:v.key,varId:v.varId,name:v.name,displayName:v.displayName??v.name,valueType:v.valueType||"float",source:"serial",unit:v.unit,shape:v.shape,lastRaw:null,lastValue:null,lastDisplayValue:"—",lastUpdateMs:null,sampleCount:0};});streamLatestRef.current=restored;setStreamVariables(restored);} }
+      if (ws.ui) { if(ws.ui.language)setLanguage(ws.ui.language); if(typeof ws.ui.showLogs==="boolean")setShowLogs(ws.ui.showLogs); if(ws.ui.logTab)setLogTab(ws.ui.logTab as "gdb"|"openocd"); if(ws.ui.activeLeftTab)setActiveLeftTab(ws.ui.activeLeftTab as LeftWorkbenchTab); if(ws.ui.dashboardMode)setDashboardMode(ws.ui.dashboardMode as "classic"|"dashboard"); }
+      if (ws.name) setWorkspaceName(ws.name);
+      setProfileMessage({ type: "info", text: t.restoreWorkspaceCache });
+    } catch {}
+  }, []); // only on mount
 
   function createDefaultDashboard(): DashboardCanvas {
     return {
@@ -2651,7 +2813,7 @@ function App() {
   }
 
   // ── Left Tab Rail ─────────────────────────────────────────────────────
-  type LeftWorkbenchTab = "device" | "variables" | "widgets" | "watch" | "canvas" | "logs" | "tools" | "settings";
+  type LeftWorkbenchTab = "device" | "variables" | "widgets" | "watch" | "canvas" | "logs" | "tools" | "settings" | "stream";
   const [activeLeftTab, setActiveLeftTab] = useState<LeftWorkbenchTab>(() => (localStorage.getItem("octolink.activeLeftTab") as LeftWorkbenchTab) || "widgets");
   useEffect(() => { localStorage.setItem("octolink.activeLeftTab", activeLeftTab); }, [activeLeftTab]);
 
@@ -2771,9 +2933,9 @@ function App() {
   const paletteDropPreviewRef = useRef<{ type: DashboardWidgetType; x: number; y: number; w: number; h: number } | null>(null);
 
   // ── Expression pointer drag ────────────────────────────────────────────
-  const [expressionDrag, setExpressionDrag] = useState<{ payload: { expression: string; valueType?: WatchVariable["value_type"]; source: string; label?: string; typeName?: string|null }; startX: number; startY: number; x: number; y: number; active: boolean } | null>(null);
+  const [expressionDrag, setExpressionDrag] = useState<{ payload: { expression: string; valueType?: WatchVariable["value_type"]; source: string; label?: string; typeName?: string|null; shape?: number[] }; startX: number; startY: number; x: number; y: number; active: boolean } | null>(null);
   const exprDragRef = useRef<typeof expressionDrag>(null);
-  function beginExpressionPointerDrag(e: React.PointerEvent, payload: {expression:string;valueType?:WatchVariable["value_type"];source:string;label:string;typeName?:string|null}) {
+  function beginExpressionPointerDrag(e: React.PointerEvent, payload: {expression:string;valueType?:WatchVariable["value_type"];source:string;label:string;typeName?:string|null;shape?:number[]}) {
     const d = { payload, startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY, active: false };
     exprDragRef.current = d; setExpressionDrag(d);
     document.body.classList.add("octolink-expr-dragging");
@@ -2798,9 +2960,10 @@ function App() {
       const dr = exprDragRef.current; exprDragRef.current = null;
       setExpressionDrag(null); setBindingDropTargetId(null);
       if (!dr?.active) return;
+      const isStreamSrc = dr.payload.source === "stream" || dr.payload.expression.startsWith("stream:");
       const wid2 = (document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement)?.closest("[data-dashboard-widget-id]")?.getAttribute("data-dashboard-widget-id");
       if (wid2) {
-        bindExpressionToWidget(wid2, dr.payload.expression, { valueType: dr.payload.valueType || inferValueTypeFromExpression(dr.payload.expression), label: dr.payload.label, addMissingToWatch: true });
+        bindExpressionToWidget(wid2, dr.payload.expression, { valueType: dr.payload.valueType || inferValueTypeFromExpression(dr.payload.expression), label: dr.payload.label, source: isStreamSrc ? "stream" : dr.payload.source, addMissingToWatch: !isStreamSrc });
         setSingleWidgetSelection(wid2); return;
       }
       const grid = dashboardGridRef.current;
@@ -2811,8 +2974,9 @@ function App() {
       const vt = dr.payload.valueType || inferValueTypeFromExpression(dr.payload.expression);
       const size = getDefaultWidgetSize("numeric_card");
       const id = `nc-${Date.now()}`;
-      const w: DashboardWidget = { id, type:"numeric_card", title:dr.payload.label||dr.payload.expression, layout:{x:pos.x,y:pos.y,w:size.w,h:size.h}, bindings:[makeWidgetBinding(dr.payload.expression, vt)], config:{} };
-      if (!watchVars.some(v=>v.expression===dr.payload.expression)) addWatchExpression(dr.payload.expression, vt, {plotVisible:false});
+      const bindingSource = isStreamSrc ? "stream" as const : "watch" as const;
+      const w: DashboardWidget = { id, type:"numeric_card", title:dr.payload.label||dr.payload.expression, layout:{x:pos.x,y:pos.y,w:size.w,h:size.h}, bindings:[makeWidgetBinding(dr.payload.expression, vt, { source: bindingSource, shape: dr.payload.shape })], config:{} };
+      if (!isStreamSrc && !watchVars.some(v=>v.expression===dr.payload.expression)) addWatchExpression(dr.payload.expression, vt, {plotVisible:false});
       commitCanvasChange(prev=>({...prev,updatedAt:new Date().toISOString(),widgets:[...prev.widgets,w]}));
       setSelectedWidgetId(id); setDashboardMode("dashboard");
     };
@@ -2964,10 +3128,11 @@ function App() {
     if (lower.includes("tick") || lower.includes("time") || lower.includes("flag") || lower.includes("state") || lower.includes("count")) return "u32";
     return "u32";
   }
-  function makeWidgetBinding(expression: string, valueType?: WatchVariable["value_type"]): WidgetBinding {
+  function makeWidgetBinding(expression: string, valueType?: WatchVariable["value_type"], opts?: { source?: WidgetBinding["source"]; label?: string; shape?: number[]; scale?: number; offset?: number }): WidgetBinding {
     const expr = expression.trim();
     const vt = valueType || inferValueTypeFromExpression(expr);
-    return { expression: expr, valueType: vt, source: "watch", label: expr, scale: 1, offset: 0 };
+    const defaultSource: WidgetBinding["source"] = expr.startsWith("stream:") ? "stream" : "watch";
+    return { expression: expr, valueType: vt, source: opts?.source || defaultSource, label: opts?.label || expr, shape: opts?.shape, scale: opts?.scale ?? 1, offset: opts?.offset ?? 0 };
   }
   function normalizeWidgetBindings(bindings: WidgetBinding[]): WidgetBinding[] {
     const seen = new Set<string>();
@@ -2983,7 +3148,7 @@ function App() {
     return { found: true, valueRaw: raw, numericValue: numeric, valueType: v.value_type, status: raw == null ? "missing" : "ok", lastUpdateMs: v.last_update_ms ?? null };
   }
   // ── Expression drag payload ────────────────────────────────────────────
-  interface ExpressionDragPayload { expression: string; valueType?: WatchVariable["value_type"]; source: "watch"|"symbol"|"recent"|"quickTemplate"|"manual"; label?: string; typeName?: string|null; }
+  interface ExpressionDragPayload { expression: string; valueType?: WatchVariable["value_type"]; source: "watch"|"symbol"|"recent"|"quickTemplate"|"manual"|"stream"; label?: string; typeName?: string|null; }
   function makeExpressionDragPayload(p: Omit<ExpressionDragPayload, "kind">): string { return JSON.stringify({ kind: "octolink.expression" as const, ...p }); }
   function parseExpressionDragPayload(raw: string): ExpressionDragPayload|null {
     try { if (!raw?.trim()) return null; if (raw.trim().startsWith("{")) { const p=JSON.parse(raw); if (p?.kind!=="octolink.expression"||!p.expression?.trim()) return null; return { expression:p.expression.trim(), valueType:p.valueType, source:p.source||"manual", label:p.label, typeName:p.typeName }; } const expr=raw.trim(); if(!expr)return null; return { expression:expr, valueType:inferValueTypeFromExpression(expr), source:"manual", label:expr.split(".").pop()||expr, typeName:null }; } catch { return null; }
@@ -2995,7 +3160,7 @@ function App() {
   const [bindingDropTargetId, setBindingDropTargetId] = useState<string|null>(null);
 
   // ── Widget binding status ──────────────────────────────────────────────
-  function getBindingStatus(b: WidgetBinding|undefined, wvs: WatchVariable[]): "no_binding"|"missing"|"no_data"|"ok"|"error"|"stale" { if(!b||!b.expression)return"no_binding";const wv=wvs.find(v=>v.expression===b.expression);if(!wv)return"missing";if(wv.stale)return"stale";if(wv.error||wv.last_error)return"error";if(wv.value==null||String(wv.value).trim()==="")return"no_data";return"ok"; }
+  function getBindingStatus(b: WidgetBinding|undefined, wvs: WatchVariable[]): "no_binding"|"missing"|"no_data"|"ok"|"error"|"stale" { if(!b||!b.expression)return"no_binding"; if(b.source==="stream"||b.expression.startsWith("stream:")){const r=getBindingRuntimeValue(b);return r.status==="error"?"error":r.status==="stale"?"stale":!r.found?"missing":r.valueRaw==null?"no_data":"ok";} const wv=wvs.find(v=>v.expression===b.expression);if(!wv)return"missing";if(wv.stale)return"stale";if(wv.error||wv.last_error)return"error";if(wv.value==null||String(wv.value).trim()==="")return"no_data";return"ok"; }
   function getWidgetBindingSummary(widget:DashboardWidget,wvs:WatchVariable[]):{status:string;label:string} { if(!widget.bindings||widget.bindings.length===0)return{status:"no_binding",label:t.noBinding||"No Binding"};const ss=widget.bindings.map(b=>getBindingStatus(b,wvs));if(ss.includes("error"))return{status:"error",label:t.bindingError||"Error"};if(ss.includes("stale"))return{status:"stale",label:t.bindingStale||"Stale"};if(ss.includes("missing"))return{status:"missing",label:t.missingWatch||"Missing"};if(ss.includes("no_data"))return{status:"no_data",label:t.noData||"No Data"};return{status:"ok",label:t.bindingOk||"OK"}; }
   function getWatchExpressionUsage(expression:string):DashboardWidget[]{return dashboardCanvas.widgets.filter(w=>w.bindings?.some(b=>b.expression===expression));}
 
@@ -3003,13 +3168,15 @@ function App() {
     const expr = expression.trim();
     if (!expr) return;
     const vt = opts?.valueType || inferValueTypeFromExpression(expr);
-    if (opts?.addMissingToWatch !== false && !watchVars.some((v) => v.expression === expr)) {
+    const isStream = opts?.source === "stream" || expr.startsWith("stream:");
+    if (!isStream && opts?.addMissingToWatch !== false && !watchVars.some((v) => v.expression === expr)) {
       addWatchExpression(expr, vt, { plotVisible: false });
     }
     const existing = dashboardCanvas.widgets.find(w => w.id === widgetId);
     if (!existing) return;
     if (existing.bindings?.some(b => b.expression === expr)) { setProfileMessage({ type: "info", text: language === "zh" ? `${expr} 已绑定` : `${expr} already bound` }); return; }
-    const nextBindings = normalizeWidgetBindings([...(existing.bindings || []), makeWidgetBinding(expr, vt)]);
+    const bindingSource = isStream ? "stream" as const : (opts?.source as WidgetBinding["source"]) || "watch";
+    const nextBindings = normalizeWidgetBindings([...(existing.bindings || []), makeWidgetBinding(expr, vt, { source: bindingSource, label: opts?.label })]);
     commitCanvasChange(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: prev.widgets.map(w => w.id !== widgetId ? w : { ...w, bindings: nextBindings }) }));
     setProfileMessage({ type: "success", text: language === "zh" ? `已绑定 ${expr}` : `Bound ${expr}` });
   }
@@ -3481,10 +3648,67 @@ function App() {
 
   // ── UI collapse state ───────────────────────────────────────────────────
   const [showLogs, setShowLogs] = useState(false);
-  const [logTab, setLogTab] = useState<"gdb" | "openocd">("gdb");
+  const [logTab, setLogTab] = useState<LogTab>("gdb");
   const [autoScrollLogs, setAutoScrollLogs] = useState(false);
   const [showVerboseLogs, setShowVerboseLogs] = useState(false);
   const [selectedWatchId, setSelectedWatchId] = useState<string | null>(null);
+
+  // ── Serial / Stream state ─────────────────────────────────────────────
+  const [serialPorts, setSerialPorts] = useState<SerialPortInfo[]>([]);
+  const [serialStatus, setSerialStatus] = useState<SerialStatus>({ open: false, rxBytes: 0, txBytes: 0, message: "Serial closed" });
+  const [serialPortName, setSerialPortName] = useState("");
+  const [serialBaudRate, setSerialBaudRate] = useState(921600);
+  const [serialDataBits, setSerialDataBits] = useState(8);
+  const [serialStopBits, setSerialStopBits] = useState(1);
+  const [serialParity, setSerialParity] = useState("none");
+  const [serialFlowControl, setSerialFlowControl] = useState("none");
+  const [serialDecoderMode, setSerialDecoderMode] = useState<StreamDecoderMode>("raw");
+  const [serialTerminalLines, setSerialTerminalLines] = useState<SerialTerminalLine[]>([]);
+  const [serialTerminalPaused, setSerialTerminalPaused] = useState(false);
+  const [serialTerminalAutoScroll, setSerialTerminalAutoScroll] = useState(true);
+  const [serialTerminalViewMode, setSerialTerminalViewMode] = useState<"text"|"hex"|"mixed">("text");
+  const [serialShowTimestamp, setSerialShowTimestamp] = useState(false);
+  const [serialTxInput, setSerialTxInput] = useState("");
+  const [serialTxMode, setSerialTxMode] = useState<"text"|"hex">("text");
+  const [serialAppendNewline, setSerialAppendNewline] = useState<"none"|"lf"|"crlf">("crlf");
+  const [streamVariables, setStreamVariables] = useState<Record<string, StreamVariable>>({});
+  const streamLatestRef = useRef<Record<string, StreamVariable>>({});
+  const [_streamDataVersion, setStreamDataVersion] = useState(0);
+  // Auto-save workspace snapshot to localStorage
+  const cacheSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    if (!workspaceDirty) return;
+    if (cacheSaveTimerRef.current) clearTimeout(cacheSaveTimerRef.current);
+    cacheSaveTimerRef.current = setTimeout(() => {
+      try {
+        const ws = buildWorkspaceFromState();
+        localStorage.setItem("octolink.lastWorkspaceSnapshot", JSON.stringify({ ws, path: currentWorkspacePath, updatedAt: new Date().toISOString() }));
+      } catch {}
+    }, 500);
+    return () => { if (cacheSaveTimerRef.current) clearTimeout(cacheSaveTimerRef.current); };
+  }, [workspaceDirty, dashboardCanvas, watchVars, streamVariables, _streamDataVersion]);
+  const serialDecodeBufferRef = useRef<number[]>([]);
+  const serialLineBufferRef = useRef<string>("");
+  const serialAutoOpenedRef = useRef(false);
+  const serialDecoderModeRef = useRef<StreamDecoderMode>("raw");
+  serialDecoderModeRef.current = serialDecoderMode;
+  const streamHistoryRef = useRef<Record<string, StreamSamplePoint[]>>({});
+  const MAX_TERMINAL_LINES = 2000;
+  // Data Sources panel
+  type DataSourceFilter = "all" | "gdb" | "stream";
+  const [dataSourceFilter, setDataSourceFilter] = useState<DataSourceFilter>("all");
+  const [dataSourceSearch, setDataSourceSearch] = useState("");
+  const [editingStreamNameKey, setEditingStreamNameKey] = useState<string | null>(null);
+  function renameStreamVariable(key: string, displayName: string) {
+    const name = displayName.trim();
+    if (!name) return;
+    const existing = streamLatestRef.current[key];
+    if (!existing) return;
+    streamLatestRef.current = { ...streamLatestRef.current, [key]: { ...existing, displayName: name } };
+    setStreamVariables(streamLatestRef.current);
+    setWorkspaceDirty(true);
+  }
+  const MAX_STREAM_HISTORY = 5000;
 
   // ── Chart / History state ─────────────────────────────────────────────
   const watchHistoryRef = useRef<WatchHistoryMap>({});
@@ -5185,6 +5409,378 @@ function App() {
   const gdbOk = gdbStatus.running && gdbStatus.connected_to_target;
   const isDeviceConnected = ocdStatus.running && gdbStatus.running && gdbStatus.connected_to_target;
 
+  // ── Serial Commands ───────────────────────────────────────────────────
+  async function refreshSerialPorts() {
+    try { const ports = await invoke<SerialPortInfo[]>("list_serial_ports"); setSerialPorts(ports); if (ports.length > 0 && !serialPortName) setSerialPortName(ports[0].portName); } catch (e) { setProfileMessage({ type: "error", text: String(e) }); }
+  }
+  async function openSerial() {
+    if (!serialPortName) { setProfileMessage({ type: "error", text: "No port selected" }); return; }
+    try {
+      const status = await invoke<SerialStatus>("open_serial", { request: { portName: serialPortName, baudRate: Number(serialBaudRate), dataBits: Number(serialDataBits), stopBits: Number(serialStopBits), parity: serialParity, flowControl: serialFlowControl, timeoutMs: 50 } });
+      setSerialStatus(status);
+      if (status.lastError) { setProfileMessage({ type: "error", text: status.lastError }); return; }
+      setLogTab("serial");
+      setShowLogs(true);
+    } catch (e) { setProfileMessage({ type: "error", text: String(e) }); }
+  }
+  async function closeSerial() {
+    try { const status = await invoke<SerialStatus>("close_serial"); setSerialStatus(status); serialAutoOpenedRef.current = false; } catch (e) { setProfileMessage({ type: "error", text: String(e) }); }
+  }
+  async function refreshSerialStatus() {
+    try { const status = await invoke<SerialStatus>("get_serial_status"); setSerialStatus(status); } catch {}
+  }
+  async function sendSerial() {
+    if (!serialTxInput.trim()) return;
+    try {
+      let bytes: number[];
+      if (serialTxMode === "hex") {
+        const hex = serialTxInput.replace(/0x/gi, "").replace(/\s+/g, " ").trim();
+        bytes = hex.split(" ").filter(s => s.length > 0).map(s => parseInt(s, 16)).filter(n => !isNaN(n));
+      } else {
+        const text = serialTxInput;
+        const withNewline = serialAppendNewline === "lf" ? text + "\n" : serialAppendNewline === "crlf" ? text + "\r\n" : text;
+        bytes = Array.from(new TextEncoder().encode(withNewline));
+      }
+      if (bytes.length === 0) return;
+      const status = await invoke<SerialStatus>("write_serial", { request: { data: bytes } });
+      setSerialStatus(status);
+      const hex = bytes.map(b => b.toString(16).padStart(2, "0").toUpperCase()).join(" ");
+      const text = new TextDecoder().decode(new Uint8Array(bytes));
+      appendTerminalLine("tx", text, hex, bytes);
+      setSerialTxInput("");
+    } catch (e) { appendTerminalLine("system", `TX Error: ${e}`, "", []); }
+  }
+  function appendTerminalLine(direction: "rx"|"tx"|"system", text: string, hex: string, bytes: number[]) {
+    const line: SerialTerminalLine = { id: `sl-${Date.now()}-${Math.random().toString(36).slice(2,6)}`, t: Date.now(), direction, text, hex, bytes };
+    setSerialTerminalLines(prev => { const next = [...prev, line]; return next.length > MAX_TERMINAL_LINES ? next.slice(-MAX_TERMINAL_LINES) : next; });
+  }
+  function clearSerialTerminal() { setSerialTerminalLines([]); }
+  async function copySerialTerminal() {
+    const text = serialTerminalLines.map(l => `[${l.direction.toUpperCase()}] ${l.text}`).join("\n");
+    try { await navigator.clipboard.writeText(text); setProfileMessage({ type: "success", text: language === "zh" ? "已复制" : "Copied" }); } catch {}
+  }
+  async function saveSerialTerminal() {
+    try {
+      const text = serialTerminalLines.map(l => `[${new Date(l.t).toISOString()}] [${l.direction.toUpperCase()}] ${l.text}\t${l.hex}`).join("\n");
+      const path = await save({ title: "Save Terminal Log", defaultPath: `serial_${new Date().toISOString().slice(0,10)}.log`, filters: [{ name: "Log", extensions: ["log", "txt"] }] }) as string | null;
+      if (path) { await invoke("write_text_file", { path, contents: text }); setProfileMessage({ type: "success", text: language === "zh" ? "已保存" : "Saved" }); }
+    } catch {}
+  }
+
+
+  // ── Serial RX Handler ──────────────────────────────────────────────────
+  function handleSerialRx(event: SerialRxEvent) {
+    appendTerminalLine("rx", event.textLossy, event.bytes.map(b => b.toString(16).padStart(2, "0").toUpperCase()).join(" "), event.bytes);
+    setSerialStatus(prev => ({ ...prev, rxBytes: prev.rxBytes + event.bytes.length }));
+    // Auto-open serial console on first data
+    if (!serialAutoOpenedRef.current) {
+      serialAutoOpenedRef.current = true;
+      setLogTab("serial");
+      setShowLogs(true);
+    }
+    // Decode
+    const mode = serialDecoderModeRef.current;
+    serialDecodeBufferRef.current = [...serialDecodeBufferRef.current, ...event.bytes];
+    if (mode === "line_kv") decodeLineKV(event.textLossy);
+    else if (mode === "json_lines") decodeJsonLines(event.textLossy);
+    else if (mode === "octolink_binary") decodeOctolinkBinary();
+  }
+
+  function decodeLineKV(text: string) {
+    serialLineBufferRef.current += text;
+    if (serialLineBufferRef.current.length > 8192) {
+      appendTerminalLine("system", "Line buffer overflow, clearing", "", []);
+      serialLineBufferRef.current = serialLineBufferRef.current.slice(-4096);
+    }
+    const parts = serialLineBufferRef.current.split(/[\r\n]+/);
+    serialLineBufferRef.current = parts.pop() || "";
+    for (const line of parts) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      const match = trimmed.match(/^(\w[\w.]*)\s*[:=,\s]\s*(-?[\d.]+(?:[eE][+-]?\d+)?)\s*$/);
+      if (match) {
+        const key = `stream:${match[1]}`;
+        const name = match[1];
+        const val = parseFloat(match[2]);
+        const vt: WatchVariable["value_type"] = Number.isInteger(val) ? (val >= 0 ? "u32" : "i32") : "float";
+        updateStreamVariable(key, name, vt, val, trimmed);
+      }
+    }
+  }
+
+  function decodeJsonLines(text: string) {
+    serialLineBufferRef.current += text;
+    if (serialLineBufferRef.current.length > 8192) {
+      appendTerminalLine("system", "Line buffer overflow, clearing", "", []);
+      serialLineBufferRef.current = serialLineBufferRef.current.slice(-4096);
+    }
+    const parts = serialLineBufferRef.current.split(/[\r\n]+/);
+    serialLineBufferRef.current = parts.pop() || "";
+    for (const line of parts) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const obj = JSON.parse(trimmed);
+        if (typeof obj !== "object" || !obj) continue;
+        const key = obj.id != null ? `stream:${obj.id}` : obj.name ? `stream:${obj.name}` : null;
+        if (!key) continue;
+        const name = obj.name || String(obj.id || key);
+        const vt = mapJsonTypeToValueType(obj.type);
+        const val = obj.value;
+        const shape = obj.shape;
+        updateStreamVariable(key, name, vt, val, trimmed, shape);
+      } catch {}
+    }
+  }
+
+  function mapJsonTypeToValueType(t?: string): WatchVariable["value_type"] {
+    if (!t) return "float";
+    const tl = t.toLowerCase();
+    if (tl.includes("float")) return "float";
+    if (tl.includes("u32") || tl.includes("uint32")) return "u32";
+    if (tl.includes("i32") || tl.includes("int32")) return "i32";
+    if (tl.includes("u16") || tl.includes("uint16")) return "u16";
+    if (tl.includes("i16") || tl.includes("int16")) return "i16";
+    if (tl.includes("u8") || tl.includes("uint8")) return "u8";
+    if (tl.includes("i8") || tl.includes("int8")) return "i8";
+    return "raw";
+  }
+
+  function decodeOctolinkBinary() {
+    let buf = serialDecodeBufferRef.current;
+    while (buf.length >= 10) {
+      // Find SOF
+      const sof = buf.indexOf(0xA5);
+      if (sof < 0) { serialDecodeBufferRef.current = []; return; }
+      if (sof > 0) { buf = buf.slice(sof); }
+      if (buf.length < 10) break;
+      if (buf[1] !== 0x5A) { buf = buf.slice(1); continue; }
+      // Header: [0]=0xA5 [1]=0x5A [2]=version [3]=varIdLo [4]=varIdHi [5]=valueType [6]=shapeLen
+      const version = buf[2];
+      if (version !== 1) {
+        appendTerminalLine("system", `Unsupported OctoLink binary version: ${version}`, "", []);
+        buf = buf.slice(2);
+        continue;
+      }
+      const varId = buf[3] | (buf[4] << 8);
+      const valueType = buf[5];
+      const shapeLen = buf[6];
+      const shapeStart = 7;
+      const payloadLenIndex = shapeStart + shapeLen;
+      if (buf.length < payloadLenIndex + 2) break;
+      const payloadLen = buf[payloadLenIndex] | (buf[payloadLenIndex + 1] << 8);
+      const payloadStart = payloadLenIndex + 2;
+      const crcIndex = payloadStart + payloadLen;
+      const totalLen = crcIndex + 1;
+      if (buf.length < totalLen) break;
+      const shape = shapeLen > 0 ? Array.from(buf.slice(shapeStart, shapeStart + shapeLen)) : [];
+      const payload = buf.slice(payloadStart, payloadStart + payloadLen);
+      // CRC: XOR from index 2 (version) to last payload byte
+      let crc = 0;
+      for (let i = 2; i < crcIndex; i++) crc ^= buf[i];
+      const expectedCrc = buf[crcIndex];
+      if (crc !== expectedCrc) {
+        appendTerminalLine("system", `CRC mismatch varId=${varId}, drop 1 byte`, "", []);
+        buf = buf.slice(1);
+        continue;
+      }
+      const parsed = parseOctolinkPayload(valueType, payload, shape);
+      updateStreamVariable(`stream:${varId}`, `var_${varId}`, parsed.vt, parsed.value, `bin:${varId}`, shape.length > 0 ? shape : undefined);
+      buf = buf.slice(totalLen);
+    }
+    serialDecodeBufferRef.current = buf;
+  }
+
+  function parseOctolinkPayload(valueType: number, payload: number[], _shape: number[]): { vt: WatchVariable["value_type"]; value: number | number[] | null } {
+    const dv = new DataView(new Uint8Array(payload).buffer);
+    const pl = payload.length;
+    switch (valueType) {
+      case 1: return { vt: "i32", value: pl >= 4 ? dv.getInt32(0, true) : null };
+      case 2: return { vt: "u32", value: pl >= 4 ? dv.getUint32(0, true) : null };
+      case 3: return { vt: "float", value: pl >= 4 ? dv.getFloat32(0, true) : null };
+      case 4: return { vt: "i16", value: pl >= 2 ? dv.getInt16(0, true) : null };
+      case 5: return { vt: "u16", value: pl >= 2 ? dv.getUint16(0, true) : null };
+      case 6: return { vt: "i8", value: pl >= 1 ? dv.getInt8(0) : null };
+      case 7: return { vt: "u8", value: pl >= 1 ? dv.getUint8(0) : null };
+      case 9: { // float32 array
+        const arr: number[] = [];
+        for (let i = 0; i + 3 < pl; i += 4) arr.push(dv.getFloat32(i, true));
+        return { vt: "float", value: arr };
+      }
+      case 10: { // u16 array
+        const arr: number[] = [];
+        for (let i = 0; i + 1 < pl; i += 2) arr.push(dv.getUint16(i, true));
+        return { vt: "u16", value: arr };
+      }
+      case 11: { // u8 matrix
+        const arr: number[] = [];
+        for (let i = 0; i < pl; i++) arr.push(dv.getUint8(i));
+        return { vt: "u8", value: arr };
+      }
+      default: return { vt: "raw", value: null };
+    }
+  }
+
+
+  function formatStreamDisplayValue(value: unknown): string {
+    if (typeof value === "number") return Number.isFinite(value) ? value.toFixed(3) : String(value);
+    if (Array.isArray(value)) return `[${value.slice(0, 8).join(", ")}${value.length > 8 ? ", ..." : ""}]`;
+    if (value == null) return "—";
+    return String(value);
+  }
+
+  function updateStreamVariable(key: string, name: string, valueType: WatchVariable["value_type"], value: unknown, raw: string, shape?: number[]) {
+    const now = Date.now();
+    const existing = streamLatestRef.current[key];
+    let lastValue: number | string | number[] | null = null;
+    if (typeof value === "number" && Number.isFinite(value)) {
+      lastValue = value;
+      const point: StreamSamplePoint = { t: now, value, raw, source: "serial" };
+      if (!streamHistoryRef.current[key]) streamHistoryRef.current[key] = [];
+      streamHistoryRef.current[key].push(point);
+      if (streamHistoryRef.current[key].length > MAX_STREAM_HISTORY) streamHistoryRef.current[key] = streamHistoryRef.current[key].slice(-MAX_STREAM_HISTORY);
+    } else if (Array.isArray(value)) {
+      lastValue = value;
+      for (let i = 0; i < value.length; i++) {
+        if (typeof value[i] === "number") {
+          const ak = `${key}[${i}]`;
+          if (!streamHistoryRef.current[ak]) streamHistoryRef.current[ak] = [];
+          streamHistoryRef.current[ak].push({ t: now, value: value[i], raw: `${raw}[${i}]`, source: "serial" });
+          if (streamHistoryRef.current[ak].length > MAX_STREAM_HISTORY) streamHistoryRef.current[ak] = streamHistoryRef.current[ak].slice(-MAX_STREAM_HISTORY);
+        }
+      }
+    } else {
+      lastValue = raw;
+    }
+    const nextVar: StreamVariable = {
+      key,
+      name: existing?.name ?? name,
+      displayName: existing?.displayName ?? name,
+      varId: existing?.varId,
+      valueType: valueType || existing?.valueType || "float",
+      source: "serial",
+      unit: existing?.unit,
+      shape: shape ?? existing?.shape,
+      lastRaw: raw,
+      lastValue,
+      lastDisplayValue: formatStreamDisplayValue(lastValue),
+      lastUpdateMs: now,
+      sampleCount: (existing?.sampleCount ?? 0) + 1,
+    };
+    streamLatestRef.current = { ...streamLatestRef.current, [key]: nextVar };
+    setStreamVariables(streamLatestRef.current);
+    setStreamDataVersion(v => v + 1);
+  }
+
+  function injectDemoSerialData() {
+    const demos = [
+      "yaw=12.34", "roll=-1.23", "pitch=0.05", "uwTick=1234567",
+      '{"id":1,"name":"yaw","type":"float","value":12.34}', '{"id":2,"name":"roll","type":"float","value":-1.23}',
+    ];
+    for (const demo of demos) {
+      const bytes = Array.from(new TextEncoder().encode(demo + "\r\n"));
+      handleSerialRx({ portName: "demo", bytes, textLossy: demo + "\r\n", timestampMs: Date.now() });
+    }
+    setProfileMessage({ type: "success", text: language === "zh" ? "已注入演示数据" : "Demo data injected" });
+  }
+
+  // ── Stream binding resolver ────────────────────────────────────────────
+  type BindingResult = { found: boolean; valueRaw: string | null; numericValue: number | null; arrayValue?: number[] | null; displayValue?: string; valueType?: WatchVariable["value_type"]; status: "ok"|"missing"|"stale"|"error"|"no_data"; lastUpdateMs?: number | null; sourceName?: string };
+
+  function getStreamValueByExpression(expression: string): BindingResult {
+    const sv = streamLatestRef.current[expression];
+    if (!sv) return { found: false, valueRaw: null, numericValue: null, status: "missing" };
+    const displayValue = sv.lastDisplayValue ?? formatStreamDisplayValue(sv.lastValue);
+    const sourceName = sv.displayName ?? sv.name;
+    if (sv.stale) {
+      const num = typeof sv.lastValue === "number" ? sv.lastValue : null;
+      const arr = Array.isArray(sv.lastValue) ? sv.lastValue : undefined;
+      return { found: true, valueRaw: displayValue, numericValue: num, arrayValue: arr, displayValue, valueType: sv.valueType, status: "stale", lastUpdateMs: sv.lastUpdateMs, sourceName };
+    }
+    if (typeof sv.lastValue === "number") {
+      return { found: true, valueRaw: displayValue, numericValue: sv.lastValue, displayValue, valueType: sv.valueType, status: "ok", lastUpdateMs: sv.lastUpdateMs, sourceName };
+    }
+    if (Array.isArray(sv.lastValue)) {
+      const first = sv.lastValue.length > 0 && typeof sv.lastValue[0] === "number" ? sv.lastValue[0] : null;
+      return { found: true, valueRaw: displayValue, numericValue: first, arrayValue: sv.lastValue, displayValue, valueType: sv.valueType, status: "ok", lastUpdateMs: sv.lastUpdateMs, sourceName };
+    }
+    return { found: true, valueRaw: displayValue, numericValue: null, displayValue, valueType: sv.valueType, status: sv.lastValue != null ? "ok" : "no_data", lastUpdateMs: sv.lastUpdateMs, sourceName };
+  }
+
+  function getBindingRuntimeValue(binding: WidgetBinding): BindingResult {
+    if (binding.source === "stream" || binding.expression.startsWith("stream:")) {
+      return getStreamValueByExpression(binding.expression);
+    }
+    const v = watchVars.find(w => w.expression === binding.expression);
+    if (!v) return { found: false, valueRaw: null, numericValue: null, status: "missing" };
+    const raw = v.value ?? null;
+    const numeric = parseWatchNumericValue(raw);
+    if (v.error || v.last_error) return { found: true, valueRaw: raw, numericValue: numeric, displayValue: raw ?? undefined, valueType: v.value_type, status: "error", lastUpdateMs: v.last_update_ms ?? null };
+    if (v.stale) return { found: true, valueRaw: raw, numericValue: numeric, displayValue: raw ?? undefined, valueType: v.value_type, status: "stale", lastUpdateMs: v.last_update_ms ?? null };
+    return { found: true, valueRaw: raw, numericValue: numeric, displayValue: raw ?? undefined, valueType: v.value_type, status: raw == null ? "no_data" : "ok", lastUpdateMs: v.last_update_ms ?? null };
+  }
+  _bindingResolverRef.current = getBindingRuntimeValue;
+
+  // Serial event listeners
+  useEffect(() => {
+    let unlistenRx: (() => void) | undefined;
+    let unlistenStatus: (() => void) | undefined;
+    listen<SerialRxEvent>("serial-rx", (e) => { handleSerialRx(e.payload); }).then(fn => { unlistenRx = fn; });
+    listen("serial-status-updated", () => refreshSerialStatus()).then(fn => { unlistenStatus = fn; });
+    return () => { unlistenRx?.(); unlistenStatus?.(); };
+  }, [serialTerminalPaused, serialDecoderMode]);
+
+  function renderSerialTerminalPanel(opts?: { compact?: boolean }) {
+    const isCompact = opts?.compact;
+    const recentLines = isCompact ? serialTerminalLines.slice(-60) : serialTerminalLines;
+    return (
+      <div className={`serial-terminal${isCompact ? " serial-terminal-compact" : ""}`}>
+        <div className="serial-terminal-header">
+          <span className="serial-terminal-header-stats">{t.rxBytes}: {serialStatus.rxBytes} · {t.txBytes}: {serialStatus.txBytes}</span>
+        </div>
+        <div className="serial-terminal-toolbar">
+          <div className="serial-terminal-toolbar-group">
+            <select className="serial-terminal-select" value={serialTerminalViewMode} onChange={e => setSerialTerminalViewMode(e.target.value as "text"|"hex"|"mixed")}>
+              <option value="text">{t.terminalText}</option><option value="hex">{t.terminalHex}</option><option value="mixed">{t.terminalMixed}</option>
+            </select>
+            <label className="watch-interval-label"><input type="checkbox" checked={serialShowTimestamp} onChange={e => setSerialShowTimestamp(e.target.checked)}/><span>{t.timestamp}</span></label>
+            <label className="watch-interval-label"><input type="checkbox" checked={serialTerminalPaused} onChange={e => setSerialTerminalPaused(e.target.checked)}/><span>{t.pause}</span></label>
+            <label className="watch-interval-label"><input type="checkbox" checked={serialTerminalAutoScroll} onChange={e => setSerialTerminalAutoScroll(e.target.checked)}/><span>{t.autoScroll}</span></label>
+          </div>
+          <div className="serial-terminal-toolbar-group">
+            <button className="serial-terminal-action" onClick={clearSerialTerminal}>{t.clear}</button>
+            {!isCompact && <button className="serial-terminal-action" onClick={copySerialTerminal}>{t.copy}</button>}
+            {!isCompact && <button className="serial-terminal-action" onClick={saveSerialTerminal}>{t.saveFile}</button>}
+          </div>
+        </div>
+        <div className="serial-terminal-body" ref={(el) => { if (el && serialTerminalAutoScroll && !serialTerminalPaused) el.scrollTop = el.scrollHeight; }}>
+          {recentLines.length === 0 && <div className="serial-terminal-line system"><span>{t.noSerialData}</span></div>}
+          {recentLines.map(line => (
+            <div key={line.id} className={`serial-terminal-line ${line.direction}`}>
+              <span className={`serial-terminal-badge ${line.direction}`}>{line.direction === "rx" ? "RX" : line.direction === "tx" ? "TX" : "SYS"}</span>
+              {serialShowTimestamp && <span className="serial-terminal-ts">{new Date(line.t).toLocaleTimeString()}</span>}
+              {serialTerminalViewMode === "text" && <span className="serial-terminal-text">{line.text}</span>}
+              {serialTerminalViewMode === "hex" && <span className="serial-terminal-hex">{line.hex}</span>}
+              {serialTerminalViewMode === "mixed" && <><span className="serial-terminal-hex">{line.hex}</span> <span className="serial-terminal-text">{line.text}</span></>}
+            </div>
+          ))}
+        </div>
+        <div className="serial-tx-row">
+          <select className="serial-terminal-select" style={{width:92}} value={serialTxMode} onChange={e => setSerialTxMode(e.target.value as "text"|"hex")}>
+            <option value="text">{t.terminalText}</option><option value="hex">{t.terminalHex}</option>
+          </select>
+          <select className="serial-terminal-select" style={{width:110}} value={serialAppendNewline} onChange={e => setSerialAppendNewline(e.target.value as "none"|"lf"|"crlf")}>
+            <option value="none">{t.noNewline}</option><option value="lf">LF</option><option value="crlf">CRLF</option>
+          </select>
+          <input type="text" className="serial-tx-input" value={serialTxInput} onChange={e => setSerialTxInput(e.target.value)}
+            onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendSerial(); } }}
+            placeholder={t.txPlaceholder} />
+          <button className="serial-send-button" onClick={sendSerial}>{t.send}</button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -5319,6 +5915,7 @@ function App() {
             { id: "widgets" as LeftWorkbenchTab, icon: "◧", label: t.widgetsTab },
             { id: "watch" as LeftWorkbenchTab, icon: "◉", label: t.watchTab },
             { id: "canvas" as LeftWorkbenchTab, icon: "▦", label: t.canvasTab },
+            { id: "stream" as LeftWorkbenchTab, icon: "⌁", label: t.streamTab },
             { id: "logs" as LeftWorkbenchTab, icon: "≡", label: t.logsTab },
             { id: "tools" as LeftWorkbenchTab, icon: "⚙", label: t.toolsTab },
           ]).map(tab => (
@@ -5331,7 +5928,7 @@ function App() {
 
         {/* ════════════ ACTIVE SIDE PANEL ════════════ */}
         <aside className="active-side-panel">
-          <div className="side-panel-header"><span className="side-panel-title">{({device:t.deviceTab,variables:t.variablesTab,widgets:t.widgetsTab,watch:t.watchTab,canvas:t.canvasTab,logs:t.logsTab,tools:t.toolsTab,settings:t.settingsTab})[activeLeftTab]}</span></div>
+          <div className="side-panel-header"><span className="side-panel-title">{({device:t.deviceTab,variables:t.variablesTab,widgets:t.widgetsTab,watch:t.watchTab,canvas:t.canvasTab,stream:t.streamTab,logs:t.logsTab,tools:t.toolsTab,settings:t.settingsTab})[activeLeftTab]}</span></div>
           <div className="side-panel-body">
 
           {activeLeftTab === "device" && (<>
@@ -5712,11 +6309,108 @@ function App() {
               {!selectedWidgetId && <div style={{color:"var(--muted)",fontSize:"0.82em"}}>{t.selectWidgetHint}</div>}
             </div>
           </>)}
+          {activeLeftTab === "stream" && (<>
+            <div className="panel">
+              <h3 className="panel-title">{t.streamTab}</h3>
+              <div style={{fontSize:12,color:"var(--muted)",marginBottom:8}}>{t.streamSubtitle}</div>
+            </div>
+            <div className="panel"><h3 className="panel-title">{t.serialConnection}</h3>
+              <div className="panel-row" style={{display:"flex",gap:6}}>
+                <div className="serial-field-label" style={{flex:1}}>
+                  <span>{t.serialPort}</span>
+                  <select className="serial-control" value={serialPortName} onChange={e => setSerialPortName(e.target.value)}>
+                    {serialPorts.length === 0 && <option value="">—</option>}
+                    {serialPorts.map(p => <option key={p.portName} value={p.portName}>{p.portName}{p.product ? ` (${p.product})` : ""}</option>)}
+                  </select>
+                </div>
+                <button className="serial-small-button" onClick={refreshSerialPorts} title={t.refreshPorts} style={{alignSelf:"flex-end",width:44}}>{t.refreshPorts}</button>
+              </div>
+              <div className="panel-row">
+                <div className="serial-field-label">
+                  <span>{t.baudRate}</span>
+                  <select className="serial-control" value={serialBaudRate} onChange={e => setSerialBaudRate(Number(e.target.value))}>
+                    {[115200,460800,921600,1000000,2000000].map(b => <option key={b} value={b}>{b}</option>)}
+                  </select>
+                </div>
+              </div>
+              <div className="panel-row" style={{display:"flex",gap:6}}>
+                <div className="serial-field-label"><span>{t.dataBits}</span><select className="serial-control" value={serialDataBits} onChange={e=>setSerialDataBits(Number(e.target.value))}>{[5,6,7,8].map(d=><option key={d} value={d}>{d}</option>)}</select></div>
+                <div className="serial-field-label"><span>{t.parity}</span><select className="serial-control" value={serialParity} onChange={e=>setSerialParity(e.target.value)}>{["none","even","odd"].map(p=><option key={p} value={p}>{p}</option>)}</select></div>
+                <div className="serial-field-label"><span>{t.stopBits}</span><select className="serial-control" value={serialStopBits} onChange={e=>setSerialStopBits(Number(e.target.value))}>{[1,2].map(s=><option key={s} value={s}>{s}</option>)}</select></div>
+                <div className="serial-field-label"><span>{t.flowControl}</span><select className="serial-control" value={serialFlowControl} onChange={e=>setSerialFlowControl(e.target.value)}>{["none","software","hardware"].map(f=><option key={f} value={f}>{f}</option>)}</select></div>
+              </div>
+              <div className="panel-row" style={{display:"flex",gap:8,alignItems:"center"}}>
+                {serialStatus.open ? (
+                  <button className="serial-primary-button btn-danger" onClick={closeSerial}>{t.closeSerial}</button>
+                ) : (
+                  <button className="serial-primary-button btn-accent" onClick={openSerial}>{t.openSerial}</button>
+                )}
+                <span className={`serial-status-badge ${serialStatus.open?"badge-ok":"badge-neutral"}`}>{serialStatus.open ? t.serialOpen : t.serialClosed}</span>
+              </div>
+              {serialStatus.lastError && <p className="error" style={{fontSize:12,marginTop:4}}>{serialStatus.lastError}</p>}
+              <div className="serial-status-row">
+                <span className="serial-stat">{t.rxBytes}: {serialStatus.rxBytes}</span>
+                <span className="serial-stat">{t.txBytes}: {serialStatus.txBytes}</span>
+              </div>
+            </div>
+            <div className="panel"><h3 className="panel-title">{t.decoder}</h3>
+              <div className="panel-row">
+                <select className="serial-control" value={serialDecoderMode} onChange={e => { const m = e.target.value as StreamDecoderMode; setSerialDecoderMode(m); if (m === "raw") { setLogTab("serial"); setShowLogs(true); }}}>
+                  <option value="raw">{t.decoderRaw}（{t.decoderRawHint}）</option>
+                  <option value="line_kv">{t.decoderLineKv}（key=value）</option>
+                  <option value="json_lines">{t.decoderJsonLines}</option>
+                  <option value="octolink_binary">{t.decoderOctolinkBinary}</option>
+                </select>
+              </div>
+              <div className="panel-row">
+                <button className="serial-primary-button btn-secondary" onClick={injectDemoSerialData}>{t.injectDemoData}</button>
+              </div>
+              <div style={{fontSize:12,color:"var(--muted)",marginTop:6}}>
+                {language === "zh" ? "原始终端也显示在下方，可打开底部完整控制台。" : "Raw terminal is shown below. You can also open the full bottom console."}
+                {" "}<button className="serial-small-button" style={{display:"inline"}} onClick={()=>{setLogTab("serial");setShowLogs(true);}}>{t.openFullConsole}</button>
+              </div>
+            </div>
+            <div className="panel"><h3 className="panel-title">{t.rawTerminal}</h3>
+              {renderSerialTerminalPanel({ compact: true })}
+            </div>
+            <div className="panel">
+              {Object.keys(streamVariables).length === 0 ? (
+                <><h3 className="panel-title">{t.streamVariables}</h3><div style={{fontSize:12,color:"var(--muted)",padding:"8px 0"}}>{t.noStreamVars}</div></>
+              ) : (
+                <><h3 className="panel-title">{t.streamVariables} ({Object.keys(streamVariables).length})</h3>
+                <div style={{fontSize:12,color:"var(--muted)",padding:"4px 0"}}>
+                  {Object.keys(streamVariables).length} {t.streamVarsSummary}
+                </div>
+                <div className="stream-variable-list" style={{maxHeight:160}}>
+                  {Object.values(streamVariables).slice(0, 8).map(sv => (
+                    <div key={sv.key} className="stream-variable-item" style={{padding:"4px 8px"}}>
+                      <div style={{display:"flex",alignItems:"center",gap:6}}>
+                        <span className="stream-variable-name" title={sv.key} style={{flex:1}}>{sv.displayName ?? sv.name}</span>
+                        <span className="stream-value-preview" style={{fontSize:12}}>{sv.lastDisplayValue ?? sv.lastRaw ?? "—"}</span>
+                      </div>
+                    </div>
+                  ))}
+                  {Object.keys(streamVariables).length > 8 && <div style={{fontSize:11,color:"var(--muted)",padding:"4px 0"}}>+{Object.keys(streamVariables).length - 8} more...</div>}
+                </div></>
+              )}
+            </div>
+            <div className="panel">
+              <div style={{fontSize:12,color:"var(--muted)"}}>
+                {t.decoder}: {serialDecoderMode} · {t.streamVarCount}: {Object.keys(streamVariables).length}
+              </div>
+            </div>
+          </>)}
           {activeLeftTab === "logs" && (<>
             <div className="panel"><h3 className="panel-title">{t.logsTab}</h3>
-              <div className="panel-row"><button className={`btn-sm ${logTab==="gdb"?"btn-accent":"btn-secondary"}`} onClick={()=>setLogTab("gdb")}>GDB</button><button className={`btn-sm ${logTab==="openocd"?"btn-accent":"btn-secondary"}`} onClick={()=>setLogTab("openocd")}>OpenOCD</button></div>
+              <div className="panel-row" style={{display:"flex",gap:6}}>
+                <button className={`serial-small-button ${logTab==="gdb"?"btn-accent":""}`} onClick={()=>setLogTab("gdb")}>GDB</button>
+                <button className={`serial-small-button ${logTab==="openocd"?"btn-accent":""}`} onClick={()=>setLogTab("openocd")}>OpenOCD</button>
+                <button className={`serial-small-button ${logTab==="serial"?"btn-accent":""}`} onClick={()=>{setLogTab("serial");setShowLogs(true);}}>{t.rawTerminal}</button>
+              </div>
               <div className="panel-row"><label className="watch-interval-label"><input type="checkbox" checked={autoScrollLogs} onChange={e=>setAutoScrollLogs(e.target.checked)}/><span>{t.autoScroll}</span></label></div>
-              <div style={{fontSize:"0.75em",color:"var(--muted)"}}>{(logTab==="gdb"?gdbLogs:ocdLogs).length} lines</div>
+              <div style={{fontSize:12,color:"var(--muted)"}}>
+                {logTab==="serial" ? `${t.rxBytes}: ${serialStatus.rxBytes} · ${t.txBytes}: ${serialStatus.txBytes} · ${serialTerminalLines.length} lines` : `${(logTab==="gdb"?gdbLogs:ocdLogs).length} lines`}
+              </div>
             </div>
           </>)}
           {activeLeftTab === "tools" && (<>
@@ -5801,8 +6495,9 @@ function App() {
               <div className="console-tabs">
                 <button className={`log-tab ${logTab === "gdb" ? "active" : ""}`} onClick={(e) => { e.stopPropagation(); setLogTab("gdb"); }}>GDB</button>
                 <button className={`log-tab ${logTab === "openocd" ? "active" : ""}`} onClick={(e) => { e.stopPropagation(); setLogTab("openocd"); }}>OpenOCD</button>
+                <button className={`log-tab ${logTab === "serial" ? "active" : ""}`} onClick={(e) => { e.stopPropagation(); setLogTab("serial"); }}>Serial</button>
               </div>
-              {showLogs && (
+              {showLogs && logTab !== "serial" && (
                 <div className="console-controls" onClick={(e) => e.stopPropagation()}>
                   <label className="watch-interval-label" onClick={(e) => e.stopPropagation()}>
                     <input type="checkbox" checked={autoScrollLogs} onChange={(e) => setAutoScrollLogs(e.target.checked)} />
@@ -5815,7 +6510,7 @@ function App() {
                 </div>
               )}
             </div>
-            {showLogs && (
+            {showLogs && logTab !== "serial" && (
               <div className="console-body">
                 {(logTab === "gdb" ? gdbLogs : ocdLogs).length === 0 && (
                   <div className="log-empty">No {logTab.toUpperCase()} logs yet.</div>
@@ -5826,6 +6521,11 @@ function App() {
                   </div>
                 ))}
                 <div ref={logTab === "gdb" ? gdbLogEndRef : ocdLogEndRef} />
+              </div>
+            )}
+            {showLogs && logTab === "serial" && (
+              <div className="console-body console-body-serial">
+                {renderSerialTerminalPanel()}
               </div>
             )}
           </section>
@@ -5974,8 +6674,9 @@ function App() {
               <div className="console-tabs">
                 <button className={`log-tab ${logTab === "gdb" ? "active" : ""}`} onClick={(e) => { e.stopPropagation(); setLogTab("gdb"); }}>GDB</button>
                 <button className={`log-tab ${logTab === "openocd" ? "active" : ""}`} onClick={(e) => { e.stopPropagation(); setLogTab("openocd"); }}>OpenOCD</button>
+                <button className={`log-tab ${logTab === "serial" ? "active" : ""}`} onClick={(e) => { e.stopPropagation(); setLogTab("serial"); }}>Serial</button>
               </div>
-              {showLogs && (
+              {showLogs && logTab !== "serial" && (
                 <div className="console-controls" onClick={(e) => e.stopPropagation()}>
                   <label className="watch-interval-label" onClick={(e) => e.stopPropagation()}>
                     <input type="checkbox" checked={autoScrollLogs} onChange={(e) => setAutoScrollLogs(e.target.checked)} />
@@ -5988,7 +6689,7 @@ function App() {
                 </div>
               )}
             </div>
-            {showLogs && (
+            {showLogs && logTab !== "serial" && (
               <div className="console-body">
                 {(logTab === "gdb" ? gdbLogs : ocdLogs).length === 0 && (
                   <div className="log-empty">No {logTab.toUpperCase()} logs yet.</div>
@@ -5999,6 +6700,11 @@ function App() {
                   </div>
                 ))}
                 <div ref={logTab === "gdb" ? gdbLogEndRef : ocdLogEndRef} />
+              </div>
+            )}
+            {showLogs && logTab === "serial" && (
+              <div className="console-body console-body-serial">
+                {renderSerialTerminalPanel()}
               </div>
             )}
           </section>
@@ -6039,6 +6745,56 @@ function App() {
               </div>
             </div>
           )}
+
+          {/* ── Data Sources Panel ──────────────────────────────────── */}
+          <div className="panel" style={{marginBottom:4}}>
+            <h3 className="panel-title">{t.dataSources}</h3>
+            <div style={{display:"flex",gap:4,marginBottom:6}}>
+              {(["all","gdb","stream"] as DataSourceFilter[]).map(f => (
+                <button key={f} className={`serial-small-button${dataSourceFilter===f?" btn-accent":""}`} onClick={()=>setDataSourceFilter(f)}>{f==="all"?t.allSources:f==="gdb"?t.gdbSource:t.streamSource}</button>
+              ))}
+            </div>
+            <input type="text" className="serial-control" style={{width:"100%",height:30,marginBottom:6,fontSize:12}} placeholder={`${t.sourceName}...`} value={dataSourceSearch} onChange={e=>setDataSourceSearch(e.target.value)} />
+            <div style={{maxHeight:260,overflowY:"auto",display:"flex",flexDirection:"column",gap:4}}>
+              {(() => {
+                const items: { id:string; source:"gdb"|"stream"; expression:string; name:string; displayName:string; valueType:string; displayValue:string; status:string; sampleCount:number; shape?:number[] }[] = [];
+                if (dataSourceFilter !== "stream") {
+                  watchVars.forEach(v => {
+                    const s = v.stale ? "stale" : v.error ? "error" : v.value != null ? "ok" : "no_data";
+                    items.push({ id:`gdb:${v.id}`, source:"gdb", expression:v.expression, name:v.expression, displayName:v.expression, valueType:v.value_type, displayValue:v.value ?? "—", status:s, sampleCount:v.success_count });
+                  });
+                }
+                if (dataSourceFilter !== "gdb") {
+                  Object.values(streamVariables).forEach(sv => {
+                    items.push({ id:`stream:${sv.key}`, source:"stream", expression:sv.key, name:sv.name, displayName:sv.displayName ?? sv.name, valueType:sv.valueType, displayValue:sv.lastDisplayValue ?? "—", status:sv.lastUpdateMs ? "ok" : "no_data", sampleCount:sv.sampleCount, shape:sv.shape });
+                  });
+                }
+                const filtered = dataSourceSearch ? items.filter(i => i.name.toLowerCase().includes(dataSourceSearch.toLowerCase()) || i.displayName.toLowerCase().includes(dataSourceSearch.toLowerCase())) : items;
+                if (filtered.length === 0) return <div style={{fontSize:12,color:"var(--muted)",padding:"8px 0"}}>{t.noDataSources}</div>;
+                return filtered.map(item => (
+                  <div key={item.id} className="stream-variable-item" style={{padding:"6px 8px"}}>
+                    <div style={{display:"flex",alignItems:"center",gap:6}}>
+                      <span className={`serial-terminal-badge ${item.source==="stream"?"tx":"rx"}`} style={{fontSize:9,minWidth:28}}>{item.source==="stream"?"STR":"GDB"}</span>
+                      {item.source === "stream" && editingStreamNameKey === item.expression ? (
+                        <input type="text" className="serial-control" style={{height:22,fontSize:12,flex:1}} defaultValue={item.displayName} autoFocus onBlur={e => { renameStreamVariable(item.expression, e.target.value); setEditingStreamNameKey(null); }} onKeyDown={e => { if (e.key === "Enter") { renameStreamVariable(item.expression, (e.target as HTMLInputElement).value); setEditingStreamNameKey(null); } }} />
+                      ) : (
+                        <span className="stream-variable-name" style={{flex:1,cursor:item.source==="stream"?"pointer":"default"}} onClick={() => item.source==="stream" && setEditingStreamNameKey(item.expression)} title={item.source==="stream" ? t.rename : item.expression}>{item.displayName}</span>
+                      )}
+                      <span className={`badge ${item.status==="ok"?"badge-ok":item.status==="stale"?"badge-stale":"badge-neutral"}`} style={{fontSize:10}}>{item.status==="ok"?"OK":item.status==="stale"?"STALE":item.status==="error"?"ERR":"—"}</span>
+                    </div>
+                    <div style={{fontSize:12,color:"var(--accent)",fontFamily:"monospace",marginTop:2}}>{item.displayValue}</div>
+                    <div style={{display:"flex",gap:4,marginTop:4}}>
+                      <ExpressionDragSource expression={item.expression} valueType={item.valueType as WatchVariable["value_type"]} source={item.source==="stream"?"stream":"watch"} label={item.displayName} shape={item.shape} className="" onClick={() => { if (selectedWidgetId) bindExpressionToWidget(selectedWidgetId, item.expression, { valueType: item.valueType as WatchVariable["value_type"], label: item.displayName, source: item.source }); else setProfileMessage({ type: "info", text: t.selectWidgetFirst }); }} onBeginDrag={beginExpressionPointerDrag}>
+                        <button className="serial-small-button" style={{height:22,fontSize:10,padding:"0 6px"}}>{t.bind}</button>
+                      </ExpressionDragSource>
+                      <button className="serial-small-button" style={{height:22,fontSize:10,padding:"0 6px",background:"var(--accent)",color:"#fff",borderColor:"var(--accent)"}} onClick={() => { const w={id:`nc-${Date.now()}`,type:"numeric_card" as DashboardWidgetType,title:item.displayName,layout:{x:0,y:0,w:3,h:3},bindings:[makeWidgetBinding(item.expression, item.valueType as WatchVariable["value_type"], {source:item.source==="stream"?"stream":"watch",label:item.displayName,shape:item.shape})],config:{}}; commitCanvasChange(prev=>({...prev,updatedAt:new Date().toISOString(),widgets:[...prev.widgets,w]})); setSelectedWidgetId(w.id); setDashboardMode("dashboard"); }}>{t.createCard}</button>
+                      <button className="serial-small-button" style={{height:22,fontSize:10,padding:"0 6px",background:"var(--accent)",color:"#fff",borderColor:"var(--accent)"}} onClick={() => { const w={id:`lp-${Date.now()}`,type:"live_plot" as DashboardWidgetType,title:item.displayName,layout:{x:0,y:0,w:8,h:8},bindings:[makeWidgetBinding(item.expression, item.valueType as WatchVariable["value_type"], {source:item.source==="stream"?"stream":"watch",label:item.displayName,shape:item.shape})],config:{}}; commitCanvasChange(prev=>({...prev,updatedAt:new Date().toISOString(),widgets:[...prev.widgets,w]})); setSelectedWidgetId(w.id); setDashboardMode("dashboard"); }}>{t.createPlot}</button>
+                    </div>
+                  </div>
+                ));
+              })()}
+            </div>
+          </div>
 
           {/* ── Watch Variables ──────────────────────────────────── */}
           <div className="watch-sidebar-panel">

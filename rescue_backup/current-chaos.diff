@@ -1,0 +1,1443 @@
+diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+index ef07df7..dc722f8 100644
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -1,8 +1,9 @@
+ use serde::{Deserialize, Serialize};
+ use std::collections::HashMap;
+-use std::io::{BufRead, BufReader, Write};
++use std::io::{BufRead, BufReader, Read, Write};
+ use std::net::{SocketAddr, TcpStream};
+ use std::process::{Child, ChildStdin, Command, Stdio};
++use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::{Arc, Mutex};
+ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+ use tauri::{AppHandle, Emitter};
+@@ -4279,6 +4280,7 @@ fn run_offline_gdb_batch_out(gdb_exe: &str, elf_path: &str, gdb_commands: &[&str
+             Ok(None) => {
+                 if start.elapsed() > timeout {
+                     let _ = child.kill();
++                    let _ = timed_out; // suppress unused warning
+                     timed_out = true;
+                     // Wait for kill to finalize
+                     let _ = child.wait();
+@@ -4478,7 +4480,7 @@ fn offline_nm_list_variables(req: OfflineNmListRequest) -> Result<GdbListVariabl
+         if line.is_empty() { continue; }
+         let parts: Vec<&str> = line.splitn(3, ' ').collect();
+         if parts.len() < 2 { continue; }
+-        let (addr, sym_type, name) = if parts.len() == 2 { (parts[0], "", parts[1]) } else { (parts[0], parts[1], parts[2]) };
++        let (_addr, sym_type, name) = if parts.len() == 2 { (parts[0], "", parts[1]) } else { (parts[0], parts[1], parts[2]) };
+         let name = name.trim();
+         if name.is_empty() || name.starts_with("__") || name.starts_with("_e") || name.starts_with("_s") { continue; }
+         let s_type = sym_type.trim().to_uppercase();
+@@ -4897,6 +4899,295 @@ fn offline_expand_expression(
+     })
+ }
+ 
++// ── Serial Port Management ─────────────────────────────────────────────────
++
++#[derive(Clone, Serialize)]
++#[serde(rename_all = "camelCase")]
++struct SerialPortInfoDto {
++    port_name: String,
++    port_type: String,
++    manufacturer: Option<String>,
++    product: Option<String>,
++    serial_number: Option<String>,
++    vid: Option<u16>,
++    pid: Option<u16>,
++}
++
++#[derive(Clone, Deserialize)]
++#[serde(rename_all = "camelCase")]
++struct SerialOpenRequest {
++    port_name: String,
++    baud_rate: u32,
++    data_bits: Option<u8>,
++    stop_bits: Option<u8>,
++    parity: Option<String>,
++    flow_control: Option<String>,
++    timeout_ms: Option<u64>,
++}
++
++#[derive(Clone, Deserialize)]
++#[serde(rename_all = "camelCase")]
++struct SerialWriteRequest {
++    data: Vec<u8>,
++}
++
++#[derive(Clone, Serialize)]
++#[serde(rename_all = "camelCase")]
++struct SerialStatus {
++    open: bool,
++    port_name: Option<String>,
++    baud_rate: Option<u32>,
++    rx_bytes: u64,
++    tx_bytes: u64,
++    last_error: Option<String>,
++    message: String,
++}
++
++#[derive(Clone, Serialize)]
++#[serde(rename_all = "camelCase")]
++struct SerialRxEvent {
++    port_name: String,
++    bytes: Vec<u8>,
++    text_lossy: String,
++    timestamp_ms: u128,
++}
++
++struct SerialPortState {
++    writer: Mutex<Option<Box<dyn serialport::SerialPort>>>,
++    running: Arc<AtomicBool>,
++    port_name: Mutex<Option<String>>,
++    baud_rate: Mutex<Option<u32>>,
++    rx_bytes: Arc<Mutex<u64>>,
++    tx_bytes: Arc<Mutex<u64>>,
++    last_error: Arc<Mutex<Option<String>>>,
++}
++
++fn map_data_bits(bits: u8) -> serialport::DataBits {
++    match bits {
++        5 => serialport::DataBits::Five,
++        6 => serialport::DataBits::Six,
++        7 => serialport::DataBits::Seven,
++        _ => serialport::DataBits::Eight,
++    }
++}
++
++fn map_stop_bits(bits: u8) -> serialport::StopBits {
++    match bits {
++        2 => serialport::StopBits::Two,
++        _ => serialport::StopBits::One,
++    }
++}
++
++fn map_parity(p: &str) -> serialport::Parity {
++    match p.to_lowercase().as_str() {
++        "even" => serialport::Parity::Even,
++        "odd" => serialport::Parity::Odd,
++        _ => serialport::Parity::None,
++    }
++}
++
++fn map_flow_control(fc: &str) -> serialport::FlowControl {
++    match fc.to_lowercase().as_str() {
++        "software" => serialport::FlowControl::Software,
++        "hardware" => serialport::FlowControl::Hardware,
++        _ => serialport::FlowControl::None,
++    }
++}
++
++fn make_serial_status(state: &SerialPortState) -> SerialStatus {
++    let port_name = state.port_name.lock().unwrap_or_else(|e| e.into_inner()).clone();
++    let baud_rate = *state.baud_rate.lock().unwrap_or_else(|e| e.into_inner());
++    let rx_bytes = *state.rx_bytes.lock().unwrap_or_else(|e| e.into_inner());
++    let tx_bytes = *state.tx_bytes.lock().unwrap_or_else(|e| e.into_inner());
++    let last_error = state.last_error.lock().unwrap_or_else(|e| e.into_inner()).clone();
++    let running = state.running.load(Ordering::SeqCst);
++    let message = if running {
++        format!("Serial port {} open at {} baud", port_name.as_deref().unwrap_or("?"), baud_rate.unwrap_or(0))
++    } else {
++        "Serial port closed".to_string()
++    };
++    SerialStatus { open: running, port_name, baud_rate, rx_bytes, tx_bytes, last_error, message }
++}
++
++#[tauri::command]
++fn list_serial_ports() -> Result<Vec<SerialPortInfoDto>, String> {
++    let ports = serialport::available_ports().map_err(|e| e.to_string())?;
++    Ok(ports.into_iter().map(|p| {
++        let port_type = match &p.port_type {
++            serialport::SerialPortType::UsbPort(info) => {
++                SerialPortInfoDto {
++                    port_name: p.port_name.clone(),
++                    port_type: "usb".to_string(),
++                    manufacturer: info.manufacturer.clone(),
++                    product: info.product.clone(),
++                    serial_number: info.serial_number.clone(),
++                    vid: Some(info.vid),
++                    pid: Some(info.pid),
++                }
++            }
++            serialport::SerialPortType::BluetoothPort => SerialPortInfoDto {
++                port_name: p.port_name.clone(),
++                port_type: "bluetooth".to_string(),
++                manufacturer: None, product: None, serial_number: None, vid: None, pid: None,
++            },
++            serialport::SerialPortType::PciPort => SerialPortInfoDto {
++                port_name: p.port_name.clone(),
++                port_type: "pci".to_string(),
++                manufacturer: None, product: None, serial_number: None, vid: None, pid: None,
++            },
++            _ => SerialPortInfoDto {
++                port_name: p.port_name.clone(),
++                port_type: "unknown".to_string(),
++                manufacturer: None, product: None, serial_number: None, vid: None, pid: None,
++            },
++        };
++        port_type
++    }).collect())
++}
++
++#[tauri::command]
++fn open_serial(
++    request: SerialOpenRequest,
++    app: AppHandle,
++    state: tauri::State<'_, SerialPortState>,
++) -> Result<SerialStatus, String> {
++    // Close existing port first
++    {
++        let mut w = state.writer.lock().map_err(|e| e.to_string())?;
++        *w = None;
++    }
++    state.running.store(false, Ordering::SeqCst);
++    // Give old reader thread time to exit
++    std::thread::sleep(Duration::from_millis(80));
++
++    // Reset counters for new session
++    if let Ok(mut rx) = state.rx_bytes.lock() { *rx = 0; }
++    if let Ok(mut tx) = state.tx_bytes.lock() { *tx = 0; }
++    if let Ok(mut le) = state.last_error.lock() { *le = None; }
++
++    let data_bits = map_data_bits(request.data_bits.unwrap_or(8));
++    let stop_bits = map_stop_bits(request.stop_bits.unwrap_or(1));
++    let parity = map_parity(&request.parity.as_deref().unwrap_or("none"));
++    let flow_control = map_flow_control(&request.flow_control.as_deref().unwrap_or("none"));
++    let timeout = Duration::from_millis(request.timeout_ms.unwrap_or(50));
++
++    let port = serialport::new(&request.port_name, request.baud_rate)
++        .data_bits(data_bits)
++        .stop_bits(stop_bits)
++        .parity(parity)
++        .flow_control(flow_control)
++        .timeout(timeout)
++        .open()
++        .map_err(|e| format!("Failed to open {}: {}", request.port_name, e))?;
++
++    let mut reader_port = port.try_clone().map_err(|e| format!("Failed to clone port: {}", e))?;
++
++    {
++        let mut w = state.writer.lock().map_err(|e| e.to_string())?;
++        *w = Some(port);
++    }
++    {
++        let mut pn = state.port_name.lock().map_err(|e| e.to_string())?;
++        *pn = Some(request.port_name.clone());
++    }
++    {
++        let mut br = state.baud_rate.lock().map_err(|e| e.to_string())?;
++        *br = Some(request.baud_rate);
++    }
++    state.running.store(true, Ordering::SeqCst);
++
++    let running_flag = Arc::clone(&state.running);
++    let rx_bytes_shared = Arc::clone(&state.rx_bytes);
++    let last_error_shared = Arc::clone(&state.last_error);
++    let app_clone = app.clone();
++    let port_name_clone = request.port_name.clone();
++
++    std::thread::spawn(move || {
++        let mut buf = vec![0u8; 4096];
++        loop {
++            if !running_flag.load(Ordering::SeqCst) {
++                break;
++            }
++            match reader_port.read(&mut buf) {
++                Ok(0) => {
++                    std::thread::sleep(Duration::from_millis(5));
++                    continue;
++                }
++                Ok(n) => {
++                    let bytes = buf[..n].to_vec();
++                    let text_lossy = String::from_utf8_lossy(&bytes).to_string();
++                    if let Ok(mut rx) = rx_bytes_shared.lock() {
++                        *rx += n as u64;
++                    }
++                    let _ = app_clone.emit("serial-rx", SerialRxEvent {
++                        port_name: port_name_clone.clone(),
++                        bytes: bytes.clone(),
++                        text_lossy,
++                        timestamp_ms: timestamp_ms(),
++                    });
++                }
++                Err(ref e) if e.kind() == std::io::ErrorKind::TimedOut || e.kind() == std::io::ErrorKind::WouldBlock => {
++                    continue;
++                }
++                Err(e) => {
++                    if let Ok(mut le) = last_error_shared.lock() { *le = Some(e.to_string()); }
++                    let _ = app_clone.emit("serial-status-updated", &());
++                    break;
++                }
++            }
++        }
++    });
++
++    let _ = app.emit("serial-status-updated", &());
++    Ok(make_serial_status(&state))
++}
++
++#[tauri::command]
++fn close_serial(state: tauri::State<'_, SerialPortState>) -> Result<SerialStatus, String> {
++    state.running.store(false, Ordering::SeqCst);
++    {
++        let mut w = state.writer.lock().map_err(|e| e.to_string())?;
++        *w = None;
++    }
++    {
++        let mut pn = state.port_name.lock().map_err(|e| e.to_string())?;
++        *pn = None;
++    }
++    {
++        let mut br = state.baud_rate.lock().map_err(|e| e.to_string())?;
++        *br = None;
++    }
++    Ok(make_serial_status(&state))
++}
++
++#[tauri::command]
++fn get_serial_status(state: tauri::State<'_, SerialPortState>) -> Result<SerialStatus, String> {
++    Ok(make_serial_status(&state))
++}
++
++#[tauri::command]
++fn write_serial(
++    request: SerialWriteRequest,
++    state: tauri::State<'_, SerialPortState>,
++) -> Result<SerialStatus, String> {
++    let mut w = state.writer.lock().map_err(|e| e.to_string())?;
++    let writer = w.as_mut().ok_or("Serial port is not open".to_string())?;
++    writer.write_all(&request.data).map_err(|e| format!("Write error: {}", e))?;
++    writer.flush().map_err(|e| format!("Flush error: {}", e))?;
++    if let Ok(mut tx) = state.tx_bytes.lock() {
++        *tx += request.data.len() as u64;
++    }
++    Ok(make_serial_status(&state))
++}
++
++#[tauri::command]
++fn clear_serial_counters(state: tauri::State<'_, SerialPortState>) -> Result<SerialStatus, String> {
++    if let Ok(mut rx) = state.rx_bytes.lock() { *rx = 0; }
++    if let Ok(mut tx) = state.tx_bytes.lock() { *tx = 0; }
++    if let Ok(mut le) = state.last_error.lock() { *le = None; }
++    Ok(make_serial_status(&state))
++}
++
+ // ── App Entry ───────────────────────────────────────────────────────────────
+ 
+ #[cfg_attr(mobile, tauri::mobile_entry_point)]
+@@ -4944,6 +5235,15 @@ pub fn run() {
+             source_count: Mutex::new(0),
+             variable_count: Mutex::new(0),
+         })
++        .manage(SerialPortState {
++            writer: Mutex::new(None),
++            running: Arc::new(AtomicBool::new(false)),
++            port_name: Mutex::new(None),
++            baud_rate: Mutex::new(None),
++            rx_bytes: Arc::new(Mutex::new(0)),
++            tx_bytes: Arc::new(Mutex::new(0)),
++            last_error: Arc::new(Mutex::new(None)),
++        })
+         .invoke_handler(tauri::generate_handler![
+             get_backend_status,
+             check_toolchain,
+@@ -4989,7 +5289,13 @@ pub fn run() {
+             offline_gdb_list_variables,
+             offline_gdb_query_type,
+             offline_gdb_expand_expression,
+-            offline_nm_list_variables
++            offline_nm_list_variables,
++            list_serial_ports,
++            open_serial,
++            close_serial,
++            get_serial_status,
++            write_serial,
++            clear_serial_counters
+         ])
+         .run(tauri::generate_context!())
+         .expect("error while running tauri application");
+diff --git a/src/App.css b/src/App.css
+index 9ae134f..5bdc799 100644
+--- a/src/App.css
++++ b/src/App.css
+@@ -3172,7 +3172,7 @@ body.octolink-palette-dragging * { cursor: grabbing !important; }
+ .expression-draggable:active { cursor: grabbing; }
+ 
+ /* ── Expression Drag Source ──────────────────────────────────────────── */
+-.expression-drag-source { display: inline-flex; align-items: center; gap: 3px; cursor: grab; user-select: none; -webkit-user-drag: none; }
++.expression-drag-source { display: inline-flex; align-items: center; gap: 3px; cursor: grab; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; touch-action: none; }
+ .expression-drag-source * { -webkit-user-drag: none; }
+ .expression-drag-source:active { cursor: grabbing; }
+ .expression-drag-handle { opacity: 0.45; margin-right: 1px; font-size: 0.7em; user-select: none; line-height: 1; }
+@@ -3182,14 +3182,58 @@ body.octolink-palette-dragging * { cursor: grabbing !important; }
+ .watch-sidebar-expression-drag { min-width: 0; max-width: 100%; }
+ .watch-sidebar-expression-drag .expression-drag-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+ .variable-tree-expression-drag, .symbol-expression-drag { max-width: 100%; }
++.data-source-drag { display: block; width: 100%; cursor: grab; position: relative; padding-left: 14px; }
++.data-source-drag .expression-drag-label { display: block; width: 100%; }
++.data-source-drag .expression-drag-handle { position: absolute; left: -2px; top: 50%; transform: translateY(-50%); opacity: 0.3; }
++.data-source-main { user-select: none; -webkit-user-select: none; touch-action: none; cursor: grab; }
++.data-source-main:active { cursor: grabbing; }
++
+ .expression-drag-ghost {
+   position: fixed; z-index: 10001; pointer-events: none;
+   background: var(--surface); border: 1px solid var(--accent); border-radius: 999px;
+   padding: 5px 10px; box-shadow: var(--shadow-lg); color: var(--accent);
+   font-size: 0.78em; font-family: monospace; font-weight: 600;
++  user-select: none; -webkit-user-select: none;
++}
++
++/* ── Drag state: global no-select ──────────────────────────────────── */
++html.octolink-no-select,
++html.octolink-no-select body,
++body.octolink-expr-dragging,
++body.octolink-widget-dragging,
++body.octolink-palette-dragging {
++  user-select: none !important;
++  -webkit-user-select: none !important;
++  -ms-user-select: none !important;
+ }
+-body.octolink-expr-dragging { user-select: none !important; cursor: grabbing !important; }
++html.octolink-no-select *,
++body.octolink-expr-dragging *,
++body.octolink-widget-dragging *,
++body.octolink-palette-dragging * {
++  user-select: none !important;
++  -webkit-user-select: none !important;
++  -ms-user-select: none !important;
++}
++body.octolink-expr-dragging input,
++body.octolink-expr-dragging textarea,
++body.octolink-expr-dragging select,
++body.octolink-expr-dragging [contenteditable],
++body.octolink-widget-dragging input,
++body.octolink-widget-dragging textarea,
++body.octolink-widget-dragging select,
++body.octolink-widget-dragging [contenteditable],
++.allow-text-select {
++  user-select: text !important;
++  -webkit-user-select: text !important;
++}
++body.octolink-expr-dragging { cursor: grabbing !important; }
+ body.octolink-expr-dragging * { cursor: grabbing !important; }
++body.octolink-widget-dragging { cursor: grabbing !important; }
++body.octolink-widget-dragging * { cursor: grabbing !important; }
++body.octolink-palette-dragging { cursor: copy !important; }
++body.octolink-palette-dragging * { cursor: copy !important; }
++
++.no-text-select { user-select: none; -webkit-user-select: none; -webkit-user-drag: none; }
+ 
+ /* bind fallback button */
+ .bind-to-selected-btn { height: 20px; padding: 0 5px; font-size: 0.65em; flex-shrink: 0; }
+@@ -3199,4 +3243,90 @@ body.octolink-expr-dragging * { cursor: grabbing !important; }
+ 
+ /* ── Binding drop target ────────────────────────────────────────────── */
+ .dashboard-widget.binding-drop-target { outline: 2px dashed var(--accent); outline-offset: 3px; background: rgba(217,119,6,0.06); }
++
++/* ── Serial Panel Controls ────────────────────────────────────────────── */
++.serial-field-label { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
++.serial-field-label > span { font-size: 12px; color: var(--muted); white-space: nowrap; }
++.serial-field-label > select { height: 38px; font-size: 13px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: var(--text); padding: 0 8px; }
++.serial-control { height: 38px; font-size: 13px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: var(--text); padding: 0 8px; }
++.serial-primary-button { height: 42px; font-size: 14px; font-weight: 600; border: none; border-radius: 6px; cursor: pointer; flex: 1; }
++.serial-small-button { height: 30px; font-size: 12px; padding: 0 10px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface-2); color: var(--text); cursor: pointer; }
++.serial-small-button:hover { background: var(--surface-3); }
++.serial-status-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
++.serial-stat { font-size: 12px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
++.serial-status-badge { font-size: 12px; padding: 2px 10px; border-radius: 999px; font-weight: 600; }
++
++/* ── Serial Terminal ─────────────────────────────────────────────────── */
++.serial-terminal { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--mono-bg); border-radius: 4px; overflow: hidden; }
++.serial-terminal-compact { max-height: 360px; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; }
++.serial-terminal-header { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--surface-3); flex-shrink: 0; }
++.serial-terminal-header-stats { font-size: 12px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
++.serial-terminal-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 12px; border-bottom: 1px solid var(--border); background: var(--surface-3); flex-shrink: 0; }
++.serial-terminal-toolbar-group { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
++.serial-terminal-select { height: 30px; font-size: 12px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: var(--text); padding: 0 6px; }
++.serial-terminal-action { height: 30px; font-size: 12px; padding: 0 10px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface-2); color: var(--text); cursor: pointer; }
++.serial-terminal-action:hover { background: var(--surface-3); }
++.serial-terminal-body { flex: 1 1 auto; overflow-y: auto; padding: 6px 8px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12.5px; line-height: 1.6; min-height: 0; white-space: pre-wrap; word-break: break-all; }
++.serial-terminal-line { padding: 2px 6px; border-bottom: 1px solid rgba(0,0,0,.03); display: flex; gap: 8px; align-items: flex-start; }
++.serial-terminal-line.rx { color: var(--text); }
++.serial-terminal-line.tx { color: var(--accent); background: rgba(217,119,6,0.06); }
++.serial-terminal-line.system { color: var(--muted); font-style: italic; }
++.serial-terminal-badge { display: inline-block; font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 3px; flex-shrink: 0; min-width: 24px; text-align: center; letter-spacing: 0.02em; }
++.serial-terminal-badge.rx { background: rgba(16,185,129,0.12); color: #10b981; }
++.serial-terminal-badge.tx { background: rgba(217,119,6,0.12); color: var(--accent); }
++.serial-terminal-badge.sys { background: rgba(107,114,128,0.12); color: var(--muted); }
++.serial-terminal-ts { color: var(--muted); font-size: 11px; flex-shrink: 0; min-width: 70px; }
++.serial-terminal-hex { color: #b45309; font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-all; letter-spacing: 0.02em; }
++.serial-terminal-text { color: var(--text); font-size: 12.5px; }
++.serial-tx-row { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--border); background: var(--surface-3); flex-shrink: 0; }
++.serial-tx-input { flex: 1; height: 40px; border: 1px solid var(--border); border-radius: 4px; padding: 0 10px; background: var(--surface); color: var(--text); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 13px; }
++.serial-tx-input:focus { border-color: var(--accent); outline: none; }
++.serial-send-button { width: 80px; height: 40px; font-size: 14px; font-weight: 600; border: none; border-radius: 6px; background: var(--accent); color: #fff; cursor: pointer; }
++.serial-send-button:hover { filter: brightness(1.1); }
++.console-body-serial { padding: 0; display: flex; flex-direction: column; min-height: 0; }
++
++/* ── Stream Variables ────────────────────────────────────────────────── */
++.stream-variable-list { display: flex; flex-direction: column; gap: 6px; max-height: 300px; overflow-y: auto; }
++.stream-variable-item { padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); }
++.stream-variable-name { font-size: 13px; font-weight: 600; color: var(--text); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
++.stream-value-preview { font-size: 0.85em; color: var(--accent); font-family: monospace; margin-top: 2px; }
++.stream-status-badge { font-size: 0.68em; padding: 1px 6px; border-radius: 999px; }
++
++/* ── Right Rail Layout ─────────────────────────────────────────────── */
++.right-rail { width: var(--right-rail-width, 340px); min-width: 300px; max-width: 460px; display: flex; flex-direction: column; min-height: 0; overflow: hidden; background: var(--surface-2); border-left: 1px solid var(--border); }
++.right-rail-collapsed { width: 36px; min-width: 36px; max-width: 36px; }
++.right-rail-header { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
++.right-rail-title { font-size: 13px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
++.right-rail-collapse-btn { width: 24px; height: 24px; display: flex; align-items: center; justify-content: center; border: none; background: transparent; color: var(--muted); cursor: pointer; border-radius: 4px; font-size: 14px; flex-shrink: 0; }
++.right-rail-collapse-btn:hover { background: var(--surface-3); color: var(--text); }
++.right-rail-tabs { display: flex; border-bottom: 1px solid var(--border); flex-shrink: 0; }
++.right-rail-tab { flex: 1; padding: 8px 6px; font-size: 12px; font-weight: 500; text-align: center; border: none; background: transparent; color: var(--muted); cursor: pointer; border-bottom: 2px solid transparent; transition: color 0.15s, border-color 0.15s; white-space: nowrap; }
++.right-rail-tab:hover { color: var(--text); background: var(--surface-3); }
++.right-rail-tab.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
++.right-rail-body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
++.right-rail-collapsed .right-rail-tabs,
++.right-rail-collapsed .right-rail-body,
++.right-rail-collapsed .right-rail-title { display: none; }
++.right-rail-collapsed .right-rail-header { justify-content: center; padding: 8px 0; }
++
++/* ── Inspector Sections ────────────────────────────────────────────── */
++.inspector-section { border-bottom: 1px solid var(--border); }
++.inspector-section-header { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; cursor: pointer; user-select: none; -webkit-user-select: none; }
++.inspector-section-header:hover { background: var(--surface-3); }
++.inspector-section-title { font-size: 12px; font-weight: 600; color: var(--text); }
++.inspector-section-arrow { font-size: 10px; color: var(--muted); transition: transform 0.15s; }
++.inspector-section-arrow.collapsed { transform: rotate(-90deg); }
++.inspector-section-body { padding: 6px 10px 10px; }
++.inspector-section-body.collapsed { display: none; }
++
++/* ── Data Source Item Compact ──────────────────────────────────────── */
++.data-source-item { padding: 5px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface-2); }
++.data-source-item + .data-source-item { margin-top: 4px; }
++.data-source-actions { display: flex; gap: 4px; margin-top: 4px; }
++.data-source-actions button { height: 20px; font-size: 10px; padding: 0 6px; }
++
++/* ── Resize handle hit area ──────────────────────────────────────────── */
++.workspace-resizer { position: relative; }
++.workspace-resizer::before { content: ""; position: absolute; left: -10px; right: -10px; top: -10px; bottom: -10px; z-index: -1; }
++.workspace-resizer.horizontal::before { left: -10px; right: -10px; top: -4px; bottom: -4px; }
+ }
+diff --git a/src/App.tsx b/src/App.tsx
+index 795e483..4a42bbd 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -210,6 +210,18 @@ interface WatchPollResult {
+   stopped_seq_after: number;
+ }
+ 
++interface StreamVariable {
++  id: string;
++  key: string;
++  valueRaw: string | null;
++  numericValue: number | null;
++  arrayValue?: number[] | null;
++  displayName?: string;
++  lastDisplayValue?: string;
++  lastUpdateMs: number | null;
++  shape?: number[];
++}
++
+ type WatchMode = "gdb_display_poll" | "halted_snapshot" | "sample_running" | "halt_read_resume" | "running_read" | "openocd_memory_sample";
+ 
+ // ── Chart / History types ─────────────────────────────────────────────────
+@@ -266,7 +278,8 @@ interface OctoLinkWorkspace {
+   watch: { mode: string; intervalMs: number; variables: Array<{ expression: string; valueType: string; enabled: boolean; plotVisible: boolean; color?: string; lineWidth?: number; yMode?: string; yMin?: number; yMax?: number; yScale?: number }> };
+   plot: { windowSec: number; yZoom: number; autoScaleY: boolean; yScaleMode: string; xMode: string };
+   dashboard: DashboardCanvas;
+-  ui: { language: "zh"|"en"; showLogs: boolean; logTab: string; activeLeftTab?: string; dashboardMode?: string; leftPanelWidth?: number; rightPanelWidth?: number; consoleHeight?: number };
++  stream?: { variables?: Array<{ key: string; displayName?: string; shape?: number[] }> };
++  ui: { language: "zh"|"en"; showLogs: boolean; logTab: string; activeLeftTab?: string; dashboardMode?: string; leftPanelWidth?: number; rightPanelWidth?: number; consoleHeight?: number; activeRightTab?: string; rightRailCollapsed?: boolean };
+ }
+ 
+ // ── ELF Symbol Browser types ─────────────────────────────────────────────
+@@ -1090,28 +1103,34 @@ function LivePlotCanvas({
+   );
+ }
+ 
++// ── Module-level binding resolver ─────────────────────────────────────────
++type BindingResolver = (binding: WidgetBinding) => { found: boolean; valueRaw: string | null; numericValue: number | null; arrayValue?: number[] | null; displayValue?: string; valueType?: WatchVariable["value_type"]; status: "ok"|"missing"|"stale"|"error"|"no_data"; lastUpdateMs?: number | null; shape?: number[] };
++const _bindingResolverRef: { current: BindingResolver | null } = { current: null };
++function resolveBinding(b: WidgetBinding) { return _bindingResolverRef.current?.(b) ?? { found: false, valueRaw: null, numericValue: null, status: "missing" as const, lastUpdateMs: null }; }
++function resolveNumeric(b: WidgetBinding): number { const r = resolveBinding(b); if (r.numericValue != null) return r.numericValue; if (Array.isArray(r.arrayValue) && r.arrayValue.length > 0) return r.arrayValue[0]; return NaN; }
++
+ // ── Dashboard Widget Components ──────────────────────────────────────────
+ 
+-function NumericCardWidget({ widget, watchVars }: { widget: DashboardWidget; watchVars: WatchVariable[] }) {
++function NumericCardWidget({ widget, watchVars: _watchVars }: { widget: DashboardWidget; watchVars: WatchVariable[] }) {
+   const binding = widget.bindings[0];
+-  const wv = binding ? watchVars.find((v) => v.expression === binding.expression) : null;
++  const r = binding ? resolveBinding(binding) : null;
+   const prec = (widget.config.precision as number) ?? 3;
+   const unit = (widget.config.unit as string) || "";
+   if (!binding || !binding.expression) return <div className="numeric-card-empty">No binding</div>;
+-  if (!wv) return <div className="numeric-card-empty">Missing in Watch</div>;
+-  const sClass = wv.stale ? "badge-stale" : wv.error ? "badge-missing" : "badge-ok";
++  if (!r?.found) return <div className="numeric-card-empty">Missing</div>;
++  const sClass = r.status === "stale" ? "badge-stale" : r.status === "error" ? "badge-missing" : r.status === "ok" ? "badge-ok" : "badge-neutral";
++  const displayVal = r.displayValue ?? (r.valueRaw != null ? (typeof r.numericValue === "number" && Number.isFinite(r.numericValue) ? r.numericValue.toFixed(prec) : String(r.valueRaw)) : "—");
+   return (
+     <div className="numeric-card-widget">
+-      <div className="numeric-card-value">{wv.value != null ? (typeof wv.value === "number" ? (wv.value as number).toFixed(prec) : String(wv.value)) : "—"}{unit}</div>
++      <div className="numeric-card-value">{displayVal}{unit}</div>
+       <div className="numeric-card-meta" title={binding.expression}>{binding.label || binding.expression}</div>
+-      <span className={`badge ${sClass}`} style={{fontSize:"0.7em"}}>{wv.stale ? "STALE" : wv.error ? "ERR" : "OK"}</span>
++      <span className={`badge ${sClass}`} style={{fontSize:"0.7em"}}>{r.status === "stale" ? "STALE" : r.status === "error" ? "ERR" : r.status === "ok" ? "OK" : "—"}</span>
+     </div>
+   );
+ }
+ 
+-function BitfieldWidget({ widget, watchVars }: { widget: DashboardWidget; watchVars: WatchVariable[] }) {
++function BitfieldWidget({ widget, watchVars: _watchVars }: { widget: DashboardWidget; watchVars: WatchVariable[] }) {
+   const binding = widget.bindings[0];
+-  const wv = binding ? watchVars.find((v) => v.expression === binding.expression) : null;
+   const bits = (widget.config.bits as number) || 32;
+   const layout = (widget.config.layout as string) || "row";
+   const cols = (widget.config.cols as number) || bits;
+@@ -1119,11 +1138,10 @@ function BitfieldWidget({ widget, watchVars }: { widget: DashboardWidget; watchV
+   const labels = (widget.config.labels as Record<string, string>) || {};
+   const activeColor = (widget.config.activeColor as string) || "#d97706";
+   const inactiveColor = (widget.config.inactiveColor as string) || "#eee7da";
++  if (!binding || !binding.expression) return <div className="numeric-card-empty">No binding</div>;
++  const nv = resolveNumeric(binding);
+   let val = 0;
+-  if (wv?.value != null) {
+-    const n = Number(wv.value);
+-    if (Number.isFinite(n)) val = Math.abs(Math.round(n));
+-  } else if (!wv) return <div className="numeric-card-empty">No binding</div>;
++  if (Number.isFinite(nv)) val = Math.abs(Math.round(nv));
+   else return <div className="numeric-card-empty">No data</div>;
+ 
+   const bitIndices: number[] = [];
+@@ -1148,7 +1166,7 @@ function BitfieldWidget({ widget, watchVars }: { widget: DashboardWidget; watchV
+   );
+ }
+ 
+-function BarArrayWidget({ widget, watchVars }: { widget: DashboardWidget; watchVars: WatchVariable[] }) {
++function BarArrayWidget({ widget, watchVars: _watchVars }: { widget: DashboardWidget; watchVars: WatchVariable[] }) {
+   const min = (widget.config.min as number) ?? 0;
+   const max = (widget.config.max as number) ?? 4095;
+   const showValues = (widget.config.showValues as boolean) ?? true;
+@@ -1156,8 +1174,7 @@ function BarArrayWidget({ widget, watchVars }: { widget: DashboardWidget; watchV
+   return (
+     <div className="bar-array-widget">
+       {widget.bindings.map((b, i) => {
+-        const wv = watchVars.find((v) => v.expression === b.expression);
+-        const val = wv?.value != null ? Number(wv.value) : NaN;
++        const val = resolveNumeric(b);
+         const pct = Number.isFinite(val) ? Math.max(0, Math.min(100, ((val - min) / range) * 100)) : 0;
+         return (
+           <div key={i} className="bar-array-item">
+@@ -1174,7 +1191,7 @@ function BarArrayWidget({ widget, watchVars }: { widget: DashboardWidget; watchV
+   );
+ }
+ 
+-function MatrixWidget({ widget, watchVars }: { widget: DashboardWidget; watchVars: WatchVariable[] }) {
++function MatrixWidget({ widget, watchVars: _watchVars }: { widget: DashboardWidget; watchVars: WatchVariable[] }) {
+   const rows = (widget.config.rows as number) || 8;
+   const cols = (widget.config.cols as number) || 8;
+   const min = (widget.config.min as number) ?? 0;
+@@ -1190,8 +1207,7 @@ function MatrixWidget({ widget, watchVars }: { widget: DashboardWidget; watchVar
+       const idx = r * cols + c;
+       const b = widget.bindings[idx];
+       if (b) {
+-        const wv = watchVars.find((v) => v.expression === b.expression);
+-        const val = wv?.value != null ? Number(wv.value) : NaN;
++        const val = resolveNumeric(b);
+         cells.push({ r, c, val, expr: b.expression });
+       }
+     }
+@@ -1244,12 +1260,12 @@ function renderDashboardWidget(widget: DashboardWidget, watchVars: WatchVariable
+ }
+ 
+ // ── Status LED Widget ──────────────────────────────────────────────────
+-function StatusLedWidget({ widget, watchVars }: { widget: DashboardWidget; watchVars: WatchVariable[] }) {
++function StatusLedWidget({ widget, watchVars: _watchVars }: { widget: DashboardWidget; watchVars: WatchVariable[] }) {
+   const binding = widget.bindings[0];
+   if (!binding || !binding.expression) return <div className="numeric-card-empty">No binding</div>;
+-  const wv = watchVars.find(v => v.expression === binding.expression);
+-  if (!wv) return <div className="numeric-card-empty">Missing in Watch</div>;
+-  const val = wv.value != null ? Number(wv.value) : NaN;
++  const r = resolveBinding(binding);
++  if (!r.found) return <div className="numeric-card-empty">Missing</div>;
++  const val = r.numericValue ?? NaN;
+   const onTh = (widget.config.onThreshold as number) ?? 1;
+   const invert = (widget.config.invert as boolean) ?? false;
+   const onLabel = (widget.config.onLabel as string) || "ON";
+@@ -1258,18 +1274,18 @@ function StatusLedWidget({ widget, watchVars }: { widget: DashboardWidget; watch
+   const offColor = (widget.config.offColor as string) || "#d9d9d9";
+   let isOn = Number.isFinite(val) ? val >= onTh : false;
+   if (invert) isOn = !isOn;
+-  const blink = wv.stale && ((widget.config.blinkOnStale as boolean) ?? false);
++  const blink = r.status === "stale" && ((widget.config.blinkOnStale as boolean) ?? false);
+   return (
+     <div className="status-led-widget" style={{display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",height:"100%",gap:6}}>
+       <span className={`status-led-dot${isOn ? " on" : ""}${blink ? " blink" : ""}`} style={{background:isOn?onColor:offColor,boxShadow:isOn?`0 0 8px ${onColor}`:"none"}} />
+       <span style={{fontSize:"0.85em",fontWeight:600}}>{isOn ? onLabel : offLabel}</span>
+-      {wv.stale && <span className="badge badge-stale" style={{fontSize:"0.6em"}}>STALE</span>}
++      {r.status === "stale" && <span className="badge badge-stale" style={{fontSize:"0.6em"}}>STALE</span>}
+     </div>
+   );
+ }
+ 
+ // ── Raw Text Widget ────────────────────────────────────────────────────
+-function RawTextWidget({ widget, watchVars }: { widget: DashboardWidget; watchVars: WatchVariable[] }) {
++function RawTextWidget({ widget, watchVars: _watchVars }: { widget: DashboardWidget; watchVars: WatchVariable[] }) {
+   const mono = (widget.config.monospace as boolean) ?? true;
+   const showTs = (widget.config.showTimestamp as boolean) ?? false;
+   const maxLines = (widget.config.maxLines as number) || 10;
+@@ -1277,11 +1293,11 @@ function RawTextWidget({ widget, watchVars }: { widget: DashboardWidget; watchVa
+   const lines: string[] = [];
+   if (widget.bindings.length === 0) return <div className="numeric-card-empty">No bindings</div>;
+   widget.bindings.forEach(b => {
+-    const wv = watchVars.find(v => v.expression === b.expression);
+-    if (!wv) { lines.push(`${b.expression}: missing`); return; }
+-    const ts = showTs && wv.last_update_ms ? `[${new Date(wv.last_update_ms).toLocaleTimeString()}] ` : "";
+-    const status = wv.stale ? " STALE" : wv.error ? " ERR" : "";
+-    lines.push(`${ts}${b.expression} = ${wv.value ?? "—"}${status}`);
++    const r = resolveBinding(b);
++    if (!r.found) { lines.push(`${b.expression}: missing`); return; }
++    const ts = showTs && r.lastUpdateMs ? `[${new Date(r.lastUpdateMs).toLocaleTimeString()}] ` : "";
++    const status = r.status === "stale" ? " STALE" : r.status === "error" ? " ERR" : "";
++    lines.push(`${ts}${b.expression} = ${r.displayValue ?? r.valueRaw ?? "—"}${status}`);
+   });
+   return (
+     <div className="raw-text-widget" style={{fontFamily:mono?"monospace":"inherit",fontSize:"0.72em",whiteSpace:wrap?"pre-wrap":"pre",overflow:"hidden",height:"100%",padding:4,lineHeight:1.4}}>
+@@ -1291,11 +1307,11 @@ function RawTextWidget({ widget, watchVars }: { widget: DashboardWidget; watchVa
+ }
+ 
+ // ── Expression Drag Source ──────────────────────────────────────────────
+-function ExpressionDragSource({ expression, valueType, source, label, typeName, className, children, onClick, onBeginDrag }: { expression: string; valueType?: WatchVariable["value_type"]; source: "watch"|"symbol"|"recent"|"quickTemplate"|"manual"; label?: string; typeName?: string|null; className?: string; children: React.ReactNode; onClick?: () => void; onBeginDrag: (e: React.PointerEvent, payload: {expression:string;valueType?:WatchVariable["value_type"];source:string;label:string;typeName?:string|null}) => void; }) {
++function ExpressionDragSource({ expression, valueType, source, label, typeName, className, children, onClick, onBeginDrag }: { expression: string; valueType?: WatchVariable["value_type"]; source: "watch"|"symbol"|"recent"|"quickTemplate"|"manual"|"stream"; label?: string; typeName?: string|null; className?: string; children: React.ReactNode; onClick?: () => void; onBeginDrag: (e: React.PointerEvent, payload: {expression:string;valueType?:WatchVariable["value_type"];source:string;label:string;typeName?:string|null}) => void; }) {
+   const payload = { expression, valueType, source, label: label || expression.split(".").pop() || expression, typeName };
+-  const start = (e: React.PointerEvent) => { if (e.button !== 0) return; const t = e.target as HTMLElement; if (t.closest("button,input,select,textarea,a,[contenteditable]")) return; e.preventDefault(); e.stopPropagation(); onBeginDrag(e, payload); };
++  const start = (e: React.PointerEvent) => { if (e.button !== 0) return; const t = e.target as HTMLElement; if (t.closest("button,input,select,textarea,a,[contenteditable]")) return; e.preventDefault(); e.stopPropagation(); window.getSelection()?.removeAllRanges(); onBeginDrag(e, payload); };
+   return (
+-    <span className={`expression-drag-source ${className ?? ""}`}
++    <span className={`expression-drag-source no-text-select ${className ?? ""}`}
+       draggable={false}
+       onDragStart={(e) => e.preventDefault()}
+       onPointerDown={start}
+@@ -1781,6 +1797,73 @@ function App() {
+       unknownSource: "未知文件",
+       variablesInFile: "个变量",
+       projectRoot: "工程根目录",
++      streamTab: "串口",
++      serialConnection: "串口连接",
++      serialPort: "串口号",
++      refreshPorts: "刷新端口",
++      baudRate: "波特率",
++      dataBits: "数据位",
++      parity: "校验",
++      stopBits: "停止位",
++      flowControl: "流控",
++      openSerial: "打开串口",
++      closeSerial: "关闭串口",
++      serialOpen: "已打开",
++      serialClosed: "已关闭",
++      rxBytes: "RX 字节",
++      txBytes: "TX 字节",
++      decoder: "解码器",
++      decoderRaw: "原始",
++      decoderRawHint: "不解码，直接显示原始字节",
++      decoderLineKv: "行 KV",
++      decoderJsonLines: "JSON Lines",
++      decoderOctolinkBinary: "OctoLink 二进制",
++      injectDemoData: "注入演示数据",
++      openFullConsole: "打开完整控制台",
++      rawTerminal: "终端",
++      terminalText: "文本",
++      terminalHex: "十六进制",
++      terminalMixed: "混合",
++      timestamp: "时间戳",
++      noSerialData: "暂无串口数据",
++      txPlaceholder: "发送数据...",
++      newline: "换行",
++      noNewline: "无换行",
++      saveFile: "保存文件",
++      streamVariables: "流变量",
++      streamVarCount: "流变量数",
++      bind: "绑定",
++      createCard: "卡片",
++      createPlot: "曲线",
++      createText: "文本",
++      selectWidgetFirst: "请先选择组件",
++      noStreamVars: "暂无流变量",
++      streamSubtitle: "串口 / 二进制数据流",
++      serialStatLine: "统计",
++      dataSources: "数据源",
++      allSources: "全部源",
++      gdbSource: "GDB",
++      streamSource: "串口流",
++      sourceName: "名称",
++      sourceValue: "值",
++      sourceType: "类型",
++      sourceStatus: "状态",
++      sourceSamples: "采样",
++      rename: "重命名",
++      noDataSources: "暂无数据源",
++      missingSource: "缺失",
++      noStreamData: "暂无流数据",
++      restoreWorkspaceCache: "恢复缓存",
++      openDataSources: "打开数据源",
++      streamVarsSummary: "流变量概览",
++      inspector: "检查器",
++      selectedWidget: "选中组件",
++      layout: "布局",
++      widgetSettings: "组件设置",
++      collapseRightRail: "收起右侧栏",
++      expandRightRail: "展开右侧栏",
++      selectedWidgetHint: "从左侧组件库拖拽组件到画布。选中组件后可在这里配置布局、绑定和显示选项。",
++      watches: "监视",
+     },
+     en: {
+       connection: "Connection", addWatch: "Add Watch", watchVariables: "Watch Variables",
+@@ -2071,6 +2154,73 @@ function App() {
+       unknownSource: "Unknown",
+       variablesInFile: "vars",
+       projectRoot: "Project Root",
++      streamTab: "Stream",
++      serialConnection: "Serial Connection",
++      serialPort: "Serial Port",
++      refreshPorts: "Refresh Ports",
++      baudRate: "Baud Rate",
++      dataBits: "Data Bits",
++      parity: "Parity",
++      stopBits: "Stop Bits",
++      flowControl: "Flow Control",
++      openSerial: "Open Serial",
++      closeSerial: "Close Serial",
++      serialOpen: "Open",
++      serialClosed: "Closed",
++      rxBytes: "RX Bytes",
++      txBytes: "TX Bytes",
++      decoder: "Decoder",
++      decoderRaw: "Raw",
++      decoderRawHint: "No decoding, show raw bytes",
++      decoderLineKv: "Line KV",
++      decoderJsonLines: "JSON Lines",
++      decoderOctolinkBinary: "OctoLink Binary",
++      injectDemoData: "Inject Demo Data",
++      openFullConsole: "Open Full Console",
++      rawTerminal: "Terminal",
++      terminalText: "Text",
++      terminalHex: "Hex",
++      terminalMixed: "Mixed",
++      timestamp: "Timestamp",
++      noSerialData: "No serial data yet",
++      txPlaceholder: "Send data...",
++      newline: "Newline",
++      noNewline: "No newline",
++      saveFile: "Save File",
++      streamVariables: "Stream Variables",
++      streamVarCount: "Stream Vars",
++      bind: "Bind",
++      createCard: "Card",
++      createPlot: "Plot",
++      createText: "Text",
++      selectWidgetFirst: "Select a widget first",
++      noStreamVars: "No stream variables",
++      streamSubtitle: "Serial / Binary data stream",
++      serialStatLine: "Stats",
++      dataSources: "Data Sources",
++      allSources: "All Sources",
++      gdbSource: "GDB",
++      streamSource: "Stream",
++      sourceName: "Name",
++      sourceValue: "Value",
++      sourceType: "Type",
++      sourceStatus: "Status",
++      sourceSamples: "Samples",
++      rename: "Rename",
++      noDataSources: "No data sources",
++      missingSource: "Missing",
++      noStreamData: "No stream data",
++      restoreWorkspaceCache: "Restore Cache",
++      openDataSources: "Open Data Sources",
++      streamVarsSummary: "Stream Variables",
++      inspector: "Inspector",
++      selectedWidget: "Selected Widget",
++      layout: "Layout",
++      widgetSettings: "Widget Settings",
++      collapseRightRail: "Collapse",
++      expandRightRail: "Expand",
++      selectedWidgetHint: "Drag a component from the Widget Gallery to the canvas. Select a widget to configure layout, bindings, and display options.",
++      watches: "Watches",
+     },
+   };
+   const t = i18n[language];
+@@ -2582,6 +2732,122 @@ function App() {
+   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+   const displayMapRef = useRef<DisplayWatchItem[]>([]);
+ 
++  // ── Stream variables state ──────────────────────────────────────────────
++  const [streamVariables, setStreamVariables] = useState<Record<string, StreamVariable>>(() => {
++    try { const cached = localStorage.getItem("octolink.streamVariables"); return cached ? JSON.parse(cached) : {}; } catch { return {}; }
++  });
++  useEffect(() => { localStorage.setItem("octolink.streamVariables", JSON.stringify(streamVariables)); }, [streamVariables]);
++  const streamHistoryRef = useRef<WatchHistoryMap>({});
++
++  function formatStreamDisplayValue(sv: StreamVariable): string {
++    if (sv.arrayValue && sv.arrayValue.length > 1) {
++      return `[${sv.arrayValue.slice(0, 8).join(", ")}${sv.arrayValue.length > 8 ? "..." : ""}]`;
++    }
++    if (sv.numericValue != null) return String(sv.numericValue);
++    if (sv.valueRaw != null) return sv.valueRaw;
++    return "—";
++  }
++
++  function updateStreamVariable(key: string, rawValue: string | number | number[], shape?: number[]) {
++    const now = Date.now();
++    let numericValue: number | null = null;
++    let arrayValue: number[] | null = null;
++    let valueRaw: string;
++    if (typeof rawValue === "number") {
++      numericValue = Number.isFinite(rawValue) ? rawValue : null;
++      valueRaw = String(rawValue);
++    } else if (Array.isArray(rawValue)) {
++      arrayValue = rawValue;
++      numericValue = rawValue.length > 0 ? rawValue[0] : null;
++      valueRaw = JSON.stringify(rawValue);
++    } else {
++      valueRaw = rawValue;
++      const parsed = parseWatchNumericValue(rawValue);
++      if (parsed != null) numericValue = parsed;
++    }
++    const displayName = key;
++    const displayValue = numericValue != null ? String(numericValue) : valueRaw;
++    setStreamVariables(prev => ({
++      ...prev,
++      [key]: {
++        ...prev[key],
++        id: key,
++        key,
++        valueRaw,
++        numericValue,
++        arrayValue,
++        displayName,
++        lastDisplayValue: displayValue,
++        lastUpdateMs: now,
++        shape,
++      },
++    }));
++    // Push history for the main key
++    if (numericValue != null) {
++      const hist = streamHistoryRef.current[key] ?? [];
++      hist.push({ t: now, value: numericValue, raw: valueRaw });
++      if (hist.length > 10000) hist.splice(0, hist.length - 10000);
++      streamHistoryRef.current[key] = hist;
++    }
++    // Push history for array elements
++    if (arrayValue) {
++      arrayValue.forEach((val, idx) => {
++        const subKey = `${key}[${idx}]`;
++        const subHist = streamHistoryRef.current[subKey] ?? [];
++        subHist.push({ t: now, value: val, raw: String(val) });
++        if (subHist.length > 10000) subHist.splice(0, subHist.length - 10000);
++        streamHistoryRef.current[subKey] = subHist;
++      });
++    }
++  }
++
++  function getStreamValueByExpression(expression: string): { found: boolean; valueRaw: string | null; numericValue: number | null; arrayValue?: number[] | null; displayValue?: string; shape?: number[] } {
++    const key = expression.startsWith("stream:") ? expression.slice(7) : expression;
++    const sv = streamVariables[key];
++    if (!sv) return { found: false, valueRaw: null, numericValue: null };
++    return { found: true, valueRaw: sv.valueRaw, numericValue: sv.numericValue, arrayValue: sv.arrayValue, displayValue: sv.lastDisplayValue, shape: sv.shape };
++  }
++
++  function getBindingRuntimeValue(b: WidgetBinding): { found: boolean; valueRaw: string | null; numericValue: number | null; arrayValue?: number[] | null; displayValue?: string; valueType?: WatchVariable["value_type"]; status: "ok"|"missing"|"stale"|"error"|"no_data"; lastUpdateMs?: number | null; shape?: number[] } {
++    if (b.source === "stream" || b.expression.startsWith("stream:")) {
++      const sv = getStreamValueByExpression(b.expression);
++      if (!sv.found) return { found: false, valueRaw: null, numericValue: null, status: "missing", lastUpdateMs: null };
++      return { found: true, valueRaw: sv.valueRaw, numericValue: sv.numericValue, arrayValue: sv.arrayValue, displayValue: sv.displayValue, status: "ok", lastUpdateMs: null, shape: sv.shape };
++    }
++    const v = watchVars.find((w) => w.expression === b.expression);
++    if (!v) return { found: false, valueRaw: null, numericValue: null, status: "missing", lastUpdateMs: null };
++    const raw = v.value ?? null;
++    const numeric = parseWatchNumericValue(raw);
++    if (v.error || v.last_error) return { found: true, valueRaw: raw, numericValue: numeric, valueType: v.value_type, status: "error", lastUpdateMs: v.last_update_ms ?? null };
++    if (v.stale) return { found: true, valueRaw: raw, numericValue: numeric, valueType: v.value_type, status: "stale", lastUpdateMs: v.last_update_ms ?? null };
++    return { found: true, valueRaw: raw, numericValue: numeric, valueType: v.value_type, status: raw == null ? "missing" : "ok", lastUpdateMs: v.last_update_ms ?? null };
++  }
++
++  // Set binding resolver ref each render
++  _bindingResolverRef.current = getBindingRuntimeValue;
++
++  // ── Right rail tab state ────────────────────────────────────────────────
++  type RightRailTab = "sources" | "inspector" | "watches";
++  const [activeRightTab, setActiveRightTab] = useState<RightRailTab>("sources");
++  const [rightRailCollapsed, setRightRailCollapsed] = useState(false);
++
++  // ── Dashboard runtime merge (stream + watch) ───────────────────────────
++  const streamVirtualWatchVars = useMemo(() => Object.values(streamVariables).map(sv => ({
++    id: sv.id,
++    expression: sv.key,
++    enabled: true,
++    value_type: (sv.numericValue != null ? "u32" : "raw") as WatchVariable["value_type"],
++    resolved: null,
++    value: sv.lastDisplayValue ?? sv.valueRaw ?? null,
++    error: null,
++    last_update_ms: sv.lastUpdateMs,
++    success_count: 1,
++    error_count: 0,
++    stale: false,
++    last_error: null,
++  })), [streamVariables]);
++  const dashboardRuntimeVars = useMemo(() => [...watchVars, ...streamVirtualWatchVars], [watchVars, streamVirtualWatchVars]);
++
+   // ── Watch filter state ───────────────────────────────────────────────────
+   const [watchFilter, setWatchFilter] = useState("");
+ 
+@@ -2628,12 +2894,12 @@ function App() {
+   const [currentWorkspacePath, setCurrentWorkspacePath] = useState<string|null>(() => localStorage.getItem("octolink.currentWorkspacePath") || null);
+   const [workspaceDirty, setWorkspaceDirty] = useState(false);
+   const [recentWorkspaces, setRecentWorkspaces] = useState<Array<{path:string;name:string;updatedAt:string}>>(() => { try { return JSON.parse(localStorage.getItem("octolink.recentWorkspaces")||"[]"); } catch { return []; } });
+-  function buildWorkspaceFromState(): OctoLinkWorkspace { return { kind:"octolink.workspace",schemaVersion:1,name:workspaceName,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),paths:{elfPath,gdbExePath,toolchainBinDir,openocdExePath:ocdExePath,openocdScriptsDir:ocdScriptsDir},openocd:{mode:ocdMode,cfgFile:ocdCfgFile,interfaceCfg,targetCfg,adapterSpeed,extraCommands:ocdExtraCommands,disableTelnetTcl,deviceProfile},watch:{mode:watchMode,intervalMs:watchInterval,variables:watchVars.map(v=>({expression:v.expression,valueType:v.value_type,enabled:v.enabled,plotVisible:chartVisibleIds[v.id]===true,color:plotChannelConfig[v.id]?.color,lineWidth:plotChannelConfig[v.id]?.lineWidth,yMode:plotChannelConfig[v.id]?.yMode,yMin:plotChannelConfig[v.id]?.yMin,yMax:plotChannelConfig[v.id]?.yMax,yScale:plotChannelConfig[v.id]?.yScale}))},plot:{windowSec:chartWindowSec,yZoom:chartYZoom,autoScaleY,yScaleMode:plotYScaleMode,xMode:plotXMode},dashboard:dashboardCanvas,ui:{language,showLogs,logTab,activeLeftTab,dashboardMode,leftPanelWidth:workspaceLayout.leftWidth,rightPanelWidth:workspaceLayout.rightWidth,consoleHeight:workspaceLayout.consoleHeight} }; }
++  function buildWorkspaceFromState(): OctoLinkWorkspace { return { kind:"octolink.workspace",schemaVersion:1,name:workspaceName,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),paths:{elfPath,gdbExePath,toolchainBinDir,openocdExePath:ocdExePath,openocdScriptsDir:ocdScriptsDir},openocd:{mode:ocdMode,cfgFile:ocdCfgFile,interfaceCfg,targetCfg,adapterSpeed,extraCommands:ocdExtraCommands,disableTelnetTcl,deviceProfile},watch:{mode:watchMode,intervalMs:watchInterval,variables:watchVars.map(v=>({expression:v.expression,valueType:v.value_type,enabled:v.enabled,plotVisible:chartVisibleIds[v.id]===true,color:plotChannelConfig[v.id]?.color,lineWidth:plotChannelConfig[v.id]?.lineWidth,yMode:plotChannelConfig[v.id]?.yMode,yMin:plotChannelConfig[v.id]?.yMin,yMax:plotChannelConfig[v.id]?.yMax,yScale:plotChannelConfig[v.id]?.yScale}))},plot:{windowSec:chartWindowSec,yZoom:chartYZoom,autoScaleY,yScaleMode:plotYScaleMode,xMode:plotXMode},dashboard:dashboardCanvas,stream:{variables:Object.values(streamVariables).map(sv=>({key:sv.key,displayName:sv.displayName,shape:sv.shape}))},ui:{language,showLogs,logTab,activeLeftTab,dashboardMode,leftPanelWidth:workspaceLayout.leftWidth,rightPanelWidth:workspaceLayout.rightWidth,consoleHeight:workspaceLayout.consoleHeight,activeRightTab,rightRailCollapsed} }; }
+   async function writeWorkspaceToPath(path:string,ws:OctoLinkWorkspace){await invoke("write_text_file",{path,contents:JSON.stringify(ws,null,2)});setWorkspaceDirty(false);addRecentWorkspace(path,ws.name);}
+   function createDefaultWorkspace():OctoLinkWorkspace{return{kind:"octolink.workspace",schemaVersion:1,name:"Untitled Workspace",createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),paths:{elfPath:"",gdbExePath:"",toolchainBinDir:"",openocdExePath:"",openocdScriptsDir:""},openocd:{mode:"split",cfgFile:"",interfaceCfg:"cmsis-dap.cfg",targetCfg:"stm32h7x.cfg",adapterSpeed:"10000",extraCommands:"",disableTelnetTcl:false,deviceProfile:"stm32h743"},watch:{mode:"gdb_display_poll",intervalMs:500,variables:[]},plot:{windowSec:10,yZoom:1,autoScaleY:true,yScaleMode:"stacked",xMode:"auto_fit"},dashboard:createDefaultDashboard(),ui:{language:"zh",showLogs:true,logTab:"gdb"}};}
+   async function saveWorkspace(){if(!currentWorkspacePath){await saveWorkspaceAs();return;}const ws=buildWorkspaceFromState();await writeWorkspaceToPath(currentWorkspacePath,ws);setProfileMessage({type:"success",text:language==="zh"?"工作区已保存":"Workspace saved"});}
+   async function saveWorkspaceAs(){try{const ws=buildWorkspaceFromState();const dn=`${sanitizeFileName(ws.name)}.octolink.json`;const sp=await save({title:language==="zh"?"工作区另存为":"Save Workspace As",defaultPath:dn,filters:[{name:"OctoLink Workspace",extensions:["octolink.json"]}]})as string|null;if(!sp)return;await writeWorkspaceToPath(sp,ws);setCurrentWorkspacePath(sp);localStorage.setItem("octolink.currentWorkspacePath",sp);setProfileMessage({type:"success",text:language==="zh"?"工作区已保存":"Workspace saved"});}catch(e){setProfileMessage({type:"error",text:String(e)});}}
+-  async function openWorkspace(){try{const sp=await open({title:language==="zh"?"打开工作区":"Open Workspace",filters:[{name:"OctoLink Workspace",extensions:["octolink.json","json"]}]})as string|null;if(!sp)return;const text=await invoke<string>("read_text_file",{path:sp});const parsed=JSON.parse(text);if(parsed?.kind==="octolink.workspace"){const ws=parsed as OctoLinkWorkspace;setWorkspaceName(ws.name||"Imported");if(ws.paths){setElfPath(ws.paths.elfPath||"");setGdbExePath(ws.paths.gdbExePath||"");setToolchainBinDir(ws.paths.toolchainBinDir||"");setOcdExePath(ws.paths.openocdExePath||"");setOcdScriptsDir(ws.paths.openocdScriptsDir||"");}if(ws.openocd){const o=ws.openocd;setOcdMode((o.mode as "custom"|"split")||"split");setOcdCfgFile(o.cfgFile||"");setInterfaceCfg(o.interfaceCfg||"cmsis-dap.cfg");setTargetCfg(o.targetCfg||"stm32h7x.cfg");setAdapterSpeed(o.adapterSpeed||"10000");setOcdExtraCommands(o.extraCommands||"");setDisableTelnetTcl(o.disableTelnetTcl||false);setDeviceProfile(o.deviceProfile||"");}if(ws.watch){setWatchMode(ws.watch.mode as WatchMode||"gdb_display_poll");setWatchInterval(ws.watch.intervalMs||500);if(ws.watch.variables)ws.watch.variables.forEach((vw:any)=>{if(!watchVarsRef.current.some(v=>v.expression===vw.expression))addWatchExpression(vw.expression,(vw.valueType as WatchVariable["value_type"])||"u32",{plotVisible:vw.plotVisible!==false});});}if(ws.plot){setChartWindowSec(ws.plot.windowSec||10);setChartYZoom(ws.plot.yZoom||1);setAutoScaleY(ws.plot.autoScaleY!==false);if(ws.plot.yScaleMode)setPlotYScaleMode(ws.plot.yScaleMode as PlotYScaleMode);if(ws.plot.xMode)setPlotXMode(ws.plot.xMode as PlotXMode);}if(ws.dashboard){setDashboardCanvas(ws.dashboard);setDashboardUndoStack([]);setDashboardRedoStack([]);}if(ws.ui){if(ws.ui.language)setLanguage(ws.ui.language);if(typeof ws.ui.showLogs==="boolean")setShowLogs(ws.ui.showLogs);if(ws.ui.logTab)setLogTab(ws.ui.logTab as "gdb"|"openocd");if(ws.ui.activeLeftTab)setActiveLeftTab(ws.ui.activeLeftTab as LeftWorkbenchTab);if(ws.ui.dashboardMode)setDashboardMode(ws.ui.dashboardMode as "classic"|"dashboard");}setCurrentWorkspacePath(sp);localStorage.setItem("octolink.currentWorkspacePath",sp);setWorkspaceDirty(false);setDashboardUndoStack([]);setDashboardRedoStack([]);setSelectedWidgetId(null);setSelectedWidgetIds([]);addRecentWorkspace(sp,ws.name||"Imported");setProfileMessage({type:"success",text:language==="zh"?"工作区已加载":"Workspace loaded"});}else if(parsed?.kind==="octolink.dashboard"){setDashboardCanvas(parsed as DashboardCanvas);setWorkspaceDirty(true);setProfileMessage({type:"info",text:language==="zh"?"已导入旧仪表盘，请另存为工作区":"Legacy dashboard imported. Save as Workspace."});}else{setProfileMessage({type:"error",text:"Unknown file format"});}}catch(e){setProfileMessage({type:"error",text:String(e)});}}
++  async function openWorkspace(){try{const sp=await open({title:language==="zh"?"打开工作区":"Open Workspace",filters:[{name:"OctoLink Workspace",extensions:["octolink.json","json"]}]})as string|null;if(!sp)return;const text=await invoke<string>("read_text_file",{path:sp});const parsed=JSON.parse(text);if(parsed?.kind==="octolink.workspace"){const ws=parsed as OctoLinkWorkspace;setWorkspaceName(ws.name||"Imported");if(ws.paths){setElfPath(ws.paths.elfPath||"");setGdbExePath(ws.paths.gdbExePath||"");setToolchainBinDir(ws.paths.toolchainBinDir||"");setOcdExePath(ws.paths.openocdExePath||"");setOcdScriptsDir(ws.paths.openocdScriptsDir||"");}if(ws.openocd){const o=ws.openocd;setOcdMode((o.mode as "custom"|"split")||"split");setOcdCfgFile(o.cfgFile||"");setInterfaceCfg(o.interfaceCfg||"cmsis-dap.cfg");setTargetCfg(o.targetCfg||"stm32h7x.cfg");setAdapterSpeed(o.adapterSpeed||"10000");setOcdExtraCommands(o.extraCommands||"");setDisableTelnetTcl(o.disableTelnetTcl||false);setDeviceProfile(o.deviceProfile||"");}if(ws.watch){setWatchMode(ws.watch.mode as WatchMode||"gdb_display_poll");setWatchInterval(ws.watch.intervalMs||500);if(ws.watch.variables)ws.watch.variables.forEach((vw:any)=>{if(!watchVarsRef.current.some(v=>v.expression===vw.expression))addWatchExpression(vw.expression,(vw.valueType as WatchVariable["value_type"])||"u32",{plotVisible:vw.plotVisible!==false});});}if(ws.plot){setChartWindowSec(ws.plot.windowSec||10);setChartYZoom(ws.plot.yZoom||1);setAutoScaleY(ws.plot.autoScaleY!==false);if(ws.plot.yScaleMode)setPlotYScaleMode(ws.plot.yScaleMode as PlotYScaleMode);if(ws.plot.xMode)setPlotXMode(ws.plot.xMode as PlotXMode);}if(ws.dashboard){setDashboardCanvas(ws.dashboard);setDashboardUndoStack([]);setDashboardRedoStack([]);}if(ws.stream?.variables){const sv:Record<string,StreamVariable>={};ws.stream.variables.forEach(v=>{sv[v.key]={id:v.key,key:v.key,valueRaw:null,numericValue:null,displayName:v.displayName,lastDisplayValue:undefined,lastUpdateMs:null,shape:v.shape};});setStreamVariables(sv);}if(ws.ui){if(ws.ui.language)setLanguage(ws.ui.language);if(typeof ws.ui.showLogs==="boolean")setShowLogs(ws.ui.showLogs);if(ws.ui.logTab)setLogTab(ws.ui.logTab as "gdb"|"openocd");if(ws.ui.activeLeftTab)setActiveLeftTab(ws.ui.activeLeftTab as LeftWorkbenchTab);if(ws.ui.dashboardMode)setDashboardMode(ws.ui.dashboardMode as "classic"|"dashboard");if(ws.ui.activeRightTab)setActiveRightTab(ws.ui.activeRightTab as RightRailTab);if(typeof ws.ui.rightRailCollapsed==="boolean")setRightRailCollapsed(ws.ui.rightRailCollapsed);}setCurrentWorkspacePath(sp);localStorage.setItem("octolink.currentWorkspacePath",sp);setWorkspaceDirty(false);setDashboardUndoStack([]);setDashboardRedoStack([]);setSelectedWidgetId(null);setSelectedWidgetIds([]);addRecentWorkspace(sp,ws.name||"Imported");setProfileMessage({type:"success",text:language==="zh"?"工作区已加载":"Workspace loaded"});}else if(parsed?.kind==="octolink.dashboard"){setDashboardCanvas(parsed as DashboardCanvas);setWorkspaceDirty(true);setProfileMessage({type:"info",text:language==="zh"?"已导入旧仪表盘，请另存为工作区":"Legacy dashboard imported. Save as Workspace."});}else{setProfileMessage({type:"error",text:"Unknown file format"});}}catch(e){setProfileMessage({type:"error",text:String(e)});}}
+   function newWorkspace(){const ws=createDefaultWorkspace();setWorkspaceName(ws.name);setCurrentWorkspacePath(null);localStorage.removeItem("octolink.currentWorkspacePath");setWorkspaceDirty(false);setElfPath("");setGdbExePath("");setToolchainBinDir("");setOcdExePath("");setOcdScriptsDir("");setOcdMode("split");setWatchVars([]);watchHistoryRef.current={};setChartVersion(v=>v+1);setDashboardCanvas(createDefaultDashboard());setDashboardUndoStack([]);setDashboardRedoStack([]);setSelectedWidgetId(null);setSelectedWidgetIds([]);}
+   function addRecentWorkspace(path:string,name:string){const rw={path,name,updatedAt:new Date().toISOString()};setRecentWorkspaces(prev=>{const filtered=prev.filter(r=>r.path!==path);const next=[rw,...filtered].slice(0,10);localStorage.setItem("octolink.recentWorkspaces",JSON.stringify(next));return next;});}
+   const watchVarsRef=useRef(watchVars);useEffect(()=>{watchVarsRef.current=watchVars;},[watchVars]);
+@@ -2651,7 +2917,7 @@ function App() {
+   }
+ 
+   // ── Left Tab Rail ─────────────────────────────────────────────────────
+-  type LeftWorkbenchTab = "device" | "variables" | "widgets" | "watch" | "canvas" | "logs" | "tools" | "settings";
++  type LeftWorkbenchTab = "device" | "variables" | "widgets" | "watch" | "canvas" | "logs" | "tools" | "settings" | "stream";
+   const [activeLeftTab, setActiveLeftTab] = useState<LeftWorkbenchTab>(() => (localStorage.getItem("octolink.activeLeftTab") as LeftWorkbenchTab) || "widgets");
+   useEffect(() => { localStorage.setItem("octolink.activeLeftTab", activeLeftTab); }, [activeLeftTab]);
+ 
+@@ -2777,7 +3043,10 @@ function App() {
+     const d = { payload, startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY, active: false };
+     exprDragRef.current = d; setExpressionDrag(d);
+     document.body.classList.add("octolink-expr-dragging");
++    document.documentElement.classList.add("octolink-no-select");
++    window.getSelection()?.removeAllRanges();
+     const onMove = (ev: PointerEvent) => {
++      ev.preventDefault();
+       const dr = exprDragRef.current; if (!dr) return;
+       const dx = ev.clientX - dr.startX, dy = ev.clientY - dr.startY;
+       const active = dr.active || Math.hypot(dx, dy) > 4;
+@@ -2792,6 +3061,7 @@ function App() {
+       window.removeEventListener("pointercancel", cleanup);
+       window.removeEventListener("blur", cleanup);
+       document.body.classList.remove("octolink-expr-dragging");
++      document.documentElement.classList.remove("octolink-no-select");
+     };
+     const onUp = (ev: PointerEvent) => {
+       cleanup();
+@@ -2839,28 +3109,34 @@ function App() {
+   function beginWidgetMove(e: React.PointerEvent, widget: DashboardWidget) {
+     if ((e.target as HTMLElement).closest("button,input,select,textarea,.dashboard-widget-resize-handle")) return;
+     e.preventDefault(); e.stopPropagation();
++    window.getSelection()?.removeAllRanges();
+     widgetDragRef.current = { mode: "move", widgetId: widget.id, startClientX: e.clientX, startClientY: e.clientY, startLayout: { ...widget.layout } };
+     setDraggingWidgetId(widget.id); setSelectedWidgetId(widget.id);
+     document.body.classList.add("octolink-widget-dragging");
++    document.documentElement.classList.add("octolink-no-select");
+     window.addEventListener("pointermove", handleDragMove); window.addEventListener("pointerup", endDrag, { once: true });
+   }
+   function beginWidgetResize(e: React.PointerEvent, widget: DashboardWidget) {
+     e.preventDefault(); e.stopPropagation();
++    window.getSelection()?.removeAllRanges();
+     widgetDragRef.current = { mode: "resize", widgetId: widget.id, startClientX: e.clientX, startClientY: e.clientY, startLayout: { ...widget.layout } };
+     setDraggingWidgetId(widget.id); setSelectedWidgetId(widget.id);
+     document.body.classList.add("octolink-widget-dragging");
++    document.documentElement.classList.add("octolink-no-select");
+     window.addEventListener("pointermove", handleDragMove); window.addEventListener("pointerup", endDrag, { once: true });
+   }
+   function handleDragMove(ev: PointerEvent) { const drag = widgetDragRef.current; const grid = dashboardGridRef.current; if (!drag || !grid) return; const rect = grid.getBoundingClientRect(); const cols = dashboardCanvasRef.current.layout.cols || 12; const rowH = dashboardCanvasRef.current.layout.rowHeight || 32; const gap = 10; const colW = (rect.width - gap * (cols - 1)) / cols; const dx = ev.clientX - drag.startClientX; const dy = ev.clientY - drag.startClientY; const dCol = Math.round(dx / (colW + gap)); const dRow = Math.round(dy / (rowH + gap)); if (drag.mode === "move") updateWidgetLayout(drag.widgetId, { x: drag.startLayout.x + dCol, y: drag.startLayout.y + dRow }); else updateWidgetLayout(drag.widgetId, { w: drag.startLayout.w + dCol, h: drag.startLayout.h + dRow }); }
+-  function endDrag() { widgetDragRef.current = null; setDraggingWidgetId(null); document.body.classList.remove("octolink-widget-dragging"); window.removeEventListener("pointermove", handleDragMove); }
++  function endDrag() { widgetDragRef.current = null; setDraggingWidgetId(null); document.body.classList.remove("octolink-widget-dragging"); document.documentElement.classList.remove("octolink-no-select"); window.removeEventListener("pointermove", handleDragMove); }
+ 
+   // ── Palette pointer drag ──────────────────────────────────────────────
+   function beginPalettePointerDrag(e: React.PointerEvent, type: DashboardWidgetType) {
+     if (e.button !== 0) return;
+     e.preventDefault(); e.stopPropagation();
++    window.getSelection()?.removeAllRanges();
+     const drag = { type, startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY, active: false };
+     paletteDragRef.current = drag; setPaletteDrag(drag);
+     document.body.classList.add("octolink-palette-dragging");
++    document.documentElement.classList.add("octolink-no-select");
+     window.addEventListener("pointermove", handlePalettePointerMove);
+     window.addEventListener("pointerup", endPalettePointerDrag, { once: true });
+   }
+@@ -2885,6 +3161,7 @@ function App() {
+     const drag = paletteDragRef.current;
+     window.removeEventListener("pointermove", handlePalettePointerMove);
+     document.body.classList.remove("octolink-palette-dragging");
++    document.documentElement.classList.remove("octolink-no-select");
+     if (!drag) return;
+     const dx = ev.clientX - drag.startX; const dy = ev.clientY - drag.startY;
+     const active = drag.active || Math.hypot(dx, dy) > 4;
+@@ -2964,14 +3241,18 @@ function App() {
+     if (lower.includes("tick") || lower.includes("time") || lower.includes("flag") || lower.includes("state") || lower.includes("count")) return "u32";
+     return "u32";
+   }
+-  function makeWidgetBinding(expression: string, valueType?: WatchVariable["value_type"]): WidgetBinding {
++  function normalizeBindingSource(source: string | undefined, expression: string): WidgetBinding["source"] {
++    if (source === "stream" || expression.startsWith("stream:")) return "stream";
++    return "watch";
++  }
++  function makeWidgetBinding(expression: string, valueType?: WatchVariable["value_type"], opts?: { source?: string; shape?: number[] }): WidgetBinding {
+     const expr = expression.trim();
+     const vt = valueType || inferValueTypeFromExpression(expr);
+-    return { expression: expr, valueType: vt, source: "watch", label: expr, scale: 1, offset: 0 };
++    return { expression: expr, valueType: vt, source: normalizeBindingSource(opts?.source, expr), label: expr, scale: 1, offset: 0, shape: opts?.shape };
+   }
+   function normalizeWidgetBindings(bindings: WidgetBinding[]): WidgetBinding[] {
+     const seen = new Set<string>();
+-    return (bindings || []).map((b) => ({ expression: (b.expression || "").trim(), valueType: b.valueType || inferValueTypeFromExpression(b.expression || ""), source: b.source || "watch", shape: b.shape, addressExpression: b.addressExpression, label: b.label || b.expression, scale: typeof b.scale === "number" ? b.scale : 1, offset: typeof b.offset === "number" ? b.offset : 0 })).filter((b) => { if (!b.expression || seen.has(b.expression)) return false; seen.add(b.expression); return true; });
++    return (bindings || []).map((b) => ({ expression: (b.expression || "").trim(), valueType: b.valueType || inferValueTypeFromExpression(b.expression || ""), source: normalizeBindingSource(b.source, b.expression || ""), shape: b.shape, addressExpression: b.addressExpression, label: b.label || b.expression, scale: typeof b.scale === "number" ? b.scale : 1, offset: typeof b.offset === "number" ? b.offset : 0 })).filter((b) => { if (!b.expression || seen.has(b.expression)) return false; seen.add(b.expression); return true; });
+   }
+   function getLatestWatchValue(expression: string): { found: boolean; valueRaw: string | null; numericValue: number | null; valueType?: WatchVariable["value_type"]; status: "ok" | "error" | "stale" | "missing"; lastUpdateMs?: number | null } {
+     const v = watchVars.find((w) => w.expression === expression);
+@@ -2983,14 +3264,14 @@ function App() {
+     return { found: true, valueRaw: raw, numericValue: numeric, valueType: v.value_type, status: raw == null ? "missing" : "ok", lastUpdateMs: v.last_update_ms ?? null };
+   }
+   // ── Expression drag payload ────────────────────────────────────────────
+-  interface ExpressionDragPayload { expression: string; valueType?: WatchVariable["value_type"]; source: "watch"|"symbol"|"recent"|"quickTemplate"|"manual"; label?: string; typeName?: string|null; }
++  interface ExpressionDragPayload { expression: string; valueType?: WatchVariable["value_type"]; source: "watch"|"symbol"|"recent"|"quickTemplate"|"manual"|"stream"; label?: string; typeName?: string|null; shape?: number[]; }
+   function makeExpressionDragPayload(p: Omit<ExpressionDragPayload, "kind">): string { return JSON.stringify({ kind: "octolink.expression" as const, ...p }); }
+   function parseExpressionDragPayload(raw: string): ExpressionDragPayload|null {
+     try { if (!raw?.trim()) return null; if (raw.trim().startsWith("{")) { const p=JSON.parse(raw); if (p?.kind!=="octolink.expression"||!p.expression?.trim()) return null; return { expression:p.expression.trim(), valueType:p.valueType, source:p.source||"manual", label:p.label, typeName:p.typeName }; } const expr=raw.trim(); if(!expr)return null; return { expression:expr, valueType:inferValueTypeFromExpression(expr), source:"manual", label:expr.split(".").pop()||expr, typeName:null }; } catch { return null; }
+   }
+   function handleWidgetExpressionDragOver(e: React.DragEvent, widgetId: string) { const has=Array.from(e.dataTransfer.types).some(t=>t==="application/octolink-expression"||t==="text/plain"); if(!has)return; e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect="copy"; setBindingDropTargetId(widgetId); }
+-  function handleWidgetExpressionDrop(e: React.DragEvent, widgetId: string) { e.preventDefault(); e.stopPropagation(); setBindingDropTargetId(null); const raw=e.dataTransfer.getData("application/octolink-expression")||e.dataTransfer.getData("text/plain"); const p=parseExpressionDragPayload(raw); if(!p)return; bindExpressionToWidget(widgetId, p.expression, { valueType: p.valueType??inferValueTypeFromExpression(p.expression), label: p.label??p.expression.split(".").pop()??p.expression, source:"watch", addMissingToWatch:true }); setSingleWidgetSelection(widgetId); }
+-  function handleCanvasExpressionDrop(e: React.DragEvent) { const raw=e.dataTransfer.getData("application/octolink-expression"); const p=parseExpressionDragPayload(raw); if(!p)return; const pos=clientPointToGrid(e.clientX,e.clientY); const size=getDefaultWidgetSize("numeric_card"); const id=`numeric_card-${Date.now()}`; const w: DashboardWidget={id,type:"numeric_card",title:p.expression,layout:{x:pos.x,y:pos.y,w:size.w,h:size.h},bindings:[makeWidgetBinding(p.expression,p.valueType)],config:{}}; commitCanvasChange(prev=>({...prev,updatedAt:new Date().toISOString(),widgets:[...prev.widgets,w]})); setSelectedWidgetId(id); setDashboardMode("dashboard"); }
++  function handleWidgetExpressionDrop(e: React.DragEvent, widgetId: string) { e.preventDefault(); e.stopPropagation(); setBindingDropTargetId(null); const raw=e.dataTransfer.getData("application/octolink-expression")||e.dataTransfer.getData("text/plain"); const p=parseExpressionDragPayload(raw); if(!p)return; bindExpressionToWidget(widgetId, p.expression, { valueType: p.valueType??inferValueTypeFromExpression(p.expression), label: p.label??p.expression.split(".").pop()??p.expression, source:normalizeBindingSource(p.source, p.expression), addMissingToWatch:normalizeBindingSource(p.source,p.expression)!=="stream", shape:p.shape }); setSingleWidgetSelection(widgetId); }
++  function handleCanvasExpressionDrop(e: React.DragEvent) { const raw=e.dataTransfer.getData("application/octolink-expression"); const p=parseExpressionDragPayload(raw); if(!p)return; const src=normalizeBindingSource(p.source,p.expression); const pos=clientPointToGrid(e.clientX,e.clientY); const size=getDefaultWidgetSize("numeric_card"); const id=`numeric_card-${Date.now()}`; const w: DashboardWidget={id,type:"numeric_card",title:p.expression,layout:{x:pos.x,y:pos.y,w:size.w,h:size.h},bindings:[makeWidgetBinding(p.expression,p.valueType,{source:p.source,shape:p.shape})],config:{}}; if(src!=="stream")addWatchExpression(p.expression,p.valueType||"u32",{plotVisible:false}); commitCanvasChange(prev=>({...prev,updatedAt:new Date().toISOString(),widgets:[...prev.widgets,w]})); setSelectedWidgetId(id); setDashboardMode("dashboard"); }
+ 
+   const [bindingDropTargetId, setBindingDropTargetId] = useState<string|null>(null);
+ 
+@@ -2999,17 +3280,18 @@ function App() {
+   function getWidgetBindingSummary(widget:DashboardWidget,wvs:WatchVariable[]):{status:string;label:string} { if(!widget.bindings||widget.bindings.length===0)return{status:"no_binding",label:t.noBinding||"No Binding"};const ss=widget.bindings.map(b=>getBindingStatus(b,wvs));if(ss.includes("error"))return{status:"error",label:t.bindingError||"Error"};if(ss.includes("stale"))return{status:"stale",label:t.bindingStale||"Stale"};if(ss.includes("missing"))return{status:"missing",label:t.missingWatch||"Missing"};if(ss.includes("no_data"))return{status:"no_data",label:t.noData||"No Data"};return{status:"ok",label:t.bindingOk||"OK"}; }
+   function getWatchExpressionUsage(expression:string):DashboardWidget[]{return dashboardCanvas.widgets.filter(w=>w.bindings?.some(b=>b.expression===expression));}
+ 
+-  function bindExpressionToWidget(widgetId: string, expression: string, opts?: { valueType?: WatchVariable["value_type"]; label?: string; source?: string; addMissingToWatch?: boolean }) {
++  function bindExpressionToWidget(widgetId: string, expression: string, opts?: { valueType?: WatchVariable["value_type"]; label?: string; source?: string; addMissingToWatch?: boolean; shape?: number[] }) {
+     const expr = expression.trim();
+     if (!expr) return;
+     const vt = opts?.valueType || inferValueTypeFromExpression(expr);
+-    if (opts?.addMissingToWatch !== false && !watchVars.some((v) => v.expression === expr)) {
++    const src = normalizeBindingSource(opts?.source, expr);
++    if (src !== "stream" && opts?.addMissingToWatch !== false && !watchVars.some((v) => v.expression === expr)) {
+       addWatchExpression(expr, vt, { plotVisible: false });
+     }
+     const existing = dashboardCanvas.widgets.find(w => w.id === widgetId);
+     if (!existing) return;
+     if (existing.bindings?.some(b => b.expression === expr)) { setProfileMessage({ type: "info", text: language === "zh" ? `${expr} 已绑定` : `${expr} already bound` }); return; }
+-    const nextBindings = normalizeWidgetBindings([...(existing.bindings || []), makeWidgetBinding(expr, vt)]);
++    const nextBindings = normalizeWidgetBindings([...(existing.bindings || []), makeWidgetBinding(expr, vt, { source: opts?.source, shape: opts?.shape })]);
+     commitCanvasChange(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: prev.widgets.map(w => w.id !== widgetId ? w : { ...w, bindings: nextBindings }) }));
+     setProfileMessage({ type: "success", text: language === "zh" ? `已绑定 ${expr}` : `Bound ${expr}` });
+   }
+@@ -3488,6 +3770,8 @@ function App() {
+ 
+   // ── Chart / History state ─────────────────────────────────────────────
+   const watchHistoryRef = useRef<WatchHistoryMap>({});
++  const dashboardRuntimeHistoryRef = useRef<WatchHistoryMap>({});
++  dashboardRuntimeHistoryRef.current = { ...watchHistoryRef.current, ...streamHistoryRef.current };
+   const [chartVisibleIds, setChartVisibleIds] = useState<Record<string, boolean>>({});
+   const [plotChannelConfig, setPlotChannelConfig] = useState<Record<string, PlotChannelConfig>>({});
+   const [chartWindowSec, setChartWindowSec] = useState(10);
+@@ -5321,6 +5605,7 @@ function App() {
+             { id: "canvas" as LeftWorkbenchTab, icon: "▦", label: t.canvasTab },
+             { id: "logs" as LeftWorkbenchTab, icon: "≡", label: t.logsTab },
+             { id: "tools" as LeftWorkbenchTab, icon: "⚙", label: t.toolsTab },
++            { id: "stream" as LeftWorkbenchTab, icon: "⇄", label: t.streamTab },
+           ]).map(tab => (
+             <button key={tab.id} className={`left-tab-button${activeLeftTab === tab.id ? " active" : ""}`}
+               onClick={() => setActiveLeftTab(tab.id)} title={tab.label}>
+@@ -5331,7 +5616,7 @@ function App() {
+ 
+         {/* ════════════ ACTIVE SIDE PANEL ════════════ */}
+         <aside className="active-side-panel">
+-          <div className="side-panel-header"><span className="side-panel-title">{({device:t.deviceTab,variables:t.variablesTab,widgets:t.widgetsTab,watch:t.watchTab,canvas:t.canvasTab,logs:t.logsTab,tools:t.toolsTab,settings:t.settingsTab})[activeLeftTab]}</span></div>
++          <div className="side-panel-header"><span className="side-panel-title">{({device:t.deviceTab,variables:t.variablesTab,widgets:t.widgetsTab,watch:t.watchTab,canvas:t.canvasTab,logs:t.logsTab,tools:t.toolsTab,settings:t.settingsTab,stream:t.streamTab})[activeLeftTab]}</span></div>
+           <div className="side-panel-body">
+ 
+           {activeLeftTab === "device" && (<>
+@@ -5738,6 +6023,38 @@ function App() {
+               <button className="btn-sm btn-secondary" style={{marginTop:6}} onClick={resetWorkspaceLayout}>{t.resetLayout}</button>
+             </div>
+           </>)}
++          {activeLeftTab === "stream" && (<>
++            <div className="panel"><h3 className="panel-title">{t.streamTab}</h3>
++              <p style={{fontSize:"0.82em",color:"var(--muted)",margin:"0 0 8px"}}>{t.streamSubtitle}</p>
++              <div className="panel-status-row"><span>{t.streamVarCount}: {Object.keys(streamVariables).length}</span></div>
++              <div className="button-row" style={{marginBottom:8}}>
++                <button className="btn-sm btn-secondary" onClick={() => {
++                  // Inject demo data
++                  updateStreamVariable("demo.temp", 25.3 + Math.random() * 2);
++                  updateStreamVariable("demo.pressure", 1013.25 + Math.random() * 5);
++                  updateStreamVariable("demo.accel", [0.1, -0.2, 9.8], [3]);
++                }}>{t.injectDemoData}</button>
++              </div>
++              {Object.keys(streamVariables).length === 0 && <p style={{fontSize:"0.82em",color:"var(--muted)"}}>{t.noStreamVars}</p>}
++              {Object.keys(streamVariables).length > 0 && (
++                <div className="stream-variable-list">
++                  {Object.values(streamVariables).map(sv => (
++                    <div key={sv.key} className="stream-variable-item">
++                      <div style={{display:"flex",alignItems:"center",justifyContent:"space-between"}}>
++                        <span className="stream-variable-name">{sv.displayName || sv.key}</span>
++                        <button className="btn-sm btn-accent" style={{fontSize:"0.65em",height:18,padding:"0 5px"}} onClick={() => {
++                          if (!selectedWidgetId) { setProfileMessage({ type: "info", text: t.selectWidgetFirst }); setDashboardMode("dashboard"); return; }
++                          bindExpressionToWidget(selectedWidgetId, `stream:${sv.key}`, { source: "stream", shape: sv.shape });
++                        }}>{t.bind}</button>
++                      </div>
++                      <div className="stream-value-preview">{formatStreamDisplayValue(sv)}</div>
++                      {sv.lastUpdateMs && <span style={{fontSize:"0.7em",color:"var(--muted)"}}>{new Date(sv.lastUpdateMs).toLocaleTimeString()}</span>}
++                    </div>
++                  ))}
++                </div>
++              )}
++            </div>
++          </>)}
+           </div>{/* side-panel-body */}
+         </aside>{/* active-side-panel */}
+ 
+@@ -5779,7 +6096,7 @@ function App() {
+                       <span className="dashboard-widget-type-badge">{widget.type}</span>
+                     </div>
+                     <div className="dashboard-widget-body">
+-                      {renderDashboardWidget(widget, watchVars, watchHistoryRef, chartVisibleIds, plotChannelConfig, chartWindowSec, chartVersion, autoScaleY, chartYZoom, plotYScaleMode, plotXMode, selectedWatchId, language, sessionMarkers)}
++                      {renderDashboardWidget(widget, dashboardRuntimeVars, dashboardRuntimeHistoryRef, chartVisibleIds, plotChannelConfig, chartWindowSec, chartVersion, autoScaleY, chartYZoom, plotYScaleMode, plotXMode, selectedWatchId, language, sessionMarkers)}
+                     </div>
+                     <div className="dashboard-widget-resize-handle" onPointerDown={(e) => beginWidgetResize(e, widget)} />
+                   </div>
+@@ -6009,10 +6326,53 @@ function App() {
+         <div className="workspace-resizer vertical" onPointerDown={handleWsResizerDown("right")} />
+ 
+         {/* ═══════════════════ RIGHT RAIL ═══════════════════ */}
+-        <aside className="right-rail">
++        <aside className={`right-rail${rightRailCollapsed ? " right-rail-collapsed" : ""}`}>
++          <div className="right-rail-header">
++            <span className="right-rail-title">{t.dataSources || "Data"}</span>
++            <button className="right-rail-collapse-btn" onClick={() => setRightRailCollapsed(!rightRailCollapsed)} title={rightRailCollapsed ? t.expandRightRail : t.collapseRightRail}>{rightRailCollapsed ? "◀" : "▶"}</button>
++          </div>
++          {!rightRailCollapsed && (<>
++          <div className="right-rail-tabs">
++            <button className={`right-rail-tab${activeRightTab === "sources" ? " active" : ""}`} onClick={() => setActiveRightTab("sources")}>{t.dataSources}</button>
++            <button className={`right-rail-tab${activeRightTab === "inspector" ? " active" : ""}`} onClick={() => setActiveRightTab("inspector")}>{t.inspector}</button>
++            <button className={`right-rail-tab${activeRightTab === "watches" ? " active" : ""}`} onClick={() => setActiveRightTab("watches")}>{t.watches}</button>
++          </div>
++          <div className="right-rail-body">
++
++          {activeRightTab === "sources" && (<>
++            {/* ── Data Sources: GDB + Stream ──────────────────────── */}
++            <div style={{padding:"8px 10px"}}>
++              <div className="inspector-section-title" style={{marginBottom:6}}>{t.gdbSource}</div>
++              {watchVars.length === 0 && <p style={{fontSize:"0.75em",color:"var(--muted)"}}>{t.noDataSources}</p>}
++              {watchVars.map(v => (
++                <div key={v.id} className="data-source-item">
++                  <div className="data-source-main" style={{display:"flex",alignItems:"center",gap:6}}>
++                    <ExpressionDragSource expression={v.expression} valueType={v.value_type} source="watch" label={v.expression} className="data-source-drag" onBeginDrag={beginExpressionPointerDrag}>
++                      <span style={{fontSize:"0.78em",fontFamily:"monospace"}}>{v.expression}</span>
++                    </ExpressionDragSource>
++                    <span style={{fontSize:"0.72em",color:"var(--muted)",marginLeft:"auto"}}>{v.value ?? "—"}</span>
++                  </div>
++                </div>
++              ))}
++              {Object.keys(streamVariables).length > 0 && (<>
++                <div className="inspector-section-title" style={{marginTop:10,marginBottom:6}}>{t.streamSource}</div>
++                {Object.values(streamVariables).map(sv => (
++                  <div key={sv.key} className="data-source-item">
++                    <div className="data-source-main" style={{display:"flex",alignItems:"center",gap:6}}>
++                      <ExpressionDragSource expression={`stream:${sv.key}`} valueType="raw" source="stream" label={sv.displayName || sv.key} className="data-source-drag" onBeginDrag={beginExpressionPointerDrag}>
++                        <span style={{fontSize:"0.78em",fontFamily:"monospace"}}>{sv.displayName || sv.key}</span>
++                      </ExpressionDragSource>
++                      <span style={{fontSize:"0.72em",color:"var(--accent)",marginLeft:"auto"}}>{formatStreamDisplayValue(sv)}</span>
++                    </div>
++                  </div>
++                ))}
++              </>)}
++            </div>
++          </>)}
+ 
+-          {/* ── Multi-Selection Inspector ──────────────────────────── */}
+-          {dashboardMode === "dashboard" && selectedWidgetIds.length > 1 && (
++          {activeRightTab === "inspector" && (<>
++            {/* ── Multi-Selection Inspector ──────────────────────────── */}
++            {dashboardMode === "dashboard" && selectedWidgetIds.length > 1 && (
+             <div className="panel multi-selection-inspector">
+               <h3 className="panel-title">{selectedWidgetIds.length} widgets selected</h3>
+               <div className="multi-selection-actions" style={{display:"flex",flexDirection:"column",gap:4}}>
+@@ -6039,7 +6399,74 @@ function App() {
+               </div>
+             </div>
+           )}
++            {/* ── Widget Config Panel (dashboard mode) ───────────── */}
++            {dashboardMode === "dashboard" && selectedWidgetId && (() => {
++              const widget = dashboardCanvas.widgets.find(w => w.id === selectedWidgetId);
++              if (!widget) return null;
++              return (
++                <div className="panel widget-config-panel">
++                  <div className="inspector-section"><div className="inspector-section-title">{t.basic}</div>
++                    <div className="widget-config-row"><span className="label">Title</span><input type="text" value={widget.title} onChange={e => updateDashboardWidget(widget.id, { title: e.target.value })} style={{ flex: 1 }} /></div>
++                    <div className="widget-config-row"><span className="label">Type</span><span className="dashboard-widget-type-badge">{widget.type}</span></div>
++                  </div>
++                  <div className="inspector-section"><div className="inspector-section-title">{t.layout_}</div>
++                    <div className="widget-layout-grid">
++                      <div className="widget-layout-field"><span className="label">X</span><input type="number" value={widget.layout.x} onChange={e => { const v = parseFiniteNumberInput(e.target.value); if (v !== null) updateWidgetLayout(widget.id, { x: v }); }} /></div>
++                      <div className="widget-layout-field"><span className="label">Y</span><input type="number" value={widget.layout.y} onChange={e => { const v = parseFiniteNumberInput(e.target.value); if (v !== null) updateWidgetLayout(widget.id, { y: v }); }} /></div>
++                      <div className="widget-layout-field"><span className="label">W</span><input type="number" value={widget.layout.w} onChange={e => { const v = parseFiniteNumberInput(e.target.value); if (v !== null) updateWidgetLayout(widget.id, { w: v }); }} /></div>
++                      <div className="widget-layout-field"><span className="label">H</span><input type="number" value={widget.layout.h} onChange={e => { const v = parseFiniteNumberInput(e.target.value); if (v !== null) updateWidgetLayout(widget.id, { h: v }); }} /></div>
++                    </div>
++                  </div>
++                  <div className="inspector-section"><div className="inspector-section-title">{t.bindings} ({widget.bindings.length})</div>
++                    <select className="plot-mode-select" value="" onChange={e => { const v = e.target.value; if (v) bindExpressionToWidget(widget.id, v); e.target.value = ""; }} style={{ fontSize: "0.7em", width: "100%", marginBottom: 4 }}>
++                      <option value="">{t.fromWatch || "From Watch"}</option>
++                      {watchVars.map(v => <option key={v.expression} value={v.expression}>{v.expression}</option>)}
++                    </select>
++                    {widget.bindings.map((b, i) => {
++                      const stat = getLatestWatchValue(b.expression);
++                      return (<div key={i} style={{ display: "flex", gap: 4, alignItems: "center", marginBottom: 3, fontSize: "0.72em" }}><input type="text" value={b.expression} onChange={e => { const next = [...widget.bindings]; next[i] = { ...next[i], expression: e.target.value }; updateDashboardWidget(widget.id, { bindings: normalizeWidgetBindings(next) }); }} style={{ flex: 1, fontSize: "0.85em", minWidth: 0 }} /><span className={`badge ${stat.status === "ok" ? "badge-ok" : stat.status === "error" ? "badge-missing" : stat.status === "stale" ? "badge-stale" : "badge-neutral"}`} style={{ fontSize: "0.6em", flexShrink: 0 }}>{stat.status}</span><button style={{ fontSize: "0.6em", height: 18, padding: "0 3px", flexShrink: 0, border: "none", background: "var(--surface-3)", borderRadius: 4, cursor: "pointer" }} onClick={() => { const next = widget.bindings.filter((_, j) => j !== i); updateDashboardWidget(widget.id, { bindings: next }); }}>×</button></div>);
++                    })}
++                    <div style={{ display: "flex", gap: 4 }}><input type="text" placeholder="expression" style={{ flex: 1, fontSize: "0.75em", height: 24 }} onKeyDown={e => { if (e.key === "Enter") { bindExpressionToWidget(widget.id, (e.target as HTMLInputElement).value); (e.target as HTMLInputElement).value = ""; } }} /><button className="btn-sm btn-accent" style={{ fontSize: "0.7em", height: 24 }} onClick={() => { const inp = document.querySelector(".widget-config-panel input[placeholder]") as HTMLInputElement; if (inp) { bindExpressionToWidget(widget.id, inp.value); inp.value = ""; } }}>+Bind</button></div>
++                  </div>
++                  {/* Type-specific settings */}
++                  {widget.type === "numeric_card" && (<div className="inspector-section"><div className="inspector-section-title">{t.numericSettings}</div>
++                    <div className="widget-layout-grid">
++                      <div className="widget-layout-field"><span className="label">Precision</span><input type="number" value={getWidgetConfigNumber(widget,"precision",3)} onChange={e=>{const v=parseInt(e.target.value);if(Number.isFinite(v))updateWidgetConfig(widget.id,{precision:Math.max(0,Math.min(8,v))});}} min={0} max={8} /></div>
++                      <div className="widget-layout-field"><span className="label">Unit</span><input type="text" value={getWidgetConfigString(widget,"unit","")} onChange={e=>updateWidgetConfig(widget.id,{unit:e.target.value})} /></div>
++                    </div>
++                  </div>)}
++                  {widget.type === "bitfield" && (<div className="inspector-section"><div className="inspector-section-title">{t.bitfieldSettings}</div>
++                    <div className="widget-layout-grid">
++                      <div className="widget-layout-field"><span className="label">Bits</span><select value={String(getWidgetConfigNumber(widget,"bits",32))} onChange={e=>updateWidgetConfig(widget.id,{bits:parseInt(e.target.value)})}><option value="8">8</option><option value="16">16</option><option value="32">32</option></select></div>
++                      <div className="widget-layout-field"><span className="label">Layout</span><select value={getWidgetConfigString(widget,"layout","row")} onChange={e=>updateWidgetConfig(widget.id,{layout:e.target.value})}><option value="row">Row</option><option value="grid">Grid</option></select></div>
++                    </div>
++                  </div>)}
++                  {widget.type === "bar_array" && (<div className="inspector-section"><div className="inspector-section-title">{t.barArraySettings}</div>
++                    <div className="widget-layout-grid">
++                      <div className="widget-layout-field"><span className="label">Min</span><input type="number" value={getWidgetConfigNumber(widget,"min",0)} onChange={e=>{const v=parseFloat(e.target.value);if(Number.isFinite(v))updateWidgetConfig(widget.id,{min:v});}} /></div>
++                      <div className="widget-layout-field"><span className="label">Max</span><input type="number" value={getWidgetConfigNumber(widget,"max",4095)} onChange={e=>{const v=parseFloat(e.target.value);if(Number.isFinite(v))updateWidgetConfig(widget.id,{max:v});}} /></div>
++                    </div>
++                    <div className="widget-config-row"><span className="label">Show Values</span><input type="checkbox" checked={getWidgetConfigBoolean(widget,"showValues",true)} onChange={e=>updateWidgetConfig(widget.id,{showValues:e.target.checked})} /></div>
++                  </div>)}
++                  {widget.type === "matrix" && (<div className="inspector-section"><div className="inspector-section-title">{t.matrixSettings}</div>
++                    <div className="widget-layout-grid">
++                      <div className="widget-layout-field"><span className="label">Rows</span><input type="number" value={getWidgetConfigNumber(widget,"rows",8)} onChange={e=>{const v=parseInt(e.target.value);if(Number.isFinite(v))updateWidgetConfig(widget.id,{rows:v});}} /></div>
++                      <div className="widget-layout-field"><span className="label">Cols</span><input type="number" value={getWidgetConfigNumber(widget,"cols",8)} onChange={e=>{const v=parseInt(e.target.value);if(Number.isFinite(v))updateWidgetConfig(widget.id,{cols:v});}} /></div>
++                    </div>
++                  </div>)}
++                  <details className="inspector-section" style={{marginTop:6}}><summary className="inspector-section-title" style={{cursor:"pointer"}}>{t.advanced} JSON</summary>
++                    <textarea className="widget-config-textarea" rows={3} value={JSON.stringify(widget.config, null, 2)} onChange={e => { try { updateDashboardWidget(widget.id, { config: JSON.parse(e.target.value) }); } catch(e) { /* show error */ } }} style={{marginTop:4}} />
++                  </details>
++                  <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
++                    <button className="btn-sm btn-secondary" onClick={() => duplicateDashboardWidget(widget.id)}>{t.duplicateWidget}</button>
++                    <button className="btn-sm btn-danger" onClick={() => deleteDashboardWidget(widget.id)}>{t.deleteWidget}</button>
++                  </div>
++                </div>
++              );
++            })()}
++          </>)}
+ 
++          {activeRightTab === "watches" && (<>
+           {/* ── Watch Variables ──────────────────────────────────── */}
+           <div className="watch-sidebar-panel">
+             <div className="panel-header">
+@@ -6143,90 +6570,10 @@ function App() {
+               )}
+             </div>
+           </div>
++          </>)}
+ 
+-          {/* ── Widget Config Panel (dashboard mode) ───────────── */}
+-          {dashboardMode === "dashboard" && selectedWidgetId && (() => {
+-            const widget = dashboardCanvas.widgets.find(w => w.id === selectedWidgetId);
+-            if (!widget) return null;
+-            return (
+-              <div className="panel widget-config-panel">
+-                <div className="inspector-section"><div className="inspector-section-title">{t.basic}</div>
+-                  <div className="widget-config-row"><span className="label">Title</span><input type="text" value={widget.title} onChange={e => updateDashboardWidget(widget.id, { title: e.target.value })} style={{ flex: 1 }} /></div>
+-                  <div className="widget-config-row"><span className="label">Type</span><span className="dashboard-widget-type-badge">{widget.type}</span></div>
+-                </div>
+-                <div className="inspector-section"><div className="inspector-section-title">{t.layout_}</div>
+-                  <div className="widget-layout-grid">
+-                    <div className="widget-layout-field"><span className="label">X</span><input type="number" value={widget.layout.x} onChange={e => { const v = parseFiniteNumberInput(e.target.value); if (v !== null) updateWidgetLayout(widget.id, { x: v }); }} /></div>
+-                    <div className="widget-layout-field"><span className="label">Y</span><input type="number" value={widget.layout.y} onChange={e => { const v = parseFiniteNumberInput(e.target.value); if (v !== null) updateWidgetLayout(widget.id, { y: v }); }} /></div>
+-                    <div className="widget-layout-field"><span className="label">W</span><input type="number" value={widget.layout.w} onChange={e => { const v = parseFiniteNumberInput(e.target.value); if (v !== null) updateWidgetLayout(widget.id, { w: v }); }} /></div>
+-                    <div className="widget-layout-field"><span className="label">H</span><input type="number" value={widget.layout.h} onChange={e => { const v = parseFiniteNumberInput(e.target.value); if (v !== null) updateWidgetLayout(widget.id, { h: v }); }} /></div>
+-                  </div>
+-                </div>
+-                <div className="inspector-section"><div className="inspector-section-title">{t.bindings} ({widget.bindings.length})</div>
+-                  <select className="plot-mode-select" value="" onChange={e => { const v = e.target.value; if (v) bindExpressionToWidget(widget.id, v); e.target.value = ""; }} style={{ fontSize: "0.7em", width: "100%", marginBottom: 4 }}>
+-                    <option value="">{t.fromWatch || "From Watch"}</option>
+-                    {watchVars.map(v => <option key={v.expression} value={v.expression}>{v.expression}</option>)}
+-                  </select>
+-                  {widget.bindings.map((b, i) => {
+-                    const stat = getLatestWatchValue(b.expression);
+-                    return (<div key={i} style={{ display: "flex", gap: 4, alignItems: "center", marginBottom: 3, fontSize: "0.72em" }}><input type="text" value={b.expression} onChange={e => { const next = [...widget.bindings]; next[i] = { ...next[i], expression: e.target.value }; updateDashboardWidget(widget.id, { bindings: normalizeWidgetBindings(next) }); }} style={{ flex: 1, fontSize: "0.85em", minWidth: 0 }} /><span className={`badge ${stat.status === "ok" ? "badge-ok" : stat.status === "error" ? "badge-missing" : stat.status === "stale" ? "badge-stale" : "badge-neutral"}`} style={{ fontSize: "0.6em", flexShrink: 0 }}>{stat.status}</span><button style={{ fontSize: "0.6em", height: 18, padding: "0 3px", flexShrink: 0, border: "none", background: "var(--surface-3)", borderRadius: 4, cursor: "pointer" }} onClick={() => { const next = widget.bindings.filter((_, j) => j !== i); updateDashboardWidget(widget.id, { bindings: next }); }}>×</button></div>);
+-                  })}
+-                  <div style={{ display: "flex", gap: 4 }}><input type="text" placeholder="expression" style={{ flex: 1, fontSize: "0.75em", height: 24 }} onKeyDown={e => { if (e.key === "Enter") { bindExpressionToWidget(widget.id, (e.target as HTMLInputElement).value); (e.target as HTMLInputElement).value = ""; } }} /><button className="btn-sm btn-accent" style={{ fontSize: "0.7em", height: 24 }} onClick={() => { const inp = document.querySelector(".widget-config-panel input[placeholder]") as HTMLInputElement; if (inp) { bindExpressionToWidget(widget.id, inp.value); inp.value = ""; } }}>+Bind</button></div>
+-                </div>
+-                {/* Type-specific settings */}
+-                {widget.type === "numeric_card" && (<div className="inspector-section"><div className="inspector-section-title">{t.numericSettings}</div>
+-                  <div className="widget-layout-grid">
+-                    <div className="widget-layout-field"><span className="label">Precision</span><input type="number" value={getWidgetConfigNumber(widget,"precision",3)} onChange={e=>{const v=parseInt(e.target.value);if(Number.isFinite(v))updateWidgetConfig(widget.id,{precision:Math.max(0,Math.min(8,v))});}} min={0} max={8} /></div>
+-                    <div className="widget-layout-field"><span className="label">Unit</span><input type="text" value={getWidgetConfigString(widget,"unit","")} onChange={e=>updateWidgetConfig(widget.id,{unit:e.target.value})} /></div>
+-                  </div>
+-                  <div className="widget-layout-grid">
+-                    <div className="widget-layout-field"><span className="label">Warn Below</span><input type="number" value={getWidgetConfigNumber(widget,"warnBelow",0)} onChange={e=>{const v=parseFloat(e.target.value);if(Number.isFinite(v))updateWidgetConfig(widget.id,{warnBelow:v});}} /></div>
+-                    <div className="widget-layout-field"><span className="label">Warn Above</span><input type="number" value={getWidgetConfigNumber(widget,"warnAbove",0)} onChange={e=>{const v=parseFloat(e.target.value);if(Number.isFinite(v))updateWidgetConfig(widget.id,{warnAbove:v});}} /></div>
+-                  </div>
+-                </div>)}
+-                {widget.type === "bitfield" && (<div className="inspector-section"><div className="inspector-section-title">{t.bitfieldSettings}</div>
+-                  <div className="widget-layout-grid">
+-                    <div className="widget-layout-field"><span className="label">Bits</span><select value={String(getWidgetConfigNumber(widget,"bits",32))} onChange={e=>updateWidgetConfig(widget.id,{bits:parseInt(e.target.value)})}><option value="8">8</option><option value="16">16</option><option value="32">32</option></select></div>
+-                    <div className="widget-layout-field"><span className="label">Layout</span><select value={getWidgetConfigString(widget,"layout","row")} onChange={e=>updateWidgetConfig(widget.id,{layout:e.target.value})}><option value="row">Row</option><option value="grid">Grid</option></select></div>
+-                  </div>
+-                  <div className="widget-layout-grid">
+-                    <div className="widget-layout-field"><span className="label">Cols</span><input type="number" value={getWidgetConfigNumber(widget,"cols",8)} onChange={e=>{const v=parseInt(e.target.value);if(Number.isFinite(v))updateWidgetConfig(widget.id,{cols:v});}} /></div>
+-                    <div className="widget-layout-field"><span className="label">MSB First</span><input type="checkbox" checked={getWidgetConfigBoolean(widget,"msbFirst",true)} onChange={e=>updateWidgetConfig(widget.id,{msbFirst:e.target.checked})} /></div>
+-                  </div>
+-                  <div className="widget-layout-grid">
+-                    <div className="widget-layout-field"><span className="label">Active</span><input type="color" value={getWidgetConfigString(widget,"activeColor","#d97706")} onChange={e=>updateWidgetConfig(widget.id,{activeColor:e.target.value})} /></div>
+-                    <div className="widget-layout-field"><span className="label">Inactive</span><input type="color" value={getWidgetConfigString(widget,"inactiveColor","#eee7da")} onChange={e=>updateWidgetConfig(widget.id,{inactiveColor:e.target.value})} /></div>
+-                  </div>
+-                </div>)}
+-                {widget.type === "bar_array" && (<div className="inspector-section"><div className="inspector-section-title">{t.barArraySettings}</div>
+-                  <div className="widget-layout-grid">
+-                    <div className="widget-layout-field"><span className="label">Min</span><input type="number" value={getWidgetConfigNumber(widget,"min",0)} onChange={e=>{const v=parseFloat(e.target.value);if(Number.isFinite(v))updateWidgetConfig(widget.id,{min:v});}} /></div>
+-                    <div className="widget-layout-field"><span className="label">Max</span><input type="number" value={getWidgetConfigNumber(widget,"max",4095)} onChange={e=>{const v=parseFloat(e.target.value);if(Number.isFinite(v))updateWidgetConfig(widget.id,{max:v});}} /></div>
+-                  </div>
+-                  <div className="widget-config-row"><span className="label">Show Values</span><input type="checkbox" checked={getWidgetConfigBoolean(widget,"showValues",true)} onChange={e=>updateWidgetConfig(widget.id,{showValues:e.target.checked})} /></div>
+-                </div>)}
+-                {widget.type === "matrix" && (<div className="inspector-section"><div className="inspector-section-title">{t.matrixSettings}</div>
+-                  <div className="widget-layout-grid">
+-                    <div className="widget-layout-field"><span className="label">Rows</span><input type="number" value={getWidgetConfigNumber(widget,"rows",8)} onChange={e=>{const v=parseInt(e.target.value);if(Number.isFinite(v))updateWidgetConfig(widget.id,{rows:v});}} /></div>
+-                    <div className="widget-layout-field"><span className="label">Cols</span><input type="number" value={getWidgetConfigNumber(widget,"cols",8)} onChange={e=>{const v=parseInt(e.target.value);if(Number.isFinite(v))updateWidgetConfig(widget.id,{cols:v});}} /></div>
+-                  </div>
+-                  <div className="widget-layout-grid">
+-                    <div className="widget-layout-field"><span className="label">Min</span><input type="number" value={getWidgetConfigNumber(widget,"min",0)} onChange={e=>{const v=parseFloat(e.target.value);if(Number.isFinite(v))updateWidgetConfig(widget.id,{min:v});}} /></div>
+-                    <div className="widget-layout-field"><span className="label">Max</span><input type="number" value={getWidgetConfigNumber(widget,"max",255)} onChange={e=>{const v=parseFloat(e.target.value);if(Number.isFinite(v))updateWidgetConfig(widget.id,{max:v});}} /></div>
+-                  </div>
+-                  <div className="widget-config-row"><span className="label">Color Mode</span><select value={getWidgetConfigString(widget,"colorMode","grayscale")} onChange={e=>updateWidgetConfig(widget.id,{colorMode:e.target.value})}><option value="grayscale">Grayscale</option><option value="threshold">Threshold</option><option value="heatmap">Heatmap</option></select></div>
+-                  <div className="widget-config-row"><span className="label">Show Values</span><input type="checkbox" checked={getWidgetConfigBoolean(widget,"showValues",false)} onChange={e=>updateWidgetConfig(widget.id,{showValues:e.target.checked})} /></div>
+-                </div>)}
+-                <details className="inspector-section" style={{marginTop:6}}><summary className="inspector-section-title" style={{cursor:"pointer"}}>{t.advanced} JSON</summary>
+-                  <textarea className="widget-config-textarea" rows={3} value={JSON.stringify(widget.config, null, 2)} onChange={e => { try { updateDashboardWidget(widget.id, { config: JSON.parse(e.target.value) }); } catch(e) { /* show error */ } }} style={{marginTop:4}} />
+-                </details>
+-                <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
+-                  <button className="btn-sm btn-secondary" onClick={() => duplicateDashboardWidget(widget.id)}>{t.duplicateWidget}</button>
+-                  <button className="btn-sm btn-danger" onClick={() => deleteDashboardWidget(widget.id)}>{t.deleteWidget}</button>
+-                </div>
+-              </div>
+-            );
+-          })()}
++          </div>{/* right-rail-body */}
++          </>)}{/* !rightRailCollapsed */}
+         </aside>
+       </div>
+ 
