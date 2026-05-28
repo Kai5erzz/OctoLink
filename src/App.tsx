@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import "./App.css";
 
 // ── Types ───────────────────────────────────────────────────────────────────
@@ -307,7 +308,7 @@ interface OctoLinkWorkspace {
   paths: { elfPath: string; gdbExePath: string; toolchainBinDir: string; openocdExePath: string; openocdScriptsDir: string };
   openocd: { mode: string; cfgFile: string; interfaceCfg: string; targetCfg: string; adapterSpeed: string; extraCommands: string; disableTelnetTcl: boolean; deviceProfile: string };
   watch: { mode: string; intervalMs: number; variables: Array<{ expression: string; valueType: string; enabled: boolean; plotVisible: boolean; color?: string; lineWidth?: number; yMode?: string; yMin?: number; yMax?: number; yScale?: number }> };
-  plot: { windowSec: number; yZoom: number; autoScaleY: boolean; yScaleMode: string; xMode: string };
+  plot: { windowSec: number; yZoom: number; autoScaleY: boolean; yScaleMode: string; xMode: string; xZoom?: number; xPan?: number };
   dashboard: DashboardCanvas;
   stream?: { serial: { portName: string; baudRate: number; dataBits: number; stopBits: number; parity: string; flowControl: string; decoderMode: StreamDecoderMode; terminalViewMode?: "text"|"hex"|"mixed"; appendNewline?: "none"|"lf"|"crlf" }; variables: Array<{ key: string; varId?: number; name: string; displayName?: string; valueType: WatchVariable["value_type"]; unit?: string; shape?: number[] }> };
   symbols?: WorkspaceSymbolsState;
@@ -473,6 +474,8 @@ interface OctoLinkProfile {
     autoScaleY: boolean;
     yScaleMode: PlotYScaleMode;
     xMode: PlotXMode;
+    xZoom?: number;
+    xPan?: number; // kept for backward compat, not shown in UI
   };
   ui: {
     language: "zh" | "en";
@@ -506,6 +509,8 @@ function LivePlotCanvas({
   yZoom,
   yScaleMode,
   plotXMode,
+  xZoom = 1,
+  xPan: _xPan = 1,
   selectedWatchId,
   lang,
   markers,
@@ -521,6 +526,8 @@ function LivePlotCanvas({
   yZoom: number;
   yScaleMode: PlotYScaleMode;
   plotXMode: PlotXMode;
+  xZoom?: number;
+  xPan?: number;
   selectedWatchId: string | null;
   lang: string;
   markers: SessionMarker[];
@@ -530,6 +537,8 @@ function LivePlotCanvas({
   const [resizeVersion, setResizeVersion] = useState(0);
   const [plotHover, setPlotHover] = useState<{ x: number; y: number; t: number; points: { expr: string; value: number; color: string; sessionId?: number }[] } | null>(null);
   const timeRangeRef = useRef({ tStart: 0, tEnd: 0, padLeft: 72, padTop: 20, plotW: 0, plotH: 0 });
+  const lockedYRangeRef = useRef<{ min: number; max: number } | null>(null);
+  const prevAutoScaleRef = useRef(autoScale);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -558,7 +567,15 @@ function LivePlotCanvas({
     const W = rect.width;
     const H = rect.height;
 
-    ctx.fillStyle = "#fdf8f0";
+    // Read theme-aware plot colors from CSS variables
+    const cs = getComputedStyle(document.documentElement);
+    const cv = (name: string, fb: string) => cs.getPropertyValue(name).trim() || fb;
+    const plotBg = cv("--plot-bg", "#fdf8f0");
+    const plotGrid = cv("--plot-grid", "#e8e0d4");
+    const plotBorder = cv("--plot-border", "#d0c8b8");
+    const plotMuted = cv("--plot-muted", "#817566");
+
+    ctx.fillStyle = plotBg;
     ctx.fillRect(0, 0, W, H);
 
     const PAD = { top: 20, right: 18, bottom: 28, left: 72 };
@@ -631,49 +648,94 @@ function LivePlotCanvas({
       return new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
     }
 
-    // ── Compute time range ───────────────────────────────────────────
-    function computePlotTimeRange(allPts: { t: number }[], wSec: number, mode: PlotXMode): { tStart: number; tEnd: number } {
-      const now = Date.now();
-      const wMs = Math.max(1000, wSec * 1000);
-      if (allPts.length === 0) return { tStart: now - wMs, tEnd: now };
-
-      let tMin = Infinity, tMax = -Infinity;
-      for (const p of allPts) { if (p.t < tMin) tMin = p.t; if (p.t > tMax) tMax = p.t; }
-      if (!Number.isFinite(tMin) || !Number.isFinite(tMax)) return { tStart: now - wMs, tEnd: now };
-
-      const dataSpan = Math.max(0, tMax - tMin);
-
-      if (mode === "rolling") {
-        const te = Math.max(now, tMax);
-        return { tStart: te - wMs, tEnd: te };
-      }
-
-      if (mode === "full_history") {
-        const span = Math.max(dataSpan, 1000);
-        const pad = Math.max(span * 0.06, 250);
-        return { tStart: tMin - pad, tEnd: tMax + pad };
-      }
-
-      // auto_fit
-      if (dataSpan < wMs * 0.7) {
-        const span = Math.max(dataSpan, 1500);
-        const center = (tMin + tMax) / 2;
-        const pad = Math.max(span * 0.08, 250);
-        return { tStart: center - span / 2 - pad, tEnd: center + span / 2 + pad };
-      }
-
-      const te = Math.max(now, tMax);
-      return { tStart: te - wMs, tEnd: te };
+    // ── Helper functions ─────────────────────────────────────────────
+    function clampNum(v: number, lo: number, hi: number): number {
+      if (!Number.isFinite(v)) return lo;
+      return Math.max(lo, Math.min(hi, v));
     }
 
-    // Gather all visible points for time range calculation
+    function getFiniteTimeBounds(pts: { t: number }[]): { tMin: number; tMax: number; dataSpan: number } | null {
+      let tMin = Infinity;
+      let tMax = -Infinity;
+      for (const p of pts) {
+        if (!Number.isFinite(p.t)) continue;
+        if (p.t < tMin) tMin = p.t;
+        if (p.t > tMax) tMax = p.t;
+      }
+      if (!Number.isFinite(tMin) || !Number.isFinite(tMax)) return null;
+      return { tMin, tMax, dataSpan: Math.max(0, tMax - tMin) };
+    }
+
+    // ── Compute time range ───────────────────────────────────────────
+    function computePlotTimeRange(
+      allPts: { t: number }[],
+      wSec: number,
+      mode: PlotXMode,
+      xZoomArg: number = 1,
+    ): { tStart: number; tEnd: number; debugDataSpan: number } {
+      const now = Date.now();
+      const baseWindowMs = Math.max(1000, wSec * 1000);
+      const zoom = clampNum(xZoomArg, 0.2, 10);
+      const bounds = getFiniteTimeBounds(allPts);
+
+      // No valid data: show a default window ending at now
+      if (!bounds) {
+        return { tStart: now - baseWindowMs, tEnd: now, debugDataSpan: 0 };
+      }
+
+      const { tMin, tMax, dataSpan } = bounds;
+
+      // ── rolling ────────────────────────────────────────────────────
+      if (mode === "rolling") {
+        const visibleSpan = baseWindowMs / zoom;
+        if (dataSpan < visibleSpan) {
+          // Warm-up: anchor LEFT at first data point, curve铺开 from left to right
+          return { tStart: tMin, tEnd: tMin + visibleSpan, debugDataSpan: dataSpan };
+        }
+        // Normal scrolling: right edge = latest data point, old data scrolls left
+        return { tStart: tMax - visibleSpan, tEnd: tMax, debugDataSpan: dataSpan };
+      }
+
+      // ── full_history ───────────────────────────────────────────────
+      if (mode === "full_history") {
+        const minSpan = 1000;
+        const rawSpan = Math.max(dataSpan, minSpan);
+        const pad = Math.max(rawSpan * 0.03, 80);
+        const fullStart = tMin - pad;
+        const fullEnd = tMax + pad;
+        const fullSpan = Math.max(minSpan, fullEnd - fullStart);
+
+        if (zoom <= 1.001) {
+          // Show entire history, completely ignoring windowSec
+          return { tStart: fullStart, tEnd: fullEnd, debugDataSpan: dataSpan };
+        }
+
+        // xZoom > 1: zoom into recent portion of full history, right-aligned
+        const visibleSpan = Math.max(minSpan, fullSpan / zoom);
+        return { tStart: fullEnd - visibleSpan, tEnd: fullEnd, debugDataSpan: dataSpan };
+      }
+
+      // ── auto_fit ───────────────────────────────────────────────────
+      // Compact fit to current data, with padding. Distinct from full_history
+      // because it doesn't preserve "history" semantics — it just fits.
+      const minSpan = 1000;
+      const rawSpan = Math.max(dataSpan, minSpan);
+      const pad = Math.max(rawSpan * 0.08, 250);
+      const center = (tMin + tMax) / 2;
+      const half = rawSpan / 2 + pad;
+      return { tStart: center - half, tEnd: center + half, debugDataSpan: dataSpan };
+    }
+
+    // Gather all visible points from FULL history (no windowing)
     const allVisiblePoints: { t: number }[] = [];
     for (const v of visible) {
       const history = historyRef.current[v.id] ?? [];
-      for (const p of history) allVisiblePoints.push({ t: p.t });
+      for (const p of history) {
+        if (Number.isFinite(p.t)) allVisiblePoints.push({ t: p.t });
+      }
     }
 
-    const { tStart, tEnd } = computePlotTimeRange(allVisiblePoints, windowSec, plotXMode);
+    const { tStart, tEnd, debugDataSpan } = computePlotTimeRange(allVisiblePoints, windowSec, plotXMode, xZoom);
     const safeTimeSpan = Math.max(1, tEnd - tStart);
     const toX = (t: number) => PAD.left + ((t - tStart) / safeTimeSpan) * plotW;
     // Store time range for crosshair
@@ -689,29 +751,59 @@ function LivePlotCanvas({
 
     // Empty state
     if (visible.length === 0 || seriesData.every((s) => s.points.length === 0)) {
-      ctx.strokeStyle = "#e8e0d4"; ctx.lineWidth = 0.5;
+      ctx.strokeStyle = plotGrid; ctx.lineWidth = 0.5;
       const xTicks = computeTimeTicks(tStart, tEnd, 5);
       for (const _ of xTicks) { const x = PAD.left + ((_ - tStart) / safeTimeSpan) * plotW; ctx.beginPath(); ctx.moveTo(x, PAD.top); ctx.lineTo(x, PAD.top + plotH); ctx.stroke(); }
       const yTicks = computeNiceTicks(0, 1, 4);
       for (const tick of yTicks) { const y = PAD.top + plotH - (tick * plotH); ctx.beginPath(); ctx.moveTo(PAD.left, y); ctx.lineTo(PAD.left + plotW, y); ctx.stroke(); }
-      ctx.strokeStyle = "#d0c8b8"; ctx.lineWidth = 1;
+      ctx.strokeStyle = plotBorder; ctx.lineWidth = 1;
       ctx.strokeRect(PAD.left, PAD.top, plotW, plotH);
-      ctx.fillStyle = "#b0a898"; ctx.font = "13px sans-serif"; ctx.textAlign = "center";
+      ctx.fillStyle = plotMuted; ctx.font = "13px sans-serif"; ctx.textAlign = "center";
       ctx.fillText(emptyMessage, W / 2, H / 2); ctx.textAlign = "start";
       return;
     }
 
+    // ── Auto-scale Y lock: capture range when user disables auto-scale ──
+    if (prevAutoScaleRef.current && !autoScale) {
+      // Transitioning from auto to locked: capture current auto range
+      let captureLo = Infinity, captureHi = -Infinity;
+      for (const s of seriesData) {
+        if (s.points.length === 0) continue;
+        for (const p of s.points) { if (p.v < captureLo) captureLo = p.v; if (p.v > captureHi) captureHi = p.v; }
+      }
+      if (Number.isFinite(captureLo) && Number.isFinite(captureHi)) {
+        const margin = (captureHi - captureLo) * 0.1 || 1;
+        lockedYRangeRef.current = { min: captureLo - margin, max: captureHi + margin };
+      }
+    }
+    if (autoScale) lockedYRangeRef.current = null;
+    prevAutoScaleRef.current = autoScale;
+
     // ── Range / draw helpers ─────────────────────────────────────────
     function computeRange(points: { v: number }[], cfg: PlotChannelConfig | undefined): { min: number; max: number } {
+      // Manual per-channel Y takes priority
+      if (cfg?.yMode === "manual" && Number.isFinite(cfg.yMin) && Number.isFinite(cfg.yMax) && cfg.yMax! > cfg.yMin!) {
+        const scale = cfg?.yScale ?? 1;
+        const center = (cfg.yMin! + cfg.yMax!) / 2;
+        const half = ((cfg.yMax! - cfg.yMin!) / 2) / Math.max(scale * yZoom, 0.01);
+        return { min: center - half, max: center + half };
+      }
+      // When autoScale is off, use locked range (yZoom still applies to locked range)
+      if (!autoScale && lockedYRangeRef.current) {
+        const lr = lockedYRangeRef.current;
+        const center = (lr.min + lr.max) / 2;
+        const half = ((lr.max - lr.min) / 2) / Math.max(yZoom, 0.01);
+        const lo = center - half;
+        const hi = center + half;
+        if (hi - lo < 1e-6) return { min: center - 0.5, max: center + 0.5 };
+        return { min: lo, max: hi };
+      }
+      // Auto range from data
       let lo = Infinity, hi = -Infinity;
       for (const p of points) { if (p.v < lo) lo = p.v; if (p.v > hi) hi = p.v; }
       if (!Number.isFinite(lo) || !Number.isFinite(hi)) return { min: 0, max: 1 };
-      if (cfg?.yMode === "manual" && Number.isFinite(cfg.yMin) && Number.isFinite(cfg.yMax) && cfg.yMax! > cfg.yMin!) {
-        lo = cfg.yMin!; hi = cfg.yMax!;
-      } else {
-        const margin = (hi - lo) * 0.1 || 1;
-        lo -= margin; hi += margin;
-      }
+      const margin = (hi - lo) * 0.1 || 1;
+      lo -= margin; hi += margin;
       const scale = cfg?.yScale ?? 1;
       const center = (lo + hi) / 2;
       const half = ((hi - lo) / 2) / Math.max(scale * yZoom, 0.01);
@@ -722,14 +814,22 @@ function LivePlotCanvas({
 
     function drawSeriesLine(points: { t: number; v: number; sessionId?: number }[], toY: (v: number) => number, color: string, lineWidth: number) {
       if (points.length === 0) return;
-      const maxGapMs = Math.max(3000, (windowSec * 1000) / 4);
+      const safeTimeSpan = Math.max(1, tEnd - tStart);
+      const maxGapMs = Math.max(3000, safeTimeSpan / 4);
       ctx.strokeStyle = color; ctx.lineWidth = lineWidth; ctx.beginPath();
-      const maxPts = Math.floor(plotW * 2);
+      const maxPts = Math.max(2, Math.floor(plotW * 2));
       const step = Math.max(1, Math.ceil(points.length / maxPts));
+      const sampledPoints: typeof points = [];
+      for (let i = 0; i < points.length; i += step) {
+        sampledPoints.push(points[i]);
+      }
+      const last = points[points.length - 1];
+      if (last && sampledPoints[sampledPoints.length - 1] !== last) {
+        sampledPoints.push(last);
+      }
       let started = false;
       let lastPoint: { t: number; sessionId?: number } | null = null;
-      for (let i = 0; i < points.length; i += step) {
-        const p = points[i];
+      for (const p of sampledPoints) {
         const x = toX(p.t), y = toY(p.v);
         const shouldBreak = !lastPoint
           || (p.sessionId !== undefined && lastPoint.sessionId !== undefined && p.sessionId !== lastPoint.sessionId)
@@ -809,12 +909,12 @@ function LivePlotCanvas({
 
     function drawXGridAndLabels() {
       const xTicks = computeTimeTicks(tStart, tEnd, 6);
-      ctx.strokeStyle = "#e8e0d4"; ctx.lineWidth = 0.5;
+      ctx.strokeStyle = plotGrid; ctx.lineWidth = 0.5;
       for (const tick of xTicks) {
         const x = PAD.left + ((tick - tStart) / safeTimeSpan) * plotW;
         ctx.beginPath(); ctx.moveTo(x, PAD.top); ctx.lineTo(x, PAD.top + plotH); ctx.stroke();
       }
-      ctx.fillStyle = "#817566"; ctx.font = "10px monospace"; ctx.textAlign = "center";
+      ctx.fillStyle = plotMuted; ctx.font = "10px monospace"; ctx.textAlign = "center";
       for (const tick of xTicks) {
         const x = PAD.left + ((tick - tStart) / safeTimeSpan) * plotW;
         ctx.fillText(formatTimeTick(tick, tStart, tEnd), x, H - 6);
@@ -835,15 +935,24 @@ function LivePlotCanvas({
         const margin = (yMax - yMin) * 0.1 || 1;
         yMin -= margin; yMax += margin;
       } else {
-        if (yMin === yMax) { yMin -= 1; yMax += 1; }
+        // autoScale off: use locked range if available
+        if (lockedYRangeRef.current) {
+          yMin = lockedYRangeRef.current.min;
+          yMax = lockedYRangeRef.current.max;
+        } else {
+          if (!Number.isFinite(yMin) || !Number.isFinite(yMax)) { yMin = 0; yMax = 1; }
+          const margin = (yMax - yMin) * 0.1 || 1;
+          yMin -= margin; yMax += margin;
+        }
       }
+      const effectiveYZoom = autoScale ? yZoom : 1;
       const center = (yMin + yMax) / 2;
-      const half = ((yMax - yMin) / 2) / Math.max(yZoom, 0.01);
+      const half = ((yMax - yMin) / 2) / Math.max(effectiveYZoom, 0.01);
       yMin = center - half; yMax = center + half;
       if (yMax - yMin < 1e-6) { yMin = center - 0.5; yMax = center + 0.5; }
 
       // Draw plot area border
-      ctx.strokeStyle = "#d0c8b8"; ctx.lineWidth = 1;
+      ctx.strokeStyle = plotBorder; ctx.lineWidth = 1;
       ctx.strokeRect(PAD.left, PAD.top, plotW, plotH);
 
       // Draw Y axis ticks with smart labels
@@ -874,7 +983,7 @@ function LivePlotCanvas({
         if (ranges.length >= 2) {
           const maxR = Math.max(...ranges), minR = Math.min(...ranges);
           if (maxR / minR > 100) {
-            ctx.fillStyle = "#b0a898"; ctx.font = "9px sans-serif"; ctx.textAlign = "left";
+            ctx.fillStyle = plotMuted; ctx.font = "9px sans-serif"; ctx.textAlign = "left";
             ctx.fillText(lang === "zh" ? "⚠ 变量量级差异较大，建议使用独立缩放或分轨显示" : "⚠ Large scale difference; use Per Channel or Stacked", PAD.left + 4, PAD.top + 12);
             ctx.textAlign = "start";
           }
@@ -900,7 +1009,7 @@ function LivePlotCanvas({
       const axisRange = axisSeries ? computeRange(axisSeries.points, axisCfg) : { min: 0, max: 1 };
 
       // Draw plot area border
-      ctx.strokeStyle = "#d0c8b8"; ctx.lineWidth = 1;
+      ctx.strokeStyle = plotBorder; ctx.lineWidth = 1;
       ctx.strokeRect(PAD.left, PAD.top, plotW, plotH);
 
       // Draw Y axis ticks for the selected variable
@@ -922,7 +1031,7 @@ function LivePlotCanvas({
         ctx.textAlign = "start";
 
         // Show hint that axis follows selected variable
-        ctx.fillStyle = "#9a8f80"; ctx.font = "9px sans-serif"; ctx.textAlign = "left";
+        ctx.fillStyle = plotMuted; ctx.font = "9px sans-serif"; ctx.textAlign = "left";
         ctx.fillText(lang === "zh" ? "左侧刻度对应当前选中变量" : "Left axis follows selected variable", PAD.left + 4, PAD.top + 26);
         ctx.textAlign = "start";
       }
@@ -961,7 +1070,7 @@ function LivePlotCanvas({
 
       // Draw X grid lines across all lanes
       const xTicks = computeTimeTicks(tStart, tEnd, 6);
-      ctx.strokeStyle = "#e8e0d4"; ctx.lineWidth = 0.5;
+      ctx.strokeStyle = plotGrid; ctx.lineWidth = 0.5;
       for (const tick of xTicks) {
         const x = PAD.left + ((tick - tStart) / safeTimeSpan) * plotW;
         ctx.beginPath(); ctx.moveTo(x, PAD.top); ctx.lineTo(x, PAD.top + plotH); ctx.stroke();
@@ -979,7 +1088,7 @@ function LivePlotCanvas({
         ctx.fillRect(PAD.left, laneTop, plotW, laneH);
 
         // Lane border
-        ctx.strokeStyle = "#e8e0d4"; ctx.lineWidth = 0.5;
+        ctx.strokeStyle = plotGrid; ctx.lineWidth = 0.5;
         ctx.strokeRect(PAD.left, laneTop, plotW, laneH);
 
         // Draw Y axis ticks for this lane
@@ -1009,7 +1118,7 @@ function LivePlotCanvas({
 
         // Range info - below current value if enough space
         if (laneH >= 55) {
-          ctx.fillStyle = "#9a8f80"; ctx.font = "9px monospace"; ctx.textAlign = "right";
+          ctx.fillStyle = plotMuted; ctx.font = "9px monospace"; ctx.textAlign = "right";
           const rangeStr = `${formatTickValue(range.min)} ~ ${formatTickValue(range.max)}`;
           ctx.fillText(rangeStr, PAD.left + plotW - 6, labelY + 13);
         }
@@ -1021,7 +1130,7 @@ function LivePlotCanvas({
       }
 
       // X axis labels at bottom
-      ctx.fillStyle = "#817566"; ctx.font = "10px monospace"; ctx.textAlign = "center";
+      ctx.fillStyle = plotMuted; ctx.font = "10px monospace"; ctx.textAlign = "center";
       for (const tick of xTicks) {
         const x = PAD.left + ((tick - tStart) / safeTimeSpan) * plotW;
         ctx.fillText(formatTimeTick(tick, tStart, tEnd), x, H - 6);
@@ -1047,7 +1156,7 @@ function LivePlotCanvas({
         ctx.stroke();
         ctx.setLineDash([]);
         // Label at top
-        ctx.fillStyle = "#8b7355";
+        ctx.fillStyle = plotMuted;
         ctx.font = "9px sans-serif";
         ctx.textAlign = "center";
         const labelY = PAD.top - 4;
@@ -1057,8 +1166,18 @@ function LivePlotCanvas({
       ctx.restore();
     }
 
+    // ── Debug: X axis mode info ──────────────────────────────────────
+    ctx.fillStyle = plotMuted;
+    ctx.font = "10px monospace";
+    ctx.textAlign = "left";
+    ctx.fillText(
+      `${plotXMode} span=${((tEnd - tStart) / 1000).toFixed(2)}s data=${(debugDataSpan / 1000).toFixed(2)}s zoom=${xZoom.toFixed(1)}x pts=${allVisiblePoints.length}`,
+      PAD.left + 6,
+      PAD.top + 26,
+    );
+
     drawMarkersOnPlot();
-  }, [version, resizeVersion, watchVars, visibleIds, plotChannelCfg, windowSec, autoScale, yZoom, yScaleMode, plotXMode, selectedWatchId, historyRef, lang, markers]);
+  }, [version, resizeVersion, watchVars, visibleIds, plotChannelCfg, windowSec, autoScale, yZoom, yScaleMode, plotXMode, xZoom, selectedWatchId, historyRef, lang, markers]);
 
   // ── Crosshair mouse handlers ─────────────────────────────────────────
   const handlePlotPointerMove = useCallback((e: React.PointerEvent) => {
@@ -1281,7 +1400,7 @@ function buildWidgetPlotChannelConfig(widget: DashboardWidget, globalCfg: Record
   return next;
 }
 
-function renderDashboardWidget(widget: DashboardWidget, watchVars: WatchVariable[], historyRef: React.RefObject<WatchHistoryMap>, visibleIds: Record<string, boolean>, plotChannelCfg: Record<string, PlotChannelConfig>, windowSec: number, chartVersion: number, autoScaleY: boolean, chartYZoom: number, plotYScaleMode: PlotYScaleMode, plotXMode: PlotXMode, selectedWatchId: string | null, lang: string, markers: SessionMarker[]) {
+function renderDashboardWidget(widget: DashboardWidget, watchVars: WatchVariable[], historyRef: React.RefObject<WatchHistoryMap>, visibleIds: Record<string, boolean>, plotChannelCfg: Record<string, PlotChannelConfig>, windowSec: number, chartVersion: number, autoScaleY: boolean, chartYZoom: number, plotYScaleMode: PlotYScaleMode, plotXMode: PlotXMode, plotXZoom: number, selectedWatchId: string | null, lang: string, markers: SessionMarker[]) {
   const _gcn = (k: string, f: number) => { const v = widget.config?.[k]; return (typeof v === "number" && Number.isFinite(v)) ? v : f; };
   const _gcs = (k: string, f: string) => { const v = widget.config?.[k]; return typeof v === "string" ? v : f; };
   const _gcb = (k: string, f: boolean) => { const v = widget.config?.[k]; return typeof v === "boolean" ? v : f; };
@@ -1289,7 +1408,7 @@ function renderDashboardWidget(widget: DashboardWidget, watchVars: WatchVariable
     case "live_plot": {
       const filteredVars = watchVars.filter(v => widget.bindings.length === 0 || widget.bindings.some(b => b.expression === v.expression));
       const livePlotCfg = buildWidgetPlotChannelConfig(widget, plotChannelCfg, filteredVars);
-      return <LivePlotCanvas watchVars={filteredVars} historyRef={historyRef} visibleIds={visibleIds} plotChannelCfg={livePlotCfg} windowSec={_gcn("windowSec", windowSec)} version={chartVersion} autoScale={_gcb("autoScale", autoScaleY)} yZoom={_gcn("yZoom", chartYZoom)} yScaleMode={_gcs("yScaleMode", plotYScaleMode) as PlotYScaleMode} plotXMode={_gcs("xMode", plotXMode) as PlotXMode} selectedWatchId={selectedWatchId} lang={lang} markers={markers} emptyMessage="No data" />;
+      return <LivePlotCanvas watchVars={filteredVars} historyRef={historyRef} visibleIds={visibleIds} plotChannelCfg={livePlotCfg} windowSec={_gcn("windowSec", windowSec)} version={chartVersion} autoScale={_gcb("autoScale", autoScaleY)} yZoom={_gcn("yZoom", chartYZoom)} yScaleMode={_gcs("yScaleMode", plotYScaleMode) as PlotYScaleMode} plotXMode={_gcs("xMode", plotXMode) as PlotXMode} xZoom={_gcn("xZoom", plotXZoom)} xPan={_gcn("xPan", 1)} selectedWatchId={selectedWatchId} lang={lang} markers={markers} emptyMessage="No data" />;
     }
     case "numeric_card":
       return <NumericCardWidget widget={widget} />;
@@ -1563,6 +1682,18 @@ function App() {
   });
   useEffect(() => { localStorage.setItem("octolink.language", language); }, [language]);
 
+  // ── Theme ──────────────────────────────────────────────────────────────
+  type AppTheme = "light" | "dark";
+  const [appTheme, setAppTheme] = useState<AppTheme>(() => {
+    const saved = localStorage.getItem("octolink.appTheme");
+    return saved === "dark" ? "dark" : "light";
+  });
+  useEffect(() => {
+    localStorage.setItem("octolink.appTheme", appTheme);
+    document.documentElement.dataset.theme = appTheme;
+    document.body.dataset.theme = appTheme;
+  }, [appTheme]);
+
   const i18n = {
     zh: {
       connection: "连接", addWatch: "添加变量", watchVariables: "监视变量",
@@ -1624,6 +1755,9 @@ function App() {
       autoFitHint: "智能适配：历史较短时自动填满视野，历史较长时滚动显示",
       rollingHint: "滚动窗口：始终显示最近 N 秒",
       fullHistoryHint: "全部历史：显示当前全部采样历史",
+      timeWindowOnlyRolling: "仅滚动窗口模式有效",
+      xAutoFitDisabledHint: "智能适配模式下由数据范围自动决定 X 轴",
+      yAutoDisabledHint: "自动 Y 轴开启时由数据范围自动决定 Y 轴",
       scaleDiffWarning: "变量量级差异较大，建议使用独立缩放或分轨显示",
       searchVariables: "搜索变量",
       showAll: "全部显示",
@@ -1931,6 +2065,7 @@ function App() {
       restoreWorkspaceCache: "已恢复上次工作区缓存",
       openDataSources: "打开数据源",
       streamVarsSummary: "个数据流变量，右侧数据源栏可绑定/拖拽/改名",
+      theme: "主题", themeLight: "浅色", themeDark: "深色", appearance: "外观",
     },
     en: {
       connection: "Connection", addWatch: "Add Watch", watchVariables: "Watch Variables",
@@ -1992,6 +2127,9 @@ function App() {
       autoFitHint: "Auto Fit: fit short history, roll when history exceeds window",
       rollingHint: "Rolling: always show latest N seconds",
       fullHistoryHint: "Full History: show all recorded samples",
+      timeWindowOnlyRolling: "Rolling mode only",
+      xAutoFitDisabledHint: "Auto Fit: X axis determined by data range",
+      yAutoDisabledHint: "Auto Y: Y axis determined by data range",
       scaleDiffWarning: "Large scale difference; use Per Channel or Stacked",
       searchVariables: "Search variables",
       showAll: "Show All",
@@ -2299,6 +2437,7 @@ function App() {
       restoreWorkspaceCache: "Restored last workspace cache",
       openDataSources: "Open Data Sources",
       streamVarsSummary: "stream variables. Right-side Data Sources panel for bind/drag/rename.",
+      theme: "Theme", themeLight: "Light", themeDark: "Dark", appearance: "Appearance",
     },
   };
   const t = i18n[language];
@@ -2315,6 +2454,62 @@ function App() {
     window.addEventListener("click", close);
     return () => window.removeEventListener("click", close);
   }, []);
+
+  // ── Window controls (custom titlebar) ────────────────────────────────────
+  const appWindow = useMemo(() => getCurrentWindow(), []);
+
+  const stopWindowButtonEvent = (e: React.SyntheticEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
+  const handleWindowMinimize = useCallback(async () => {
+    console.log("[window] minimize clicked");
+    try {
+      await appWindow.minimize();
+      console.log("[window] minimize ok via js api");
+    } catch (err) {
+      console.warn("[window] minimize js api failed, fallback to rust", err);
+      try {
+        await invoke("octolink_window_minimize");
+        console.log("[window] minimize ok via rust");
+      } catch (fallbackErr) {
+        console.error("[window] minimize failed", fallbackErr);
+      }
+    }
+  }, [appWindow]);
+
+  const handleWindowMaximize = useCallback(async () => {
+    console.log("[window] toggle maximize clicked");
+    try {
+      await appWindow.toggleMaximize();
+      console.log("[window] toggle maximize ok via js api");
+    } catch (err) {
+      console.warn("[window] toggle maximize js api failed, fallback to rust", err);
+      try {
+        await invoke("octolink_window_toggle_maximize");
+        console.log("[window] toggle maximize ok via rust");
+      } catch (fallbackErr) {
+        console.error("[window] toggle maximize failed", fallbackErr);
+      }
+    }
+  }, [appWindow]);
+
+  const handleWindowClose = useCallback(async () => {
+    console.log("[window] close clicked");
+    try {
+      await appWindow.close();
+      console.log("[window] close ok via js api");
+    } catch (err) {
+      console.warn("[window] close js api failed, fallback to rust", err);
+      try {
+        await invoke("octolink_window_close");
+        console.log("[window] close ok via rust");
+      } catch (fallbackErr) {
+        console.error("[window] close failed", fallbackErr);
+      }
+    }
+  }, [appWindow]);
 
   // ── Settings modal ───────────────────────────────────────────────────────
   type SettingsTab = "general" | "toolchain" | "openocd";
@@ -2394,7 +2589,7 @@ function App() {
           };
         }),
       },
-      plot: { windowSec: chartWindowSec, yZoom: chartYZoom, autoScaleY, yScaleMode: plotYScaleMode, xMode: plotXMode },
+      plot: { windowSec: chartWindowSec, yZoom: chartYZoom, autoScaleY, yScaleMode: plotYScaleMode, xMode: plotXMode, xZoom: plotXZoom },
       ui: { language, showLogs, logTab: logTab as "gdb"|"openocd" },
     };
   }
@@ -2508,6 +2703,7 @@ function App() {
   }
 
   function applyProfile(profile: OctoLinkProfile) {
+    if (workspaceLoadedRef.current || applyingWorkspaceRef.current) return;
     applyingProfileRef.current = true;
     // Paths
     setElfPath(profile.paths.elfPath);
@@ -2560,6 +2756,7 @@ function App() {
     setAutoScaleY(profile.plot.autoScaleY);
     setPlotYScaleMode(profile.plot.yScaleMode ?? "stacked");
     setPlotXMode(profile.plot.xMode ?? "auto_fit");
+    if (typeof profile.plot.xZoom === "number") setPlotXZoom(profile.plot.xZoom);
     setChartVersion((v) => v + 1);
     // UI
     setLanguage(profile.ui.language);
@@ -2626,6 +2823,8 @@ function App() {
         autoScaleY: typeof plot.autoScaleY === "boolean" ? plot.autoScaleY : true,
         yScaleMode: (["global", "per_channel", "stacked"] as PlotYScaleMode[]).includes(plot.yScaleMode as PlotYScaleMode) ? plot.yScaleMode as PlotYScaleMode : "stacked",
         xMode: (["auto_fit", "rolling", "full_history"] as PlotXMode[]).includes(plot.xMode as PlotXMode) ? plot.xMode as PlotXMode : "auto_fit",
+        xZoom: typeof plot.xZoom === "number" ? plot.xZoom : 1,
+        xPan: typeof plot.xPan === "number" ? plot.xPan : 1,
       },
       ui: {
         language: ui.language === "en" ? "en" : "zh",
@@ -2756,6 +2955,12 @@ function App() {
     return (localStorage.getItem("octolink.plotXMode") as PlotXMode) || "auto_fit";
   });
   useEffect(() => { localStorage.setItem("octolink.plotXMode", plotXMode); }, [plotXMode]);
+  const [plotXZoom, setPlotXZoom] = useState(() => {
+    const saved = localStorage.getItem("octolink.plotXZoom");
+    return saved ? Math.max(0.2, Math.min(10, Number(saved) || 1)) : 1;
+  });
+  useEffect(() => { localStorage.setItem("octolink.plotXZoom", String(plotXZoom)); }, [plotXZoom]);
+  const [plotXPan, setPlotXPan] = useState(1); // kept for compat, not used in UI
 
   // ── Developer Tools modal ────────────────────────────────────────────────
   const [devToolsOpen, setDevToolsOpen] = useState(false);
@@ -2926,13 +3131,13 @@ function App() {
   const [currentWorkspacePath, setCurrentWorkspacePath] = useState<string|null>(() => localStorage.getItem("octolink.currentWorkspacePath") || null);
   const [workspaceDirty, setWorkspaceDirty] = useState(false);
   const [recentWorkspaces, setRecentWorkspaces] = useState<Array<{path:string;name:string;updatedAt:string}>>(() => { try { return JSON.parse(localStorage.getItem("octolink.recentWorkspaces")||"[]"); } catch { return []; } });
-  function buildWorkspaceFromState(): OctoLinkWorkspace { return { kind:"octolink.workspace",schemaVersion:1,name:workspaceName,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),paths:{elfPath,gdbExePath,toolchainBinDir,openocdExePath:ocdExePath,openocdScriptsDir:ocdScriptsDir},openocd:{mode:ocdMode,cfgFile:ocdCfgFile,interfaceCfg,targetCfg,adapterSpeed,extraCommands:ocdExtraCommands,disableTelnetTcl,deviceProfile},watch:{mode:watchMode,intervalMs:watchInterval,variables:watchVars.map(v=>({expression:v.expression,valueType:v.value_type,enabled:v.enabled,plotVisible:chartVisibleIds[v.id]===true,color:plotChannelConfig[v.id]?.color,lineWidth:plotChannelConfig[v.id]?.lineWidth,yMode:plotChannelConfig[v.id]?.yMode,yMin:plotChannelConfig[v.id]?.yMin,yMax:plotChannelConfig[v.id]?.yMax,yScale:plotChannelConfig[v.id]?.yScale}))},plot:{windowSec:chartWindowSec,yZoom:chartYZoom,autoScaleY,yScaleMode:plotYScaleMode,xMode:plotXMode},dashboard:dashboardCanvas,stream:{serial:{portName:serialPortName,baudRate:serialBaudRate,dataBits:serialDataBits,stopBits:serialStopBits,parity:serialParity,flowControl:serialFlowControl,decoderMode:serialDecoderMode,terminalViewMode:serialTerminalViewMode,appendNewline:serialAppendNewline},variables:Object.values(streamLatestRef.current).map(sv=>({key:sv.key,varId:sv.varId,name:sv.name,displayName:sv.displayName,valueType:sv.valueType,unit:sv.unit,shape:sv.shape}))},symbols:{elfPath,loadSource:symbolLoadSource,loadMessage:symbolLoadMessage,cacheStats:symbolCacheStats,variables:symbolCacheRef.current?.variables,sourceFiles:symbolCacheRef.current?.sourceFiles,typeInfoByExpression:symbolCacheRef.current?.typeInfoByExpression,expandedByExpression:symbolCacheRef.current?.expandedByExpression,ui:{selectedSourceFile,variableSearch,expandedVariableIds,selectedVariableNodeId,collapsedVariableFileGroups,collapsedSourceDirs,symbolSearch,includeFunctions,symbolTypeFilter},recent:{recentWatchExpressions,recentAddedExpressions}},ui:{language,showLogs,logTab,activeLeftTab,dashboardMode,leftPanelWidth:workspaceLayout.leftWidth,rightPanelWidth:workspaceLayout.rightWidth,consoleHeight:workspaceLayout.consoleHeight} }; }
+  function buildWorkspaceFromState(): OctoLinkWorkspace { return { kind:"octolink.workspace",schemaVersion:1,name:workspaceName,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),paths:{elfPath,gdbExePath,toolchainBinDir,openocdExePath:ocdExePath,openocdScriptsDir:ocdScriptsDir},openocd:{mode:ocdMode,cfgFile:ocdCfgFile,interfaceCfg,targetCfg,adapterSpeed,extraCommands:ocdExtraCommands,disableTelnetTcl,deviceProfile},watch:{mode:watchMode,intervalMs:watchInterval,variables:watchVars.map(v=>({expression:v.expression,valueType:v.value_type,enabled:v.enabled,plotVisible:chartVisibleIds[v.id]===true,color:plotChannelConfig[v.id]?.color,lineWidth:plotChannelConfig[v.id]?.lineWidth,yMode:plotChannelConfig[v.id]?.yMode,yMin:plotChannelConfig[v.id]?.yMin,yMax:plotChannelConfig[v.id]?.yMax,yScale:plotChannelConfig[v.id]?.yScale}))},plot:{windowSec:chartWindowSec,yZoom:chartYZoom,autoScaleY,yScaleMode:plotYScaleMode,xMode:plotXMode,xZoom:plotXZoom,xPan:plotXPan},dashboard:dashboardCanvas,stream:{serial:{portName:serialPortName,baudRate:serialBaudRate,dataBits:serialDataBits,stopBits:serialStopBits,parity:serialParity,flowControl:serialFlowControl,decoderMode:serialDecoderMode,terminalViewMode:serialTerminalViewMode,appendNewline:serialAppendNewline},variables:Object.values(streamLatestRef.current).map(sv=>({key:sv.key,varId:sv.varId,name:sv.name,displayName:sv.displayName,valueType:sv.valueType,unit:sv.unit,shape:sv.shape}))},symbols:{elfPath,loadSource:symbolLoadSource,loadMessage:symbolLoadMessage,cacheStats:symbolCacheStats,variables:symbolCacheRef.current?.variables,sourceFiles:symbolCacheRef.current?.sourceFiles,typeInfoByExpression:symbolCacheRef.current?.typeInfoByExpression,expandedByExpression:symbolCacheRef.current?.expandedByExpression,ui:{selectedSourceFile,variableSearch,expandedVariableIds,selectedVariableNodeId,collapsedVariableFileGroups,collapsedSourceDirs,symbolSearch,includeFunctions,symbolTypeFilter},recent:{recentWatchExpressions,recentAddedExpressions}},ui:{language,showLogs,logTab,activeLeftTab,dashboardMode,leftPanelWidth:workspaceLayout.leftWidth,rightPanelWidth:workspaceLayout.rightWidth,consoleHeight:workspaceLayout.consoleHeight} }; }
   async function writeWorkspaceToPath(path:string,ws:OctoLinkWorkspace){await invoke("write_text_file",{path,contents:JSON.stringify(ws,null,2)});setWorkspaceDirty(false);addRecentWorkspace(path,ws.name);}
-  function createDefaultWorkspace():OctoLinkWorkspace{return{kind:"octolink.workspace",schemaVersion:1,name:"Untitled Workspace",createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),paths:{elfPath:"",gdbExePath:"",toolchainBinDir:"",openocdExePath:"",openocdScriptsDir:""},openocd:{mode:"split",cfgFile:"",interfaceCfg:"cmsis-dap.cfg",targetCfg:"stm32h7x.cfg",adapterSpeed:"10000",extraCommands:"",disableTelnetTcl:false,deviceProfile:"stm32h743"},watch:{mode:"gdb_display_poll",intervalMs:500,variables:[]},plot:{windowSec:10,yZoom:1,autoScaleY:true,yScaleMode:"stacked",xMode:"auto_fit"},dashboard:createDefaultDashboard(),ui:{language:"zh",showLogs:true,logTab:"gdb"}};}
+  function createDefaultWorkspace():OctoLinkWorkspace{return{kind:"octolink.workspace",schemaVersion:1,name:"Untitled Workspace",createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),paths:{elfPath:"",gdbExePath:"",toolchainBinDir:"",openocdExePath:"",openocdScriptsDir:""},openocd:{mode:"split",cfgFile:"",interfaceCfg:"cmsis-dap.cfg",targetCfg:"stm32h7x.cfg",adapterSpeed:"10000",extraCommands:"",disableTelnetTcl:false,deviceProfile:"stm32h743"},watch:{mode:"gdb_display_poll",intervalMs:500,variables:[]},plot:{windowSec:10,yZoom:1,autoScaleY:true,yScaleMode:"stacked",xMode:"auto_fit",xZoom:1},dashboard:createDefaultDashboard(),ui:{language:"zh",showLogs:true,logTab:"gdb"}};}
   async function saveWorkspace(){if(!currentWorkspacePath){await saveWorkspaceAs();return;}const ws=buildWorkspaceFromState();await writeWorkspaceToPath(currentWorkspacePath,ws);setProfileMessage({type:"success",text:language==="zh"?"工作区已保存":"Workspace saved"});}
   async function saveWorkspaceAs(){try{const ws=buildWorkspaceFromState();const dn=`${sanitizeFileName(ws.name)}.octolink.json`;const sp=await save({title:language==="zh"?"工作区另存为":"Save Workspace As",defaultPath:dn,filters:[{name:"OctoLink Workspace",extensions:["octolink.json"]}]})as string|null;if(!sp)return;await writeWorkspaceToPath(sp,ws);setCurrentWorkspacePath(sp);localStorage.setItem("octolink.currentWorkspacePath",sp);setProfileMessage({type:"success",text:language==="zh"?"工作区已保存":"Workspace saved"});}catch(e){setProfileMessage({type:"error",text:String(e)});}}
-  async function openWorkspace(){try{const sp=await open({title:language==="zh"?"打开工作区":"Open Workspace",filters:[{name:"OctoLink Workspace",extensions:["octolink.json","json"]}]})as string|null;if(!sp)return;const text=await invoke<string>("read_text_file",{path:sp});const parsed=JSON.parse(text);if(parsed?.kind==="octolink.workspace"){applyingWorkspaceRef.current=true;const ws=parsed as OctoLinkWorkspace;setWorkspaceName(ws.name||"Imported");if(ws.paths){setElfPath(ws.paths.elfPath||"");setGdbExePath(ws.paths.gdbExePath||"");setToolchainBinDir(ws.paths.toolchainBinDir||"");setOcdExePath(ws.paths.openocdExePath||"");setOcdScriptsDir(ws.paths.openocdScriptsDir||"");}if(ws.openocd){const o=ws.openocd;setOcdMode((o.mode as "custom"|"split")||"split");setOcdCfgFile(o.cfgFile||"");setInterfaceCfg(o.interfaceCfg||"cmsis-dap.cfg");setTargetCfg(o.targetCfg||"stm32h7x.cfg");setAdapterSpeed(o.adapterSpeed||"10000");setOcdExtraCommands(o.extraCommands||"");setDisableTelnetTcl(o.disableTelnetTcl||false);setDeviceProfile(o.deviceProfile||"");}if(ws.watch){setWatchMode(ws.watch.mode as WatchMode||"gdb_display_poll");setWatchInterval(ws.watch.intervalMs||500);if(ws.watch.variables&&ws.watch.variables.length>0){const newVars:WatchVariable[]=[];const newVis:Record<string,boolean>={};const newConf:Record<string,PlotChannelConfig>={};ws.watch.variables.forEach((vw:any,i:number)=>{const nid=Date.now().toString(36)+Math.random().toString(36).slice(2,6)+i;newVars.push({id:nid,expression:vw.expression,value_type:(vw.valueType as WatchVariable["value_type"])||"u32",enabled:vw.enabled!==false,success_count:0,error_count:0});newVis[nid]=vw.plotVisible!==false;newConf[nid]={visible:vw.plotVisible!==false,color:vw.color||CHART_COLORS[i%CHART_COLORS.length],lineWidth:vw.lineWidth||1.5,yMode:vw.yMode||"auto",yMin:vw.yMin,yMax:vw.yMax,yScale:vw.yScale||1};});setWatchVars(newVars);setChartVisibleIds(newVis);setPlotChannelConfig(newConf);}}if(ws.plot){setChartWindowSec(ws.plot.windowSec||10);setChartYZoom(ws.plot.yZoom||1);setAutoScaleY(ws.plot.autoScaleY!==false);if(ws.plot.yScaleMode)setPlotYScaleMode(ws.plot.yScaleMode as PlotYScaleMode);if(ws.plot.xMode)setPlotXMode(ws.plot.xMode as PlotXMode);}if(ws.dashboard){setDashboardCanvas(ws.dashboard);setDashboardUndoStack([]);setDashboardRedoStack([]);}if(ws.ui){if(ws.ui.language)setLanguage(ws.ui.language);if(typeof ws.ui.showLogs==="boolean")setShowLogs(ws.ui.showLogs);if(ws.ui.logTab)setLogTab(ws.ui.logTab as "gdb"|"openocd");if(ws.ui.activeLeftTab)setActiveLeftTab(coerceLeftTab(ws.ui.activeLeftTab));if(ws.ui.dashboardMode)setDashboardMode(ws.ui.dashboardMode as "classic"|"dashboard");if(typeof ws.ui.leftPanelWidth==="number"&&typeof ws.ui.rightPanelWidth==="number"&&typeof ws.ui.consoleHeight==="number"){setWorkspaceLayout({leftWidth:ws.ui.leftPanelWidth,rightWidth:ws.ui.rightPanelWidth,consoleHeight:ws.ui.consoleHeight});}}if(ws.symbols){const sy=ws.symbols;if(sy.loadSource)setSymbolLoadSource(sy.loadSource as SymbolLoadSource);if(sy.loadMessage)setSymbolLoadMessage(sy.loadMessage);if(sy.cacheStats)setSymbolCacheStats(sy.cacheStats);if(sy.variables||sy.sourceFiles||sy.typeInfoByExpression||sy.expandedByExpression){symbolCacheRef.current={kind:"octolink.symbol-cache",schemaVersion:1,elfPath:sy.elfPath||ws.paths?.elfPath||"",elfFingerprint:{size:0,modifiedMs:0},createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),source:"workspace",variables:sy.variables||[],sourceFiles:sy.sourceFiles||[],typeInfoByExpression:sy.typeInfoByExpression,expandedByExpression:sy.expandedByExpression};if(sy.variables)setSymbolCacheStats(prev=>({...prev,variables:sy.variables!.length}));if(sy.typeInfoByExpression)setSymbolCacheStats(prev=>({...prev,typeInfo:Object.keys(sy.typeInfoByExpression!).length}));if(sy.expandedByExpression)setSymbolCacheStats(prev=>({...prev,expanded:Object.keys(sy.expandedByExpression!).length}));}if(sy.typeInfoByExpression)setSymbolTypeCache(sy.typeInfoByExpression);if(sy.ui){if(sy.ui.selectedSourceFile)setSelectedSourceFile(sy.ui.selectedSourceFile);if(typeof sy.ui.variableSearch==="string")setVariableSearch(sy.ui.variableSearch);if(sy.ui.expandedVariableIds)setExpandedVariableIds(sy.ui.expandedVariableIds);if(sy.ui.selectedVariableNodeId!==undefined)setSelectedVariableNodeId(sy.ui.selectedVariableNodeId);if(sy.ui.collapsedVariableFileGroups)setCollapsedVariableFileGroups(sy.ui.collapsedVariableFileGroups);if(sy.ui.collapsedSourceDirs)setCollapsedSourceDirs(sy.ui.collapsedSourceDirs);if(typeof sy.ui.symbolSearch==="string")setSymbolSearch(sy.ui.symbolSearch);if(typeof sy.ui.includeFunctions==="boolean")setIncludeFunctions(sy.ui.includeFunctions);if(sy.ui.symbolTypeFilter)setSymbolTypeFilter(sy.ui.symbolTypeFilter);}if(sy.recent){if(sy.recent.recentWatchExpressions)setRecentWatchExpressions(sy.recent.recentWatchExpressions);if(sy.recent.recentAddedExpressions)setRecentAddedExpressions(sy.recent.recentAddedExpressions);}}if(ws.stream){if(ws.stream.serial){const s=ws.stream.serial;if(s.portName)setSerialPortName(s.portName);if(s.baudRate)setSerialBaudRate(s.baudRate);if(s.dataBits)setSerialDataBits(s.dataBits);if(s.stopBits)setSerialStopBits(s.stopBits);if(s.parity)setSerialParity(s.parity);if(s.flowControl)setSerialFlowControl(s.flowControl);if(s.decoderMode)setSerialDecoderMode(s.decoderMode);if(s.terminalViewMode)setSerialTerminalViewMode(s.terminalViewMode);if(s.appendNewline)setSerialAppendNewline(s.appendNewline);}if(ws.stream.variables){const restored:Record<string,StreamVariable>={};ws.stream.variables.forEach(v=>{restored[v.key]={key:v.key,varId:v.varId,name:v.name,displayName:v.displayName??v.name,valueType:v.valueType||"float",source:"serial",unit:v.unit,shape:v.shape,lastRaw:null,lastValue:null,lastDisplayValue:"—",lastUpdateMs:null,sampleCount:0};});streamLatestRef.current=restored;setStreamVariables(restored);}}setCurrentWorkspacePath(sp);localStorage.setItem("octolink.currentWorkspacePath",sp);setWorkspaceDirty(false);setDashboardUndoStack([]);setDashboardRedoStack([]);setSelectedWidgetId(null);setSelectedWidgetIds([]);addRecentWorkspace(sp,ws.name||"Imported");workspaceLoadedRef.current=true;applyingWorkspaceRef.current=false;setProfileMessage({type:"success",text:language==="zh"?"工作区已加载":"Workspace loaded"});}else if(parsed?.kind==="octolink.dashboard"){setDashboardCanvas(parsed as DashboardCanvas);setWorkspaceDirty(true);setProfileMessage({type:"info",text:language==="zh"?"已导入旧仪表盘，请另存为工作区":"Legacy dashboard imported. Save as Workspace."});}else{setProfileMessage({type:"error",text:"Unknown file format"});}}catch(e){setProfileMessage({type:"error",text:String(e)});}}
-  function newWorkspace(){const ws=createDefaultWorkspace();setWorkspaceName(ws.name);setCurrentWorkspacePath(null);localStorage.removeItem("octolink.currentWorkspacePath");setWorkspaceDirty(false);setElfPath("");setGdbExePath("");setToolchainBinDir("");setOcdExePath("");setOcdScriptsDir("");setOcdMode("split");setWatchVars([]);watchHistoryRef.current={};setChartVersion(v=>v+1);setDashboardCanvas(createDefaultDashboard());setDashboardUndoStack([]);setDashboardRedoStack([]);setSelectedWidgetId(null);setSelectedWidgetIds([]);}
+  async function openWorkspace(){try{const sp=await open({title:language==="zh"?"打开工作区":"Open Workspace",filters:[{name:"OctoLink Workspace",extensions:["octolink.json","json"]}]})as string|null;if(!sp)return;const text=await invoke<string>("read_text_file",{path:sp});const parsed=JSON.parse(text);if(parsed?.kind==="octolink.workspace"){applyingWorkspaceRef.current=true;const ws=parsed as OctoLinkWorkspace;setWorkspaceName(ws.name||"Imported");if(ws.paths){setElfPath(ws.paths.elfPath||"");setGdbExePath(ws.paths.gdbExePath||"");setToolchainBinDir(ws.paths.toolchainBinDir||"");setOcdExePath(ws.paths.openocdExePath||"");setOcdScriptsDir(ws.paths.openocdScriptsDir||"");}if(ws.openocd){const o=ws.openocd;setOcdMode((o.mode as "custom"|"split")||"split");setOcdCfgFile(o.cfgFile||"");setInterfaceCfg(o.interfaceCfg||"cmsis-dap.cfg");setTargetCfg(o.targetCfg||"stm32h7x.cfg");setAdapterSpeed(o.adapterSpeed||"10000");setOcdExtraCommands(o.extraCommands||"");setDisableTelnetTcl(o.disableTelnetTcl||false);setDeviceProfile(o.deviceProfile||"");}if(ws.watch){setWatchMode(ws.watch.mode as WatchMode||"gdb_display_poll");setWatchInterval(ws.watch.intervalMs||500);if(ws.watch.variables&&ws.watch.variables.length>0){const newVars:WatchVariable[]=[];const newVis:Record<string,boolean>={};const newConf:Record<string,PlotChannelConfig>={};ws.watch.variables.forEach((vw:any,i:number)=>{const nid=Date.now().toString(36)+Math.random().toString(36).slice(2,6)+i;newVars.push({id:nid,expression:vw.expression,value_type:(vw.valueType as WatchVariable["value_type"])||"u32",enabled:vw.enabled!==false,success_count:0,error_count:0});newVis[nid]=vw.plotVisible!==false;newConf[nid]={visible:vw.plotVisible!==false,color:vw.color||CHART_COLORS[i%CHART_COLORS.length],lineWidth:vw.lineWidth||1.5,yMode:vw.yMode||"auto",yMin:vw.yMin,yMax:vw.yMax,yScale:vw.yScale||1};});setWatchVars(newVars);setChartVisibleIds(newVis);setPlotChannelConfig(newConf);}}if(ws.plot){setChartWindowSec(ws.plot.windowSec||10);setChartYZoom(ws.plot.yZoom||1);setAutoScaleY(ws.plot.autoScaleY!==false);if(ws.plot.yScaleMode)setPlotYScaleMode(ws.plot.yScaleMode as PlotYScaleMode);if(ws.plot.xMode)setPlotXMode(ws.plot.xMode as PlotXMode);if(typeof ws.plot.xZoom==="number")setPlotXZoom(ws.plot.xZoom);setChartVersion(v=>v+1);}if(ws.dashboard){setDashboardCanvas(ws.dashboard);setDashboardUndoStack([]);setDashboardRedoStack([]);}if(ws.ui){if(ws.ui.language)setLanguage(ws.ui.language);if(typeof ws.ui.showLogs==="boolean")setShowLogs(ws.ui.showLogs);if(ws.ui.logTab)setLogTab(ws.ui.logTab as "gdb"|"openocd");if(ws.ui.activeLeftTab)setActiveLeftTab(coerceLeftTab(ws.ui.activeLeftTab));if(ws.ui.dashboardMode)setDashboardMode(ws.ui.dashboardMode as "classic"|"dashboard");if(typeof ws.ui.leftPanelWidth==="number"&&typeof ws.ui.rightPanelWidth==="number"&&typeof ws.ui.consoleHeight==="number"){setWorkspaceLayout({leftWidth:ws.ui.leftPanelWidth,rightWidth:ws.ui.rightPanelWidth,consoleHeight:ws.ui.consoleHeight});}}if(ws.symbols){const sy=ws.symbols;if(sy.loadSource)setSymbolLoadSource(sy.loadSource as SymbolLoadSource);if(sy.loadMessage)setSymbolLoadMessage(sy.loadMessage);if(sy.cacheStats)setSymbolCacheStats(sy.cacheStats);if(sy.variables||sy.sourceFiles||sy.typeInfoByExpression||sy.expandedByExpression){symbolCacheRef.current={kind:"octolink.symbol-cache",schemaVersion:1,elfPath:sy.elfPath||ws.paths?.elfPath||"",elfFingerprint:{size:0,modifiedMs:0},createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),source:"workspace",variables:sy.variables||[],sourceFiles:sy.sourceFiles||[],typeInfoByExpression:sy.typeInfoByExpression,expandedByExpression:sy.expandedByExpression};if(sy.variables)setSymbolCacheStats(prev=>({...prev,variables:sy.variables!.length}));if(sy.typeInfoByExpression)setSymbolCacheStats(prev=>({...prev,typeInfo:Object.keys(sy.typeInfoByExpression!).length}));if(sy.expandedByExpression)setSymbolCacheStats(prev=>({...prev,expanded:Object.keys(sy.expandedByExpression!).length}));}if(sy.typeInfoByExpression)setSymbolTypeCache(sy.typeInfoByExpression);if(sy.ui){if(sy.ui.selectedSourceFile)setSelectedSourceFile(sy.ui.selectedSourceFile);if(typeof sy.ui.variableSearch==="string")setVariableSearch(sy.ui.variableSearch);if(sy.ui.expandedVariableIds)setExpandedVariableIds(sy.ui.expandedVariableIds);if(sy.ui.selectedVariableNodeId!==undefined)setSelectedVariableNodeId(sy.ui.selectedVariableNodeId);if(sy.ui.collapsedVariableFileGroups)setCollapsedVariableFileGroups(sy.ui.collapsedVariableFileGroups);if(sy.ui.collapsedSourceDirs)setCollapsedSourceDirs(sy.ui.collapsedSourceDirs);if(typeof sy.ui.symbolSearch==="string")setSymbolSearch(sy.ui.symbolSearch);if(typeof sy.ui.includeFunctions==="boolean")setIncludeFunctions(sy.ui.includeFunctions);if(sy.ui.symbolTypeFilter)setSymbolTypeFilter(sy.ui.symbolTypeFilter);}if(sy.recent){if(sy.recent.recentWatchExpressions)setRecentWatchExpressions(sy.recent.recentWatchExpressions);if(sy.recent.recentAddedExpressions)setRecentAddedExpressions(sy.recent.recentAddedExpressions);}}if(ws.stream){if(ws.stream.serial){const s=ws.stream.serial;if(s.portName)setSerialPortName(s.portName);if(s.baudRate)setSerialBaudRate(s.baudRate);if(s.dataBits)setSerialDataBits(s.dataBits);if(s.stopBits)setSerialStopBits(s.stopBits);if(s.parity)setSerialParity(s.parity);if(s.flowControl)setSerialFlowControl(s.flowControl);if(s.decoderMode)setSerialDecoderMode(s.decoderMode);if(s.terminalViewMode)setSerialTerminalViewMode(s.terminalViewMode);if(s.appendNewline)setSerialAppendNewline(s.appendNewline);}if(ws.stream.variables){const restored:Record<string,StreamVariable>={};ws.stream.variables.forEach(v=>{restored[v.key]={key:v.key,varId:v.varId,name:v.name,displayName:v.displayName??v.name,valueType:v.valueType||"float",source:"serial",unit:v.unit,shape:v.shape,lastRaw:null,lastValue:null,lastDisplayValue:"—",lastUpdateMs:null,sampleCount:0};});streamLatestRef.current=restored;setStreamVariables(restored);}}setCurrentWorkspacePath(sp);localStorage.setItem("octolink.currentWorkspacePath",sp);setWorkspaceDirty(false);setDashboardUndoStack([]);setDashboardRedoStack([]);setSelectedWidgetId(null);setSelectedWidgetIds([]);addRecentWorkspace(sp,ws.name||"Imported");workspaceLoadedRef.current=true;applyingWorkspaceRef.current=false;setProfileMessage({type:"success",text:language==="zh"?"工作区已加载":"Workspace loaded"});}else if(parsed?.kind==="octolink.dashboard"){setDashboardCanvas(parsed as DashboardCanvas);setWorkspaceDirty(true);setProfileMessage({type:"info",text:language==="zh"?"已导入旧仪表盘，请另存为工作区":"Legacy dashboard imported. Save as Workspace."});}else{setProfileMessage({type:"error",text:"Unknown file format"});}}catch(e){setProfileMessage({type:"error",text:String(e)});}}
+  function newWorkspace(){const ws=createDefaultWorkspace();setWorkspaceName(ws.name);setCurrentWorkspacePath(null);localStorage.removeItem("octolink.currentWorkspacePath");localStorage.removeItem("octolink.lastWorkspaceSnapshot");workspaceLoadedRef.current=false;setWorkspaceDirty(false);setElfPath("");setGdbExePath("");setToolchainBinDir("");setOcdExePath("");setOcdScriptsDir("");setOcdMode("split");setWatchVars([]);watchHistoryRef.current={};setChartVersion(v=>v+1);setDashboardCanvas(createDefaultDashboard());setDashboardUndoStack([]);setDashboardRedoStack([]);setSelectedWidgetId(null);setSelectedWidgetIds([]);}
   function addRecentWorkspace(path:string,name:string){const rw={path,name,updatedAt:new Date().toISOString()};setRecentWorkspaces(prev=>{const filtered=prev.filter(r=>r.path!==path);const next=[rw,...filtered].slice(0,10);localStorage.setItem("octolink.recentWorkspaces",JSON.stringify(next));return next;});}
 
   // ── Workspace rename ────────────────────────────────────────────────
@@ -2959,28 +3164,61 @@ function App() {
   const watchVarsRef=useRef(watchVars);useEffect(()=>{watchVarsRef.current=watchVars;},[watchVars]);
 
   // ── Config cache: auto-save workspace snapshot to localStorage ──
-  // ── Config cache: restore from localStorage on startup ──
+
+  // ── Startup bootstrap: workspace file > snapshot > profile ──────────────
   useEffect(() => {
-    if (currentWorkspacePath) return; // already have a workspace path
-    try {
-      const raw = localStorage.getItem("octolink.lastWorkspaceSnapshot");
-      if (!raw) return;
-      const { ws } = JSON.parse(raw) as { ws: OctoLinkWorkspace; path: string | null; updatedAt: string };
-      if (!ws || ws.kind !== "octolink.workspace") return;
-      applyingWorkspaceRef.current = true;
-      if (ws.paths) { setElfPath(ws.paths.elfPath||""); setGdbExePath(ws.paths.gdbExePath||""); setToolchainBinDir(ws.paths.toolchainBinDir||""); setOcdExePath(ws.paths.openocdExePath||""); setOcdScriptsDir(ws.paths.openocdScriptsDir||""); }
-      if (ws.openocd) { const o=ws.openocd; setOcdMode((o.mode as "custom"|"split")||"split"); setOcdCfgFile(o.cfgFile||""); setInterfaceCfg(o.interfaceCfg||"cmsis-dap.cfg"); setTargetCfg(o.targetCfg||"stm32h7x.cfg"); setAdapterSpeed(o.adapterSpeed||"10000"); setOcdExtraCommands(o.extraCommands||""); setDisableTelnetTcl(o.disableTelnetTcl||false); setDeviceProfile(o.deviceProfile||""); }
-      if (ws.watch) { setWatchMode(ws.watch.mode as WatchMode||"gdb_display_poll"); setWatchInterval(ws.watch.intervalMs||500); if(ws.watch.variables&&ws.watch.variables.length>0){const nv:WatchVariable[]=[];const nvis:Record<string,boolean>={};const nconf:Record<string,PlotChannelConfig>={};ws.watch.variables.forEach((vw:any,i:number)=>{const nid=Date.now().toString(36)+Math.random().toString(36).slice(2,6)+i;nv.push({id:nid,expression:vw.expression,value_type:(vw.valueType as WatchVariable["value_type"])||"u32",enabled:vw.enabled!==false,success_count:0,error_count:0});nvis[nid]=vw.plotVisible!==false;nconf[nid]={visible:vw.plotVisible!==false,color:vw.color||CHART_COLORS[i%CHART_COLORS.length],lineWidth:vw.lineWidth||1.5,yMode:vw.yMode||"auto",yMin:vw.yMin,yMax:vw.yMax,yScale:vw.yScale||1};});setWatchVars(nv);setChartVisibleIds(nvis);setPlotChannelConfig(nconf);} }
-      if (ws.plot) { setChartWindowSec(ws.plot.windowSec||10); setChartYZoom(ws.plot.yZoom||1); setAutoScaleY(ws.plot.autoScaleY!==false); if(ws.plot.yScaleMode)setPlotYScaleMode(ws.plot.yScaleMode as PlotYScaleMode); if(ws.plot.xMode)setPlotXMode(ws.plot.xMode as PlotXMode); }
-      if (ws.dashboard) { setDashboardCanvas(ws.dashboard); }
-      if (ws.stream) { if(ws.stream.serial){const s=ws.stream.serial;if(s.portName)setSerialPortName(s.portName);if(s.baudRate)setSerialBaudRate(s.baudRate);if(s.dataBits)setSerialDataBits(s.dataBits);if(s.stopBits)setSerialStopBits(s.stopBits);if(s.parity)setSerialParity(s.parity);if(s.flowControl)setSerialFlowControl(s.flowControl);if(s.decoderMode)setSerialDecoderMode(s.decoderMode);if(s.terminalViewMode)setSerialTerminalViewMode(s.terminalViewMode);if(s.appendNewline)setSerialAppendNewline(s.appendNewline);} if(ws.stream.variables){const restored:Record<string,StreamVariable>={};ws.stream.variables.forEach(v=>{restored[v.key]={key:v.key,varId:v.varId,name:v.name,displayName:v.displayName??v.name,valueType:v.valueType||"float",source:"serial",unit:v.unit,shape:v.shape,lastRaw:null,lastValue:null,lastDisplayValue:"—",lastUpdateMs:null,sampleCount:0};});streamLatestRef.current=restored;setStreamVariables(restored);} }
-      if (ws.ui) { if(ws.ui.language)setLanguage(ws.ui.language); if(typeof ws.ui.showLogs==="boolean")setShowLogs(ws.ui.showLogs); if(ws.ui.logTab)setLogTab(ws.ui.logTab as "gdb"|"openocd"); if(ws.ui.activeLeftTab)setActiveLeftTab(coerceLeftTab(ws.ui.activeLeftTab)); if(ws.ui.dashboardMode)setDashboardMode(ws.ui.dashboardMode as "classic"|"dashboard"); if(typeof ws.ui.leftPanelWidth==="number"&&typeof ws.ui.rightPanelWidth==="number"&&typeof ws.ui.consoleHeight==="number"){setWorkspaceLayout({leftWidth:ws.ui.leftPanelWidth,rightWidth:ws.ui.rightPanelWidth,consoleHeight:ws.ui.consoleHeight});} }
-      if (ws.symbols) { const sy=ws.symbols; if(sy.loadSource)setSymbolLoadSource(sy.loadSource as SymbolLoadSource); if(sy.loadMessage)setSymbolLoadMessage(sy.loadMessage); if(sy.cacheStats)setSymbolCacheStats(sy.cacheStats); if(sy.variables||sy.sourceFiles||sy.typeInfoByExpression||sy.expandedByExpression){symbolCacheRef.current={kind:"octolink.symbol-cache",schemaVersion:1,elfPath:sy.elfPath||ws.paths?.elfPath||"",elfFingerprint:{size:0,modifiedMs:0},createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),source:"workspace",variables:sy.variables||[],sourceFiles:sy.sourceFiles||[],typeInfoByExpression:sy.typeInfoByExpression,expandedByExpression:sy.expandedByExpression};} if(sy.typeInfoByExpression)setSymbolTypeCache(sy.typeInfoByExpression); if(sy.ui){if(sy.ui.selectedSourceFile)setSelectedSourceFile(sy.ui.selectedSourceFile);if(typeof sy.ui.variableSearch==="string")setVariableSearch(sy.ui.variableSearch);if(sy.ui.expandedVariableIds)setExpandedVariableIds(sy.ui.expandedVariableIds);if(sy.ui.selectedVariableNodeId!==undefined)setSelectedVariableNodeId(sy.ui.selectedVariableNodeId);if(sy.ui.collapsedVariableFileGroups)setCollapsedVariableFileGroups(sy.ui.collapsedVariableFileGroups);if(sy.ui.collapsedSourceDirs)setCollapsedSourceDirs(sy.ui.collapsedSourceDirs);if(typeof sy.ui.symbolSearch==="string")setSymbolSearch(sy.ui.symbolSearch);if(typeof sy.ui.includeFunctions==="boolean")setIncludeFunctions(sy.ui.includeFunctions);if(sy.ui.symbolTypeFilter)setSymbolTypeFilter(sy.ui.symbolTypeFilter);} if(sy.recent){if(sy.recent.recentWatchExpressions)setRecentWatchExpressions(sy.recent.recentWatchExpressions);if(sy.recent.recentAddedExpressions)setRecentAddedExpressions(sy.recent.recentAddedExpressions);} }
-      if (ws.name) setWorkspaceName(ws.name);
-      workspaceLoadedRef.current = true;
-      applyingWorkspaceRef.current = false;
-      setProfileMessage({ type: "info", text: t.restoreWorkspaceCache });
-    } catch {}
+    void (async () => {
+      // 1. Try loading the last workspace file
+      const savedPath = localStorage.getItem("octolink.currentWorkspacePath");
+      if (savedPath) {
+        try {
+          const contents = await invoke<string>("read_text_file", { path: savedPath });
+          const parsed = JSON.parse(contents);
+          if (parsed?.kind === "octolink.workspace") {
+            const ws = parsed as OctoLinkWorkspace;
+            applyingWorkspaceRef.current = true;
+            if (ws.paths) { setElfPath(ws.paths.elfPath||""); setGdbExePath(ws.paths.gdbExePath||""); setToolchainBinDir(ws.paths.toolchainBinDir||""); setOcdExePath(ws.paths.openocdExePath||""); setOcdScriptsDir(ws.paths.openocdScriptsDir||""); }
+            if (ws.openocd) { const o=ws.openocd; setOcdMode((o.mode as "custom"|"split")||"split"); setOcdCfgFile(o.cfgFile||""); setInterfaceCfg(o.interfaceCfg||"cmsis-dap.cfg"); setTargetCfg(o.targetCfg||"stm32h7x.cfg"); setAdapterSpeed(o.adapterSpeed||"10000"); setOcdExtraCommands(o.extraCommands||""); setDisableTelnetTcl(o.disableTelnetTcl||false); setDeviceProfile(o.deviceProfile||""); }
+            if (ws.watch) { setWatchMode(ws.watch.mode as WatchMode||"gdb_display_poll"); setWatchInterval(ws.watch.intervalMs||500); if(ws.watch.variables&&ws.watch.variables.length>0){const nv:WatchVariable[]=[];const nvis:Record<string,boolean>={};const nconf:Record<string,PlotChannelConfig>={};ws.watch.variables.forEach((vw:any,i:number)=>{const nid=Date.now().toString(36)+Math.random().toString(36).slice(2,6)+i;nv.push({id:nid,expression:vw.expression,value_type:(vw.valueType as WatchVariable["value_type"])||"u32",enabled:vw.enabled!==false,success_count:0,error_count:0});nvis[nid]=vw.plotVisible!==false;nconf[nid]={visible:vw.plotVisible!==false,color:vw.color||CHART_COLORS[i%CHART_COLORS.length],lineWidth:vw.lineWidth||1.5,yMode:vw.yMode||"auto",yMin:vw.yMin,yMax:vw.yMax,yScale:vw.yScale||1};});setWatchVars(nv);setChartVisibleIds(nvis);setPlotChannelConfig(nconf);} }
+            if (ws.plot) { setChartWindowSec(ws.plot.windowSec||10); setChartYZoom(ws.plot.yZoom||1); setAutoScaleY(ws.plot.autoScaleY!==false); if(ws.plot.yScaleMode)setPlotYScaleMode(ws.plot.yScaleMode as PlotYScaleMode); if(ws.plot.xMode)setPlotXMode(ws.plot.xMode as PlotXMode); if(typeof ws.plot.xZoom==="number")setPlotXZoom(ws.plot.xZoom); if(typeof ws.plot.xPan==="number")setPlotXPan(ws.plot.xPan); setChartVersion((v)=>v+1); }
+            if (ws.dashboard) { setDashboardCanvas(ws.dashboard); }
+            if (ws.stream) { if(ws.stream.serial){const s=ws.stream.serial;if(s.portName)setSerialPortName(s.portName);if(s.baudRate)setSerialBaudRate(s.baudRate);if(s.dataBits)setSerialDataBits(s.dataBits);if(s.stopBits)setSerialStopBits(s.stopBits);if(s.parity)setSerialParity(s.parity);if(s.flowControl)setSerialFlowControl(s.flowControl);if(s.decoderMode)setSerialDecoderMode(s.decoderMode);if(s.terminalViewMode)setSerialTerminalViewMode(s.terminalViewMode);if(s.appendNewline)setSerialAppendNewline(s.appendNewline);} if(ws.stream.variables){const restored:Record<string,StreamVariable>={};ws.stream.variables.forEach(v=>{restored[v.key]={key:v.key,varId:v.varId,name:v.name,displayName:v.displayName??v.name,valueType:v.valueType||"float",source:"serial",unit:v.unit,shape:v.shape,lastRaw:null,lastValue:null,lastDisplayValue:"—",lastUpdateMs:null,sampleCount:0};});streamLatestRef.current=restored;setStreamVariables(restored);} }
+            if (ws.ui) { if(ws.ui.language)setLanguage(ws.ui.language); if(typeof ws.ui.showLogs==="boolean")setShowLogs(ws.ui.showLogs); if(ws.ui.logTab)setLogTab(ws.ui.logTab as "gdb"|"openocd"); if(ws.ui.activeLeftTab)setActiveLeftTab(coerceLeftTab(ws.ui.activeLeftTab)); if(ws.ui.dashboardMode)setDashboardMode(ws.ui.dashboardMode as "classic"|"dashboard"); if(typeof ws.ui.leftPanelWidth==="number"&&typeof ws.ui.rightPanelWidth==="number"&&typeof ws.ui.consoleHeight==="number"){setWorkspaceLayout({leftWidth:ws.ui.leftPanelWidth,rightWidth:ws.ui.rightPanelWidth,consoleHeight:ws.ui.consoleHeight});} }
+            if (ws.symbols) { const sy=ws.symbols; if(sy.loadSource)setSymbolLoadSource(sy.loadSource as SymbolLoadSource); if(sy.loadMessage)setSymbolLoadMessage(sy.loadMessage); if(sy.cacheStats)setSymbolCacheStats(sy.cacheStats); if(sy.variables||sy.sourceFiles||sy.typeInfoByExpression||sy.expandedByExpression){symbolCacheRef.current={kind:"octolink.symbol-cache",schemaVersion:1,elfPath:sy.elfPath||ws.paths?.elfPath||"",elfFingerprint:{size:0,modifiedMs:0},createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),source:"workspace",variables:sy.variables||[],sourceFiles:sy.sourceFiles||[],typeInfoByExpression:sy.typeInfoByExpression,expandedByExpression:sy.expandedByExpression};} if(sy.typeInfoByExpression)setSymbolTypeCache(sy.typeInfoByExpression); if(sy.ui){if(sy.ui.selectedSourceFile)setSelectedSourceFile(sy.ui.selectedSourceFile);if(typeof sy.ui.variableSearch==="string")setVariableSearch(sy.ui.variableSearch);if(sy.ui.expandedVariableIds)setExpandedVariableIds(sy.ui.expandedVariableIds);if(sy.ui.selectedVariableNodeId!==undefined)setSelectedVariableNodeId(sy.ui.selectedVariableNodeId);if(sy.ui.collapsedVariableFileGroups)setCollapsedVariableFileGroups(sy.ui.collapsedVariableFileGroups);if(sy.ui.collapsedSourceDirs)setCollapsedSourceDirs(sy.ui.collapsedSourceDirs);if(typeof sy.ui.symbolSearch==="string")setSymbolSearch(sy.ui.symbolSearch);if(typeof sy.ui.includeFunctions==="boolean")setIncludeFunctions(sy.ui.includeFunctions);if(sy.ui.symbolTypeFilter)setSymbolTypeFilter(sy.ui.symbolTypeFilter);} if(sy.recent){if(sy.recent.recentWatchExpressions)setRecentWatchExpressions(sy.recent.recentWatchExpressions);if(sy.recent.recentAddedExpressions)setRecentAddedExpressions(sy.recent.recentAddedExpressions);} }
+            if (ws.name) setWorkspaceName(ws.name);
+            workspaceLoadedRef.current = true;
+            applyingWorkspaceRef.current = false;
+            setWorkspaceDirty(false);
+            setProfileMessage({ type: "success", text: language === "zh" ? `已自动加载工作区：${ws.name || savedPath}` : `Loaded workspace: ${ws.name || savedPath}` });
+            return;
+          }
+        } catch (e) {
+          console.warn("[workspace startup] failed to load workspace file", savedPath, e);
+          localStorage.removeItem("octolink.currentWorkspacePath");
+        }
+      }
+
+      // 2. Fallback: try the localStorage snapshot
+      try {
+        const raw = localStorage.getItem("octolink.lastWorkspaceSnapshot");
+        if (!raw) return;
+        const { ws } = JSON.parse(raw) as { ws: OctoLinkWorkspace; path: string | null; updatedAt: string };
+        if (!ws || ws.kind !== "octolink.workspace") return;
+        applyingWorkspaceRef.current = true;
+        if (ws.paths) { setElfPath(ws.paths.elfPath||""); setGdbExePath(ws.paths.gdbExePath||""); setToolchainBinDir(ws.paths.toolchainBinDir||""); setOcdExePath(ws.paths.openocdExePath||""); setOcdScriptsDir(ws.paths.openocdScriptsDir||""); }
+        if (ws.openocd) { const o=ws.openocd; setOcdMode((o.mode as "custom"|"split")||"split"); setOcdCfgFile(o.cfgFile||""); setInterfaceCfg(o.interfaceCfg||"cmsis-dap.cfg"); setTargetCfg(o.targetCfg||"stm32h7x.cfg"); setAdapterSpeed(o.adapterSpeed||"10000"); setOcdExtraCommands(o.extraCommands||""); setDisableTelnetTcl(o.disableTelnetTcl||false); setDeviceProfile(o.deviceProfile||""); }
+        if (ws.watch) { setWatchMode(ws.watch.mode as WatchMode||"gdb_display_poll"); setWatchInterval(ws.watch.intervalMs||500); if(ws.watch.variables&&ws.watch.variables.length>0){const nv:WatchVariable[]=[];const nvis:Record<string,boolean>={};const nconf:Record<string,PlotChannelConfig>={};ws.watch.variables.forEach((vw:any,i:number)=>{const nid=Date.now().toString(36)+Math.random().toString(36).slice(2,6)+i;nv.push({id:nid,expression:vw.expression,value_type:(vw.valueType as WatchVariable["value_type"])||"u32",enabled:vw.enabled!==false,success_count:0,error_count:0});nvis[nid]=vw.plotVisible!==false;nconf[nid]={visible:vw.plotVisible!==false,color:vw.color||CHART_COLORS[i%CHART_COLORS.length],lineWidth:vw.lineWidth||1.5,yMode:vw.yMode||"auto",yMin:vw.yMin,yMax:vw.yMax,yScale:vw.yScale||1};});setWatchVars(nv);setChartVisibleIds(nvis);setPlotChannelConfig(nconf);} }
+        if (ws.plot) { setChartWindowSec(ws.plot.windowSec||10); setChartYZoom(ws.plot.yZoom||1); setAutoScaleY(ws.plot.autoScaleY!==false); if(ws.plot.yScaleMode)setPlotYScaleMode(ws.plot.yScaleMode as PlotYScaleMode); if(ws.plot.xMode)setPlotXMode(ws.plot.xMode as PlotXMode); if(typeof ws.plot.xZoom==="number")setPlotXZoom(ws.plot.xZoom); if(typeof ws.plot.xPan==="number")setPlotXPan(ws.plot.xPan); }
+        if (ws.dashboard) { setDashboardCanvas(ws.dashboard); }
+        if (ws.stream) { if(ws.stream.serial){const s=ws.stream.serial;if(s.portName)setSerialPortName(s.portName);if(s.baudRate)setSerialBaudRate(s.baudRate);if(s.dataBits)setSerialDataBits(s.dataBits);if(s.stopBits)setSerialStopBits(s.stopBits);if(s.parity)setSerialParity(s.parity);if(s.flowControl)setSerialFlowControl(s.flowControl);if(s.decoderMode)setSerialDecoderMode(s.decoderMode);if(s.terminalViewMode)setSerialTerminalViewMode(s.terminalViewMode);if(s.appendNewline)setSerialAppendNewline(s.appendNewline);} if(ws.stream.variables){const restored:Record<string,StreamVariable>={};ws.stream.variables.forEach(v=>{restored[v.key]={key:v.key,varId:v.varId,name:v.name,displayName:v.displayName??v.name,valueType:v.valueType||"float",source:"serial",unit:v.unit,shape:v.shape,lastRaw:null,lastValue:null,lastDisplayValue:"—",lastUpdateMs:null,sampleCount:0};});streamLatestRef.current=restored;setStreamVariables(restored);} }
+        if (ws.ui) { if(ws.ui.language)setLanguage(ws.ui.language); if(typeof ws.ui.showLogs==="boolean")setShowLogs(ws.ui.showLogs); if(ws.ui.logTab)setLogTab(ws.ui.logTab as "gdb"|"openocd"); if(ws.ui.activeLeftTab)setActiveLeftTab(coerceLeftTab(ws.ui.activeLeftTab)); if(ws.ui.dashboardMode)setDashboardMode(ws.ui.dashboardMode as "classic"|"dashboard"); if(typeof ws.ui.leftPanelWidth==="number"&&typeof ws.ui.rightPanelWidth==="number"&&typeof ws.ui.consoleHeight==="number"){setWorkspaceLayout({leftWidth:ws.ui.leftPanelWidth,rightWidth:ws.ui.rightPanelWidth,consoleHeight:ws.ui.consoleHeight});} }
+        if (ws.symbols) { const sy=ws.symbols; if(sy.loadSource)setSymbolLoadSource(sy.loadSource as SymbolLoadSource); if(sy.loadMessage)setSymbolLoadMessage(sy.loadMessage); if(sy.cacheStats)setSymbolCacheStats(sy.cacheStats); if(sy.variables||sy.sourceFiles||sy.typeInfoByExpression||sy.expandedByExpression){symbolCacheRef.current={kind:"octolink.symbol-cache",schemaVersion:1,elfPath:sy.elfPath||ws.paths?.elfPath||"",elfFingerprint:{size:0,modifiedMs:0},createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),source:"workspace",variables:sy.variables||[],sourceFiles:sy.sourceFiles||[],typeInfoByExpression:sy.typeInfoByExpression,expandedByExpression:sy.expandedByExpression};} if(sy.typeInfoByExpression)setSymbolTypeCache(sy.typeInfoByExpression); if(sy.ui){if(sy.ui.selectedSourceFile)setSelectedSourceFile(sy.ui.selectedSourceFile);if(typeof sy.ui.variableSearch==="string")setVariableSearch(sy.ui.variableSearch);if(sy.ui.expandedVariableIds)setExpandedVariableIds(sy.ui.expandedVariableIds);if(sy.ui.selectedVariableNodeId!==undefined)setSelectedVariableNodeId(sy.ui.selectedVariableNodeId);if(sy.ui.collapsedVariableFileGroups)setCollapsedVariableFileGroups(sy.ui.collapsedVariableFileGroups);if(sy.ui.collapsedSourceDirs)setCollapsedSourceDirs(sy.ui.collapsedSourceDirs);if(typeof sy.ui.symbolSearch==="string")setSymbolSearch(sy.ui.symbolSearch);if(typeof sy.ui.includeFunctions==="boolean")setIncludeFunctions(sy.ui.includeFunctions);if(sy.ui.symbolTypeFilter)setSymbolTypeFilter(sy.ui.symbolTypeFilter);} if(sy.recent){if(sy.recent.recentWatchExpressions)setRecentWatchExpressions(sy.recent.recentWatchExpressions);if(sy.recent.recentAddedExpressions)setRecentAddedExpressions(sy.recent.recentAddedExpressions);} }
+        if (ws.name) setWorkspaceName(ws.name);
+        workspaceLoadedRef.current = true;
+        applyingWorkspaceRef.current = false;
+        setProfileMessage({ type: "info", text: t.restoreWorkspaceCache });
+      } catch {}
+    })();
   }, []); // only on mount
 
   function createDefaultDashboard(): DashboardCanvas {
@@ -3631,6 +3869,7 @@ function App() {
       setPlotXMode("auto_fit");
       setAutoScaleY(true);
       setChartYZoom(1);
+      setChartVersion((v) => v + 1);
     };
     window.addEventListener("octolink-plot-autofit", handler);
     return () => window.removeEventListener("octolink-plot-autofit", handler);
@@ -3925,7 +4164,7 @@ function App() {
       } catch {}
     }, 500);
     return () => { if (cacheSaveTimerRef.current) clearTimeout(cacheSaveTimerRef.current); };
-  }, [workspaceDirty, dashboardCanvas, watchVars, streamVariables, _streamDataVersion, symbolLoadSource, symbolLoadMessage, symbolCacheStats, symbolTypeCache, selectedSourceFile, variableSearch, expandedVariableIds, selectedVariableNodeId, collapsedVariableFileGroups, collapsedSourceDirs, symbolSearch, includeFunctions, symbolTypeFilter, recentWatchExpressions, recentAddedExpressions]);
+  }, [workspaceDirty, dashboardCanvas, watchVars, streamVariables, _streamDataVersion, symbolLoadSource, symbolLoadMessage, symbolCacheStats, symbolTypeCache, selectedSourceFile, variableSearch, expandedVariableIds, selectedVariableNodeId, collapsedVariableFileGroups, collapsedSourceDirs, symbolSearch, includeFunctions, symbolTypeFilter, recentWatchExpressions, recentAddedExpressions, plotXZoom]);
   const serialDecodeBufferRef = useRef<number[]>([]);
   const serialLineBufferRef = useRef<string>("");
   const serialAutoOpenedRef = useRef(false);
@@ -3966,8 +4205,9 @@ function App() {
   const chartVisibleIdsRef=useRef<Record<string,boolean>>({});useEffect(()=>{chartVisibleIdsRef.current=chartVisibleIds;},[chartVisibleIds]);
   const plotChannelConfigRef=useRef<Record<string,PlotChannelConfig>>({});useEffect(()=>{plotChannelConfigRef.current=plotChannelConfig;},[plotChannelConfig]);
   const [chartWindowSec, setChartWindowSec] = useState(10);
-  const [chartMaxPoints] = useState(3000);
+  const chartMaxPoints = 100000;
   const [chartVersion, setChartVersion] = useState(0);
+  useEffect(() => { setChartVersion((v) => v + 1); }, [appTheme]);
   const [autoScaleY, setAutoScaleY] = useState(true);
   const lastChartUpdateRef = useRef(0);
   const chartPendingRef = useRef(false);
@@ -3993,9 +4233,10 @@ function App() {
     profileInitializedRef.current = true;
   }, []);
 
-  // ── Startup restore ────────────────────────────────────────────────────
+  // ── Startup restore (profile) ──────────────────────────────────────────
   useEffect(() => {
     async function restoreProfile() {
+      if (workspaceLoadedRef.current) return; // workspace already loaded, skip profile
       const savedPath = localStorage.getItem("octolink.currentProfilePath");
       if (savedPath) {
         try {
@@ -5582,9 +5823,9 @@ function App() {
       { id: "reload-vars", title: t.reloadVariables, group: "Variables", keywords: ["reload", "variables"], enabled: gdbStatus.running, run: loadGlobalVariables },
       { id: "symbol-browser", title: t.symbolBrowser, group: "Variables", keywords: ["symbol", "browser", "nm"], enabled: true, run: () => { setSymbolBrowserOpen(true); if (symbols.length === 0) loadElfSymbols(); } },
       { id: "export-csv", title: t.exportWatchDataCsv, group: "Plot", keywords: ["export", "csv", "data"], enabled: true, run: exportWatchDataCsv },
-      { id: "x-auto", title: `${t.xMode}: ${t.autoFit}`, group: "Plot", keywords: ["x", "mode", "auto", "fit"], enabled: true, run: () => setPlotXMode("auto_fit") },
-      { id: "x-rolling", title: `${t.xMode}: ${t.rollingWindow}`, group: "Plot", keywords: ["x", "mode", "rolling"], enabled: true, run: () => setPlotXMode("rolling") },
-      { id: "x-full", title: `${t.xMode}: ${t.fullHistory}`, group: "Plot", keywords: ["x", "mode", "full", "history"], enabled: true, run: () => setPlotXMode("full_history") },
+      { id: "x-auto", title: `${t.xMode}: ${t.autoFit}`, group: "Plot", keywords: ["x", "mode", "auto", "fit"], enabled: true, run: () => { setPlotXMode("auto_fit"); setChartVersion((v) => v + 1); } },
+      { id: "x-rolling", title: `${t.xMode}: ${t.rollingWindow}`, group: "Plot", keywords: ["x", "mode", "rolling"], enabled: true, run: () => { setPlotXMode("rolling"); setChartVersion((v) => v + 1); } },
+      { id: "x-full", title: `${t.xMode}: ${t.fullHistory}`, group: "Plot", keywords: ["x", "mode", "full", "history"], enabled: true, run: () => { setPlotXMode("full_history"); setChartVersion((v) => v + 1); } },
       { id: "y-global", title: `${t.yScaleMode}: ${t.globalScale}`, group: "Plot", keywords: ["y", "mode", "global"], enabled: true, run: () => setPlotYScaleMode("global") },
       { id: "y-perchannel", title: `${t.yScaleMode}: ${t.perChannelScale}`, group: "Plot", keywords: ["y", "mode", "per", "channel"], enabled: true, run: () => setPlotYScaleMode("per_channel") },
       { id: "y-stacked", title: `${t.yScaleMode}: ${t.stackedScale}`, group: "Plot", keywords: ["y", "mode", "stacked"], enabled: true, run: () => setPlotYScaleMode("stacked") },
@@ -6297,8 +6538,13 @@ function App() {
 
   return (
     <div className="app-shell">
-      <header className="topbar">
-        <div className="brand">
+      <header className="topbar" onDoubleClick={(e) => {
+        const target = e.target as HTMLElement;
+        if (target.closest("button") || target.closest("input") || target.closest("select") || target.closest("textarea") || target.closest(".menu-bar") || target.closest(".window-controls")) return;
+        handleWindowMaximize();
+      }}>
+        <div className="brand" data-tauri-drag-region>
+          <img className="app-title-icon" src="/icon.png" alt="" aria-hidden="true" draggable={false} />
           <span className="brand-title">OctoLink</span>
           <span className="brand-subtitle">Embedded Debugging Bridge</span>
         </div>
@@ -6385,6 +6631,8 @@ function App() {
           </div>
         </nav>
 
+        <div className="topbar-drag-spacer" data-tauri-drag-region />
+
         <div className="profile-display">
           <span className="profile-name workspace-title-chip" onClick={openRenameWorkspaceDialog} title={currentWorkspacePath || workspaceName}>
             <span className="workspace-title-prefix">{t.workspaceTitlePrefix}:</span>
@@ -6409,6 +6657,27 @@ function App() {
           ) : (
             <span className="debug-status-chip stopped">{t.watchStopped}</span>
           )}
+        </div>
+
+        <div className="window-controls">
+          <button
+            className="window-control-button" type="button" title="Minimize" aria-label="Minimize"
+            onPointerDown={stopWindowButtonEvent} onMouseDown={stopWindowButtonEvent} onDoubleClick={stopWindowButtonEvent}
+            onClick={stopWindowButtonEvent}
+            onPointerUp={(e) => { stopWindowButtonEvent(e); void handleWindowMinimize(); }}
+          >─</button>
+          <button
+            className="window-control-button" type="button" title="Maximize / Restore" aria-label="Maximize / Restore"
+            onPointerDown={stopWindowButtonEvent} onMouseDown={stopWindowButtonEvent} onDoubleClick={stopWindowButtonEvent}
+            onClick={stopWindowButtonEvent}
+            onPointerUp={(e) => { stopWindowButtonEvent(e); void handleWindowMaximize(); }}
+          >□</button>
+          <button
+            className="window-control-button window-control-close" type="button" title="Close" aria-label="Close"
+            onPointerDown={stopWindowButtonEvent} onMouseDown={stopWindowButtonEvent} onDoubleClick={stopWindowButtonEvent}
+            onClick={stopWindowButtonEvent}
+            onPointerUp={(e) => { stopWindowButtonEvent(e); void handleWindowClose(); }}
+          >×</button>
         </div>
       </header>
 
@@ -7000,7 +7269,7 @@ function App() {
                       <span className="dashboard-widget-type-badge">{widget.type}</span>
                     </div>
                     <div className="dashboard-widget-body">
-                      {renderDashboardWidget(widget, dashboardRuntimeVars, dashboardRuntimeHistoryRef, dashboardRuntimeVisibleIds, dashboardRuntimePlotConfig, chartWindowSec, chartVersion + _streamDataVersion, autoScaleY, chartYZoom, plotYScaleMode, plotXMode, selectedWatchId, language, sessionMarkers)}
+                      {renderDashboardWidget(widget, dashboardRuntimeVars, dashboardRuntimeHistoryRef, dashboardRuntimeVisibleIds, dashboardRuntimePlotConfig, chartWindowSec, chartVersion + _streamDataVersion, autoScaleY, chartYZoom, plotYScaleMode, plotXMode, plotXZoom, selectedWatchId, language, sessionMarkers)}
                     </div>
                     <div className="dashboard-widget-resize-handle" onPointerDown={(e) => beginWidgetResize(e, widget)} />
                   </div>
@@ -7083,12 +7352,14 @@ function App() {
                 <span>{t.timeWindow}</span>
                 <input type="number" value={chartWindowSec} min={1} max={300}
                   onChange={(e) => setChartWindowSec(Math.max(1, Math.min(300, Number(e.target.value) || 10)))}
-                  className="watch-interval-input" />
+                  className="watch-interval-input"
+                  disabled={plotXMode !== "rolling"} />
                 <span>s</span>
+                {plotXMode !== "rolling" && <span style={{ fontSize: "0.72em", color: "var(--muted)", fontStyle: "italic" }}>{t.timeWindowOnlyRolling}</span>}
               </label>
               <label className="watch-interval-label">
                 <span>{t.xMode}</span>
-                <select className="plot-mode-select" value={plotXMode} onChange={(e) => setPlotXMode(e.target.value as PlotXMode)}>
+                <select className="plot-mode-select" value={plotXMode} onChange={(e) => { setPlotXMode(e.target.value as PlotXMode); setChartVersion((v) => v + 1); }}>
                   <option value="auto_fit">{t.autoFit}</option>
                   <option value="rolling">{t.rollingWindow}</option>
                   <option value="full_history">{t.fullHistory}</option>
@@ -7105,13 +7376,6 @@ function App() {
                   <option value="per_channel">{t.perChannelScale}</option>
                   <option value="stacked">{t.stackedScale}</option>
                 </select>
-              </label>
-              <label className="watch-interval-label">
-                <span>{t.yZoom}</span>
-                <input type="range" min={0.25} max={8} step={0.25} value={chartYZoom}
-                  onChange={(e) => setChartYZoom(Number(e.target.value))}
-                  style={{ width: 80 }} />
-                <span>{chartYZoom.toFixed(1)}x</span>
               </label>
               <span className="zoom-hint">{plotXMode === "auto_fit" ? t.autoFitHint : plotXMode === "rolling" ? t.rollingHint : t.fullHistoryHint}</span>
               <span className="zoom-hint" style={{ marginLeft: 8 }}>{t.plotHint}</span>
@@ -7161,9 +7425,16 @@ function App() {
               e.preventDefault();
               const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
               if (e.shiftKey) {
-                setChartYZoom((z) => Math.min(8, Math.max(0.25, z * factor)));
+                // Shift+wheel: adjust Y zoom (only when autoScaleY is off)
+                if (!autoScaleY) {
+                  setChartYZoom((z) => Math.min(10, Math.max(0.1, z * factor)));
+                }
               } else {
-                setChartWindowSec((s) => Math.min(300, Math.max(1, Math.round(s * (e.deltaY > 0 ? 1.15 : 1 / 1.15)))));
+                // Normal wheel: adjust X zoom (only when not auto_fit)
+                if (plotXMode !== "auto_fit") {
+                  setPlotXZoom((z) => Math.min(10, Math.max(0.2, z * factor)));
+                  setChartVersion((v) => v + 1);
+                }
               }
             }}>
               <LivePlotCanvas
@@ -7177,6 +7448,8 @@ function App() {
                 yZoom={chartYZoom}
                 yScaleMode={plotYScaleMode}
                 plotXMode={plotXMode}
+                xZoom={plotXZoom}
+                xPan={plotXPan}
                 selectedWatchId={selectedWatchId}
                 lang={language}
                 markers={sessionMarkers}
@@ -7189,6 +7462,23 @@ function App() {
                     : t.waitingForSamples
                 }
               />
+            </div>
+            {/* X/Y Zoom Strip */}
+            <div className="plot-zoom-strip">
+              <label title={plotXMode === "auto_fit" ? t.xAutoFitDisabledHint : undefined}>
+                <span>X</span>
+                <input type="range" min={0.2} max={10} step={0.05} value={plotXZoom}
+                  onChange={(e) => { setPlotXZoom(Number(e.target.value)); setChartVersion((v) => v + 1); }}
+                  disabled={plotXMode === "auto_fit"} />
+                <strong>{plotXMode === "auto_fit" ? (language === "zh" ? "智能" : "Auto") : `${plotXZoom.toFixed(1)}x`}</strong>
+              </label>
+              <label title={autoScaleY ? t.yAutoDisabledHint : undefined}>
+                <span>Y</span>
+                <input type="range" min={0.1} max={10} step={0.05} value={chartYZoom}
+                  onChange={(e) => setChartYZoom(Number(e.target.value))}
+                  disabled={autoScaleY} />
+                <strong>{autoScaleY ? (language === "zh" ? "自动" : "Auto") : `${chartYZoom.toFixed(1)}x`}</strong>
+              </label>
             </div>
           </section>
 
@@ -7464,9 +7754,10 @@ function App() {
                   {/* Bindings */}
                   <div className="inspector-section"><div className="inspector-section-title">{t.bindings} ({widget.bindings.length})</div>
                     <div style={{padding:"4px 10px 8px"}}>
-                      <select className="plot-mode-select" value="" onChange={e => { const v = e.target.value; if (v) bindExpressionToWidget(widget.id, v); e.target.value = ""; }} style={{ fontSize: "0.7em", width: "100%", marginBottom: 4 }}>
-                        <option value="">{t.fromWatch || "From Watch"}</option>
-                        {watchVars.map(v => <option key={v.expression} value={v.expression}>{v.expression}</option>)}
+                      <select className="plot-mode-select" value="" onChange={e => { const v = e.target.value; if (v) { const sv = Object.values(streamLatestRef.current).find(s => s.key === v); bindExpressionToWidget(widget.id, v, sv ? { source: "stream", label: sv.displayName || sv.name } : undefined); } e.target.value = ""; }} style={{ fontSize: "0.7em", width: "100%", marginBottom: 4 }}>
+                        <option value="">+ {t.addWatch || "Add binding"}</option>
+                        {watchVars.length > 0 && <optgroup label={language === "zh" ? "GDB 监视" : "GDB Watch"}>{watchVars.map(v => <option key={v.expression} value={v.expression}>{v.expression}</option>)}</optgroup>}
+                        {Object.values(streamLatestRef.current).length > 0 && <optgroup label={language === "zh" ? "串口数据流" : "Stream"}>{Object.values(streamLatestRef.current).map(sv => <option key={sv.key} value={sv.key}>{sv.displayName || sv.name} ({sv.key})</option>)}</optgroup>}
                       </select>
                       {widget.bindings.map((b, i) => {
                         const stat = getLatestWatchValue(b.expression);
@@ -7480,12 +7771,13 @@ function App() {
                     <div className="widget-config-grid">
                       <div className="widget-config-field"><label>{t.windowSec}</label><input type="number" value={_gcn("windowSec", chartWindowSec)} onChange={e=>{const v=parseFiniteNumberInput(e.target.value);if(v!==null&&v>0)_uc({windowSec:v});}} min={1} max={300} /></div>
                       <div className="widget-config-field"><label>{t.xMode}</label><select value={_gcs("xMode", plotXMode)} onChange={e=>_uc({xMode:e.target.value})}><option value="auto_fit">{t.autoFit}</option><option value="rolling">{t.rollingWindow}</option><option value="full_history">{t.fullHistory}</option></select></div>
-                      <div className="widget-config-field"><label>{t.autoScale}</label><input type="checkbox" checked={_gcb("autoScale", autoScaleY)} onChange={e=>_uc({autoScale:e.target.checked})} /></div>
+                      <div className="widget-config-field"><label>X Zoom</label><input type="number" value={_gcn("xZoom", plotXZoom)} onChange={e=>{const v=parseFiniteNumberInput(e.target.value);if(v!==null&&v>0)_uc({xZoom:Math.max(0.2,Math.min(10,v))});}} min={0.2} max={10} step={0.1} /></div>
                       <div className="widget-config-field"><label>{t.yZoom}</label><input type="number" value={_gcn("yZoom", chartYZoom)} onChange={e=>{const v=parseFiniteNumberInput(e.target.value);if(v!==null&&v>0)_uc({yZoom:v});}} min={0.1} max={100} step={0.1} /></div>
                       <div className="widget-config-field"><label>{t.yScaleMode}</label><select value={_gcs("yScaleMode", plotYScaleMode)} onChange={e=>_uc({yScaleMode:e.target.value})}><option value="global">{t.globalScale}</option><option value="per_channel">{t.perChannelScale}</option><option value="stacked">{t.stackedScale}</option></select></div>
-                      <div className="widget-config-field"><label>{t.showGrid}</label><input type="checkbox" checked={_gcb("showGrid", true)} onChange={e=>_uc({showGrid:e.target.checked})} /></div>
-                      <div className="widget-config-field"><label>{t.showLegend}</label><input type="checkbox" checked={_gcb("showLegend", true)} onChange={e=>_uc({showLegend:e.target.checked})} /></div>
-                      <div className="widget-config-field"><label>{t.showCrosshair}</label><input type="checkbox" checked={_gcb("showCrosshair", true)} onChange={e=>_uc({showCrosshair:e.target.checked})} /></div>
+                      <label className="widget-config-check"><input type="checkbox" checked={_gcb("autoScale", autoScaleY)} onChange={e=>_uc({autoScale:e.target.checked})} /><span>{t.autoScale}</span></label>
+                      <label className="widget-config-check"><input type="checkbox" checked={_gcb("showGrid", true)} onChange={e=>_uc({showGrid:e.target.checked})} /><span>{t.showGrid}</span></label>
+                      <label className="widget-config-check"><input type="checkbox" checked={_gcb("showLegend", true)} onChange={e=>_uc({showLegend:e.target.checked})} /><span>{t.showLegend}</span></label>
+                      <label className="widget-config-check"><input type="checkbox" checked={_gcb("showCrosshair", true)} onChange={e=>_uc({showCrosshair:e.target.checked})} /><span>{t.showCrosshair}</span></label>
                     </div>
                   </div>)}
                   {/* ── Numeric Card Settings ── */}
@@ -8209,6 +8501,13 @@ function App() {
                       <select value={language} onChange={(e) => setLanguage(e.target.value as AppLanguage)}>
                         <option value="zh">中文</option>
                         <option value="en">English</option>
+                      </select>
+                    </div>
+                    <h3>{t.appearance}</h3>
+                    <div className="settings-row">
+                      <select value={appTheme} onChange={(e) => setAppTheme(e.target.value as AppTheme)}>
+                        <option value="light">{t.themeLight}</option>
+                        <option value="dark">{t.themeDark}</option>
                       </select>
                     </div>
                     <h3>{t.deviceProfile}</h3>

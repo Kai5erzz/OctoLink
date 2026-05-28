@@ -6,7 +6,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 // ── Demo 1: Backend Status ──────────────────────────────────────────────────
 
@@ -5200,6 +5200,37 @@ fn clear_serial_counters(state: tauri::State<'_, SerialPortState>) -> Result<Ser
     Ok(make_serial_status(&state))
 }
 
+// ── Window control fallback commands ───────────────────────────────────────
+
+#[tauri::command]
+fn octolink_window_minimize(app: AppHandle) -> Result<(), String> {
+    let win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "main window not found".to_string())?;
+    win.minimize().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn octolink_window_toggle_maximize(app: AppHandle) -> Result<(), String> {
+    let win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "main window not found".to_string())?;
+    let is_maximized = win.is_maximized().map_err(|e| e.to_string())?;
+    if is_maximized {
+        win.unmaximize().map_err(|e| e.to_string())
+    } else {
+        win.maximize().map_err(|e| e.to_string())
+    }
+}
+
+#[tauri::command]
+fn octolink_window_close(app: AppHandle) -> Result<(), String> {
+    let win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "main window not found".to_string())?;
+    win.close().map_err(|e| e.to_string())
+}
+
 // ── App Entry ───────────────────────────────────────────────────────────────
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -5307,7 +5338,10 @@ pub fn run() {
             close_serial,
             get_serial_status,
             write_serial,
-            clear_serial_counters
+            clear_serial_counters,
+            octolink_window_minimize,
+            octolink_window_toggle_maximize,
+            octolink_window_close
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

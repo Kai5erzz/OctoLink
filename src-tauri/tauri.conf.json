@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "octolink",
+  "productName": "OctoLink",
   "version": "0.1.0",
   "identifier": "com.tauri-app.octolink",
   "build": {
@@ -15,7 +15,8 @@
         "title": "OctoLink",
         "width": 1600,
         "height": 950,
-        "maximized": true
+        "maximized": true,
+        "decorations": false
       }
     ],
     "security": {
