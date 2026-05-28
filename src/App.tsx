@@ -225,6 +225,8 @@ type WatchHistoryMap = Record<string, WatchSamplePoint[]>;
 
 interface SessionMarker { id: string; t: number; label: string; sessionId?: number; }
 
+type CsvExportMode = "wide" | "long";
+
 // ── Stream / Serial types ──────────────────────────────────────────────────
 
 type StreamDecoderMode = "raw" | "line_kv" | "json_lines" | "octolink_binary";
@@ -1604,6 +1606,7 @@ function App() {
       untitledProfile: "未命名配置",
       exportWatchDataCsv: "导出监视数据 CSV...", csvExported: "CSV 已导出",
       noHistoryToExport: "暂无监视历史数据可导出",
+      exportCsvWide: "导出 CSV (宽表)", exportCsvLong: "导出 CSV (长表)",
       plotSettings: "曲线设置", visibleInPlot: "显示曲线", color: "颜色",
       lineWidth: "线宽", yMode: "Y 轴模式", auto: "自动", manual: "手动",
       yMin: "Y 最小值", yMax: "Y 最大值", yScale: "Y 缩放",
@@ -1971,6 +1974,7 @@ function App() {
       untitledProfile: "Untitled Profile",
       exportWatchDataCsv: "Export Watch Data CSV...", csvExported: "CSV exported",
       noHistoryToExport: "No watch history to export",
+      exportCsvWide: "Export CSV (Wide)", exportCsvLong: "Export CSV (Long)",
       plotSettings: "Plot Settings", visibleInPlot: "Visible in Plot", color: "Color",
       lineWidth: "Line Width", yMode: "Y Mode", auto: "Auto", manual: "Manual",
       yMin: "Y Min", yMax: "Y Max", yScale: "Y Scale",
@@ -2347,6 +2351,9 @@ function App() {
   const [profileMessage, setProfileMessage] = useState<{ type: "info" | "error" | "success"; text: string } | null>(null);
   const [disconnectLoading, setDisconnectLoading] = useState(false);
   const applyingProfileRef = useRef(false);
+  const applyingWorkspaceRef = useRef(false);
+  const workspaceLoadedRef = useRef(false);
+  const elfPathRef = useRef("");
   const profileInitializedRef = useRef(false);
 
   // Auto-dismiss profile messages
@@ -2410,47 +2417,93 @@ function App() {
     return s;
   }
 
-  function buildWatchHistoryCsv(): string {
-    const activeVars = watchVars.filter((v) => (watchHistoryRef.current[v.id] ?? []).length > 0);
-    if (activeVars.length === 0) return "";
+  function buildWatchHistoryCsv(mode: CsvExportMode = "wide"): string {
+    const markerList = sessionMarkers;
+    function markerAt(ts: number): string {
+      const hits = markerList.filter((m) => Math.abs(m.t - ts) < 1000);
+      return hits.map((m) => m.label).join(";");
+    }
+
+    if (mode === "long") {
+      const points: { t: number; expr: string; value: number; source: string; raw: string; sessionId?: number }[] = [];
+      for (const v of watchVars) {
+        for (const p of watchHistoryRef.current[v.id] ?? []) {
+          if (Number.isFinite(p.value)) points.push({ t: p.t, expr: v.expression, value: p.value, source: "gdb", raw: p.raw, sessionId: p.sessionId });
+        }
+      }
+      const sVars = Object.values(streamVariables);
+      for (const sv of sVars) {
+        for (const p of streamHistoryRef.current[sv.key] ?? []) {
+          if (Number.isFinite(p.value)) points.push({ t: p.t, expr: sv.displayName ?? sv.name, value: p.value, source: p.source, raw: p.raw });
+        }
+      }
+      points.sort((a, b) => a.t - b.t);
+      if (points.length === 0) return "";
+      const t0 = points[0].t;
+      const header = ["timestamp_ms", "relative_time_s", "expression", "value", "source", "raw", "sessionId", "marker"];
+      const lines = [header.join(",")];
+      for (const p of points) {
+        lines.push([
+          String(p.t), ((p.t - t0) / 1000).toFixed(6),
+          escapeCsvCell(p.expr), String(p.value),
+          p.source, escapeCsvCell(p.raw),
+          p.sessionId != null ? String(p.sessionId) : "",
+          escapeCsvCell(markerAt(p.t)),
+        ].join(","));
+      }
+      return lines.join("\n");
+    }
+
+    // wide mode
+    const activeWatches = watchVars.filter((v) => (watchHistoryRef.current[v.id] ?? []).length > 0);
+    const sVars = Object.values(streamVariables).filter((sv) => (streamHistoryRef.current[sv.key] ?? []).length > 0);
+    if (activeWatches.length === 0 && sVars.length === 0) return "";
 
     const CSV_BUCKET_MS = 10;
-    const rowsByBucket = new Map<number, { timestamp: number; values: Record<string, number> }>();
+    const rowsByBucket = new Map<number, { timestamp: number; wVals: Record<string, number>; wRaw: Record<string, string>; sVals: Record<string, number>; sRaw: Record<string, string> }>();
 
-    for (const v of activeVars) {
-      const history = watchHistoryRef.current[v.id] ?? [];
-      for (const p of history) {
+    for (const v of activeWatches) {
+      for (const p of watchHistoryRef.current[v.id] ?? []) {
         if (!Number.isFinite(p.value)) continue;
         const bucket = Math.round(p.t / CSV_BUCKET_MS) * CSV_BUCKET_MS;
         let row = rowsByBucket.get(bucket);
-        if (!row) {
-          row = { timestamp: p.t, values: {} };
-          rowsByBucket.set(bucket, row);
-        }
+        if (!row) { row = { timestamp: p.t, wVals: {}, wRaw: {}, sVals: {}, sRaw: {} }; rowsByBucket.set(bucket, row); }
         row.timestamp = Math.min(row.timestamp, p.t);
-        row.values[v.id] = p.value;
+        row.wVals[v.id] = p.value;
+        row.wRaw[v.id] = p.raw;
+      }
+    }
+    for (const sv of sVars) {
+      for (const p of streamHistoryRef.current[sv.key] ?? []) {
+        if (!Number.isFinite(p.value)) continue;
+        const bucket = Math.round(p.t / CSV_BUCKET_MS) * CSV_BUCKET_MS;
+        let row = rowsByBucket.get(bucket);
+        if (!row) { row = { timestamp: p.t, wVals: {}, wRaw: {}, sVals: {}, sRaw: {} }; rowsByBucket.set(bucket, row); }
+        row.timestamp = Math.min(row.timestamp, p.t);
+        row.sVals[sv.key] = p.value;
+        row.sRaw[sv.key] = p.raw;
       }
     }
 
     const rows = Array.from(rowsByBucket.values()).sort((a, b) => a.timestamp - b.timestamp);
     if (rows.length === 0) return "";
-
     const t0 = rows[0].timestamp;
-    const header = [
-      "timestamp_ms", "relative_time_s",
-      ...activeVars.map((v) => escapeCsvCell(v.expression)),
-    ];
-    const lines = [
-      header.join(","),
-      ...rows.map((row) => [
-        String(row.timestamp),
-        ((row.timestamp - t0) / 1000).toFixed(6),
-        ...activeVars.map((v) => {
-          const value = row.values[v.id];
-          return Number.isFinite(value) ? String(value) : "";
-        }),
-      ].join(",")),
-    ];
+    const header = ["timestamp_ms", "relative_time_s", "marker"];
+    for (const v of activeWatches) { header.push(escapeCsvCell(v.expression), "raw"); }
+    for (const sv of sVars) { header.push(escapeCsvCell(sv.displayName ?? sv.name), "raw"); }
+    const lines = [header.join(",")];
+    for (const row of rows) {
+      const cols = [String(row.timestamp), ((row.timestamp - t0) / 1000).toFixed(6), escapeCsvCell(markerAt(row.timestamp))];
+      for (const v of activeWatches) {
+        const val = row.wVals[v.id];
+        cols.push(Number.isFinite(val) ? String(val) : "", escapeCsvCell(row.wRaw[v.id] ?? ""));
+      }
+      for (const sv of sVars) {
+        const val = row.sVals[sv.key];
+        cols.push(Number.isFinite(val) ? String(val) : "", escapeCsvCell(row.sRaw[sv.key] ?? ""));
+      }
+      lines.push(cols.join(","));
+    }
     return lines.join("\n");
   }
 
@@ -2668,18 +2721,19 @@ function App() {
     }
   }
 
-  async function exportWatchDataCsv() {
+  async function exportWatchDataCsv(mode: CsvExportMode = "wide") {
     setActiveMenu(null);
-    const csv = buildWatchHistoryCsv();
+    const csv = buildWatchHistoryCsv(mode);
     if (!csv.trim()) {
       setProfileMessage({ type: "error", text: t.noHistoryToExport });
       return;
     }
     try {
       const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-      const defaultName = `${sanitizeFileName(currentProfileName || "octolink")}_watch_${ts}.csv`;
+      const baseName = sanitizeFileName(workspaceName || sessionName || "octolink");
+      const defaultName = `${baseName}_${mode}_${ts}.csv`;
       const selectedPath = await save({
-        title: "Export Watch Data CSV",
+        title: language === "zh" ? "导出数据 CSV" : "Export Data CSV",
         defaultPath: defaultName,
         filters: [{ name: "CSV", extensions: ["csv"] }],
       });
@@ -2795,6 +2849,7 @@ function App() {
   const [elfPath, setElfPath] = useState(() => {
     return localStorage.getItem("octolink.elfPath") ?? DEFAULT_ELF_PATH;
   });
+  useEffect(() => { elfPathRef.current = elfPath; }, [elfPath]);
   const [gdbStatus, setGdbStatus] = useState<GdbStatus>({
     running: false, pid: null, elf_path: null,
     connected_to_target: false, target_state: "unknown",
@@ -2876,7 +2931,7 @@ function App() {
   function createDefaultWorkspace():OctoLinkWorkspace{return{kind:"octolink.workspace",schemaVersion:1,name:"Untitled Workspace",createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),paths:{elfPath:"",gdbExePath:"",toolchainBinDir:"",openocdExePath:"",openocdScriptsDir:""},openocd:{mode:"split",cfgFile:"",interfaceCfg:"cmsis-dap.cfg",targetCfg:"stm32h7x.cfg",adapterSpeed:"10000",extraCommands:"",disableTelnetTcl:false,deviceProfile:"stm32h743"},watch:{mode:"gdb_display_poll",intervalMs:500,variables:[]},plot:{windowSec:10,yZoom:1,autoScaleY:true,yScaleMode:"stacked",xMode:"auto_fit"},dashboard:createDefaultDashboard(),ui:{language:"zh",showLogs:true,logTab:"gdb"}};}
   async function saveWorkspace(){if(!currentWorkspacePath){await saveWorkspaceAs();return;}const ws=buildWorkspaceFromState();await writeWorkspaceToPath(currentWorkspacePath,ws);setProfileMessage({type:"success",text:language==="zh"?"工作区已保存":"Workspace saved"});}
   async function saveWorkspaceAs(){try{const ws=buildWorkspaceFromState();const dn=`${sanitizeFileName(ws.name)}.octolink.json`;const sp=await save({title:language==="zh"?"工作区另存为":"Save Workspace As",defaultPath:dn,filters:[{name:"OctoLink Workspace",extensions:["octolink.json"]}]})as string|null;if(!sp)return;await writeWorkspaceToPath(sp,ws);setCurrentWorkspacePath(sp);localStorage.setItem("octolink.currentWorkspacePath",sp);setProfileMessage({type:"success",text:language==="zh"?"工作区已保存":"Workspace saved"});}catch(e){setProfileMessage({type:"error",text:String(e)});}}
-  async function openWorkspace(){try{const sp=await open({title:language==="zh"?"打开工作区":"Open Workspace",filters:[{name:"OctoLink Workspace",extensions:["octolink.json","json"]}]})as string|null;if(!sp)return;const text=await invoke<string>("read_text_file",{path:sp});const parsed=JSON.parse(text);if(parsed?.kind==="octolink.workspace"){const ws=parsed as OctoLinkWorkspace;setWorkspaceName(ws.name||"Imported");if(ws.paths){setElfPath(ws.paths.elfPath||"");setGdbExePath(ws.paths.gdbExePath||"");setToolchainBinDir(ws.paths.toolchainBinDir||"");setOcdExePath(ws.paths.openocdExePath||"");setOcdScriptsDir(ws.paths.openocdScriptsDir||"");}if(ws.openocd){const o=ws.openocd;setOcdMode((o.mode as "custom"|"split")||"split");setOcdCfgFile(o.cfgFile||"");setInterfaceCfg(o.interfaceCfg||"cmsis-dap.cfg");setTargetCfg(o.targetCfg||"stm32h7x.cfg");setAdapterSpeed(o.adapterSpeed||"10000");setOcdExtraCommands(o.extraCommands||"");setDisableTelnetTcl(o.disableTelnetTcl||false);setDeviceProfile(o.deviceProfile||"");}if(ws.watch){setWatchMode(ws.watch.mode as WatchMode||"gdb_display_poll");setWatchInterval(ws.watch.intervalMs||500);if(ws.watch.variables&&ws.watch.variables.length>0){const newVars:WatchVariable[]=[];const newVis:Record<string,boolean>={};const newConf:Record<string,PlotChannelConfig>={};ws.watch.variables.forEach((vw:any,i:number)=>{const nid=Date.now().toString(36)+Math.random().toString(36).slice(2,6)+i;newVars.push({id:nid,expression:vw.expression,value_type:(vw.valueType as WatchVariable["value_type"])||"u32",enabled:vw.enabled!==false,success_count:0,error_count:0});newVis[nid]=vw.plotVisible!==false;newConf[nid]={visible:vw.plotVisible!==false,color:vw.color||CHART_COLORS[i%CHART_COLORS.length],lineWidth:vw.lineWidth||1.5,yMode:vw.yMode||"auto",yMin:vw.yMin,yMax:vw.yMax,yScale:vw.yScale||1};});setWatchVars(newVars);setChartVisibleIds(newVis);setPlotChannelConfig(newConf);}}if(ws.plot){setChartWindowSec(ws.plot.windowSec||10);setChartYZoom(ws.plot.yZoom||1);setAutoScaleY(ws.plot.autoScaleY!==false);if(ws.plot.yScaleMode)setPlotYScaleMode(ws.plot.yScaleMode as PlotYScaleMode);if(ws.plot.xMode)setPlotXMode(ws.plot.xMode as PlotXMode);}if(ws.dashboard){setDashboardCanvas(ws.dashboard);setDashboardUndoStack([]);setDashboardRedoStack([]);}if(ws.ui){if(ws.ui.language)setLanguage(ws.ui.language);if(typeof ws.ui.showLogs==="boolean")setShowLogs(ws.ui.showLogs);if(ws.ui.logTab)setLogTab(ws.ui.logTab as "gdb"|"openocd");if(ws.ui.activeLeftTab)setActiveLeftTab(coerceLeftTab(ws.ui.activeLeftTab));if(ws.ui.dashboardMode)setDashboardMode(ws.ui.dashboardMode as "classic"|"dashboard");if(typeof ws.ui.leftPanelWidth==="number"&&typeof ws.ui.rightPanelWidth==="number"&&typeof ws.ui.consoleHeight==="number"){setWorkspaceLayout({leftWidth:ws.ui.leftPanelWidth,rightWidth:ws.ui.rightPanelWidth,consoleHeight:ws.ui.consoleHeight});}}if(ws.symbols){const sy=ws.symbols;if(sy.elfPath)setElfPath(sy.elfPath);if(sy.loadSource)setSymbolLoadSource(sy.loadSource as SymbolLoadSource);if(sy.loadMessage)setSymbolLoadMessage(sy.loadMessage);if(sy.cacheStats)setSymbolCacheStats(sy.cacheStats);if(sy.variables||sy.sourceFiles||sy.typeInfoByExpression||sy.expandedByExpression){symbolCacheRef.current={kind:"octolink.symbol-cache",schemaVersion:1,elfPath:sy.elfPath||ws.paths?.elfPath||"",elfFingerprint:{size:0,modifiedMs:0},createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),source:"workspace",variables:sy.variables||[],sourceFiles:sy.sourceFiles||[],typeInfoByExpression:sy.typeInfoByExpression,expandedByExpression:sy.expandedByExpression};if(sy.variables)setSymbolCacheStats(prev=>({...prev,variables:sy.variables!.length}));if(sy.typeInfoByExpression)setSymbolCacheStats(prev=>({...prev,typeInfo:Object.keys(sy.typeInfoByExpression!).length}));if(sy.expandedByExpression)setSymbolCacheStats(prev=>({...prev,expanded:Object.keys(sy.expandedByExpression!).length}));}if(sy.typeInfoByExpression)setSymbolTypeCache(sy.typeInfoByExpression);if(sy.ui){if(sy.ui.selectedSourceFile)setSelectedSourceFile(sy.ui.selectedSourceFile);if(typeof sy.ui.variableSearch==="string")setVariableSearch(sy.ui.variableSearch);if(sy.ui.expandedVariableIds)setExpandedVariableIds(sy.ui.expandedVariableIds);if(sy.ui.selectedVariableNodeId!==undefined)setSelectedVariableNodeId(sy.ui.selectedVariableNodeId);if(sy.ui.collapsedVariableFileGroups)setCollapsedVariableFileGroups(sy.ui.collapsedVariableFileGroups);if(sy.ui.collapsedSourceDirs)setCollapsedSourceDirs(sy.ui.collapsedSourceDirs);if(typeof sy.ui.symbolSearch==="string")setSymbolSearch(sy.ui.symbolSearch);if(typeof sy.ui.includeFunctions==="boolean")setIncludeFunctions(sy.ui.includeFunctions);if(sy.ui.symbolTypeFilter)setSymbolTypeFilter(sy.ui.symbolTypeFilter);}if(sy.recent){if(sy.recent.recentWatchExpressions)setRecentWatchExpressions(sy.recent.recentWatchExpressions);if(sy.recent.recentAddedExpressions)setRecentAddedExpressions(sy.recent.recentAddedExpressions);}}if(ws.stream){if(ws.stream.serial){const s=ws.stream.serial;if(s.portName)setSerialPortName(s.portName);if(s.baudRate)setSerialBaudRate(s.baudRate);if(s.dataBits)setSerialDataBits(s.dataBits);if(s.stopBits)setSerialStopBits(s.stopBits);if(s.parity)setSerialParity(s.parity);if(s.flowControl)setSerialFlowControl(s.flowControl);if(s.decoderMode)setSerialDecoderMode(s.decoderMode);if(s.terminalViewMode)setSerialTerminalViewMode(s.terminalViewMode);if(s.appendNewline)setSerialAppendNewline(s.appendNewline);}if(ws.stream.variables){const restored:Record<string,StreamVariable>={};ws.stream.variables.forEach(v=>{restored[v.key]={key:v.key,varId:v.varId,name:v.name,displayName:v.displayName??v.name,valueType:v.valueType||"float",source:"serial",unit:v.unit,shape:v.shape,lastRaw:null,lastValue:null,lastDisplayValue:"—",lastUpdateMs:null,sampleCount:0};});streamLatestRef.current=restored;setStreamVariables(restored);}}setCurrentWorkspacePath(sp);localStorage.setItem("octolink.currentWorkspacePath",sp);setWorkspaceDirty(false);setDashboardUndoStack([]);setDashboardRedoStack([]);setSelectedWidgetId(null);setSelectedWidgetIds([]);addRecentWorkspace(sp,ws.name||"Imported");setProfileMessage({type:"success",text:language==="zh"?"工作区已加载":"Workspace loaded"});}else if(parsed?.kind==="octolink.dashboard"){setDashboardCanvas(parsed as DashboardCanvas);setWorkspaceDirty(true);setProfileMessage({type:"info",text:language==="zh"?"已导入旧仪表盘，请另存为工作区":"Legacy dashboard imported. Save as Workspace."});}else{setProfileMessage({type:"error",text:"Unknown file format"});}}catch(e){setProfileMessage({type:"error",text:String(e)});}}
+  async function openWorkspace(){try{const sp=await open({title:language==="zh"?"打开工作区":"Open Workspace",filters:[{name:"OctoLink Workspace",extensions:["octolink.json","json"]}]})as string|null;if(!sp)return;const text=await invoke<string>("read_text_file",{path:sp});const parsed=JSON.parse(text);if(parsed?.kind==="octolink.workspace"){applyingWorkspaceRef.current=true;const ws=parsed as OctoLinkWorkspace;setWorkspaceName(ws.name||"Imported");if(ws.paths){setElfPath(ws.paths.elfPath||"");setGdbExePath(ws.paths.gdbExePath||"");setToolchainBinDir(ws.paths.toolchainBinDir||"");setOcdExePath(ws.paths.openocdExePath||"");setOcdScriptsDir(ws.paths.openocdScriptsDir||"");}if(ws.openocd){const o=ws.openocd;setOcdMode((o.mode as "custom"|"split")||"split");setOcdCfgFile(o.cfgFile||"");setInterfaceCfg(o.interfaceCfg||"cmsis-dap.cfg");setTargetCfg(o.targetCfg||"stm32h7x.cfg");setAdapterSpeed(o.adapterSpeed||"10000");setOcdExtraCommands(o.extraCommands||"");setDisableTelnetTcl(o.disableTelnetTcl||false);setDeviceProfile(o.deviceProfile||"");}if(ws.watch){setWatchMode(ws.watch.mode as WatchMode||"gdb_display_poll");setWatchInterval(ws.watch.intervalMs||500);if(ws.watch.variables&&ws.watch.variables.length>0){const newVars:WatchVariable[]=[];const newVis:Record<string,boolean>={};const newConf:Record<string,PlotChannelConfig>={};ws.watch.variables.forEach((vw:any,i:number)=>{const nid=Date.now().toString(36)+Math.random().toString(36).slice(2,6)+i;newVars.push({id:nid,expression:vw.expression,value_type:(vw.valueType as WatchVariable["value_type"])||"u32",enabled:vw.enabled!==false,success_count:0,error_count:0});newVis[nid]=vw.plotVisible!==false;newConf[nid]={visible:vw.plotVisible!==false,color:vw.color||CHART_COLORS[i%CHART_COLORS.length],lineWidth:vw.lineWidth||1.5,yMode:vw.yMode||"auto",yMin:vw.yMin,yMax:vw.yMax,yScale:vw.yScale||1};});setWatchVars(newVars);setChartVisibleIds(newVis);setPlotChannelConfig(newConf);}}if(ws.plot){setChartWindowSec(ws.plot.windowSec||10);setChartYZoom(ws.plot.yZoom||1);setAutoScaleY(ws.plot.autoScaleY!==false);if(ws.plot.yScaleMode)setPlotYScaleMode(ws.plot.yScaleMode as PlotYScaleMode);if(ws.plot.xMode)setPlotXMode(ws.plot.xMode as PlotXMode);}if(ws.dashboard){setDashboardCanvas(ws.dashboard);setDashboardUndoStack([]);setDashboardRedoStack([]);}if(ws.ui){if(ws.ui.language)setLanguage(ws.ui.language);if(typeof ws.ui.showLogs==="boolean")setShowLogs(ws.ui.showLogs);if(ws.ui.logTab)setLogTab(ws.ui.logTab as "gdb"|"openocd");if(ws.ui.activeLeftTab)setActiveLeftTab(coerceLeftTab(ws.ui.activeLeftTab));if(ws.ui.dashboardMode)setDashboardMode(ws.ui.dashboardMode as "classic"|"dashboard");if(typeof ws.ui.leftPanelWidth==="number"&&typeof ws.ui.rightPanelWidth==="number"&&typeof ws.ui.consoleHeight==="number"){setWorkspaceLayout({leftWidth:ws.ui.leftPanelWidth,rightWidth:ws.ui.rightPanelWidth,consoleHeight:ws.ui.consoleHeight});}}if(ws.symbols){const sy=ws.symbols;if(sy.loadSource)setSymbolLoadSource(sy.loadSource as SymbolLoadSource);if(sy.loadMessage)setSymbolLoadMessage(sy.loadMessage);if(sy.cacheStats)setSymbolCacheStats(sy.cacheStats);if(sy.variables||sy.sourceFiles||sy.typeInfoByExpression||sy.expandedByExpression){symbolCacheRef.current={kind:"octolink.symbol-cache",schemaVersion:1,elfPath:sy.elfPath||ws.paths?.elfPath||"",elfFingerprint:{size:0,modifiedMs:0},createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),source:"workspace",variables:sy.variables||[],sourceFiles:sy.sourceFiles||[],typeInfoByExpression:sy.typeInfoByExpression,expandedByExpression:sy.expandedByExpression};if(sy.variables)setSymbolCacheStats(prev=>({...prev,variables:sy.variables!.length}));if(sy.typeInfoByExpression)setSymbolCacheStats(prev=>({...prev,typeInfo:Object.keys(sy.typeInfoByExpression!).length}));if(sy.expandedByExpression)setSymbolCacheStats(prev=>({...prev,expanded:Object.keys(sy.expandedByExpression!).length}));}if(sy.typeInfoByExpression)setSymbolTypeCache(sy.typeInfoByExpression);if(sy.ui){if(sy.ui.selectedSourceFile)setSelectedSourceFile(sy.ui.selectedSourceFile);if(typeof sy.ui.variableSearch==="string")setVariableSearch(sy.ui.variableSearch);if(sy.ui.expandedVariableIds)setExpandedVariableIds(sy.ui.expandedVariableIds);if(sy.ui.selectedVariableNodeId!==undefined)setSelectedVariableNodeId(sy.ui.selectedVariableNodeId);if(sy.ui.collapsedVariableFileGroups)setCollapsedVariableFileGroups(sy.ui.collapsedVariableFileGroups);if(sy.ui.collapsedSourceDirs)setCollapsedSourceDirs(sy.ui.collapsedSourceDirs);if(typeof sy.ui.symbolSearch==="string")setSymbolSearch(sy.ui.symbolSearch);if(typeof sy.ui.includeFunctions==="boolean")setIncludeFunctions(sy.ui.includeFunctions);if(sy.ui.symbolTypeFilter)setSymbolTypeFilter(sy.ui.symbolTypeFilter);}if(sy.recent){if(sy.recent.recentWatchExpressions)setRecentWatchExpressions(sy.recent.recentWatchExpressions);if(sy.recent.recentAddedExpressions)setRecentAddedExpressions(sy.recent.recentAddedExpressions);}}if(ws.stream){if(ws.stream.serial){const s=ws.stream.serial;if(s.portName)setSerialPortName(s.portName);if(s.baudRate)setSerialBaudRate(s.baudRate);if(s.dataBits)setSerialDataBits(s.dataBits);if(s.stopBits)setSerialStopBits(s.stopBits);if(s.parity)setSerialParity(s.parity);if(s.flowControl)setSerialFlowControl(s.flowControl);if(s.decoderMode)setSerialDecoderMode(s.decoderMode);if(s.terminalViewMode)setSerialTerminalViewMode(s.terminalViewMode);if(s.appendNewline)setSerialAppendNewline(s.appendNewline);}if(ws.stream.variables){const restored:Record<string,StreamVariable>={};ws.stream.variables.forEach(v=>{restored[v.key]={key:v.key,varId:v.varId,name:v.name,displayName:v.displayName??v.name,valueType:v.valueType||"float",source:"serial",unit:v.unit,shape:v.shape,lastRaw:null,lastValue:null,lastDisplayValue:"—",lastUpdateMs:null,sampleCount:0};});streamLatestRef.current=restored;setStreamVariables(restored);}}setCurrentWorkspacePath(sp);localStorage.setItem("octolink.currentWorkspacePath",sp);setWorkspaceDirty(false);setDashboardUndoStack([]);setDashboardRedoStack([]);setSelectedWidgetId(null);setSelectedWidgetIds([]);addRecentWorkspace(sp,ws.name||"Imported");workspaceLoadedRef.current=true;applyingWorkspaceRef.current=false;setProfileMessage({type:"success",text:language==="zh"?"工作区已加载":"Workspace loaded"});}else if(parsed?.kind==="octolink.dashboard"){setDashboardCanvas(parsed as DashboardCanvas);setWorkspaceDirty(true);setProfileMessage({type:"info",text:language==="zh"?"已导入旧仪表盘，请另存为工作区":"Legacy dashboard imported. Save as Workspace."});}else{setProfileMessage({type:"error",text:"Unknown file format"});}}catch(e){setProfileMessage({type:"error",text:String(e)});}}
   function newWorkspace(){const ws=createDefaultWorkspace();setWorkspaceName(ws.name);setCurrentWorkspacePath(null);localStorage.removeItem("octolink.currentWorkspacePath");setWorkspaceDirty(false);setElfPath("");setGdbExePath("");setToolchainBinDir("");setOcdExePath("");setOcdScriptsDir("");setOcdMode("split");setWatchVars([]);watchHistoryRef.current={};setChartVersion(v=>v+1);setDashboardCanvas(createDefaultDashboard());setDashboardUndoStack([]);setDashboardRedoStack([]);setSelectedWidgetId(null);setSelectedWidgetIds([]);}
   function addRecentWorkspace(path:string,name:string){const rw={path,name,updatedAt:new Date().toISOString()};setRecentWorkspaces(prev=>{const filtered=prev.filter(r=>r.path!==path);const next=[rw,...filtered].slice(0,10);localStorage.setItem("octolink.recentWorkspaces",JSON.stringify(next));return next;});}
 
@@ -2912,6 +2967,7 @@ function App() {
       if (!raw) return;
       const { ws } = JSON.parse(raw) as { ws: OctoLinkWorkspace; path: string | null; updatedAt: string };
       if (!ws || ws.kind !== "octolink.workspace") return;
+      applyingWorkspaceRef.current = true;
       if (ws.paths) { setElfPath(ws.paths.elfPath||""); setGdbExePath(ws.paths.gdbExePath||""); setToolchainBinDir(ws.paths.toolchainBinDir||""); setOcdExePath(ws.paths.openocdExePath||""); setOcdScriptsDir(ws.paths.openocdScriptsDir||""); }
       if (ws.openocd) { const o=ws.openocd; setOcdMode((o.mode as "custom"|"split")||"split"); setOcdCfgFile(o.cfgFile||""); setInterfaceCfg(o.interfaceCfg||"cmsis-dap.cfg"); setTargetCfg(o.targetCfg||"stm32h7x.cfg"); setAdapterSpeed(o.adapterSpeed||"10000"); setOcdExtraCommands(o.extraCommands||""); setDisableTelnetTcl(o.disableTelnetTcl||false); setDeviceProfile(o.deviceProfile||""); }
       if (ws.watch) { setWatchMode(ws.watch.mode as WatchMode||"gdb_display_poll"); setWatchInterval(ws.watch.intervalMs||500); if(ws.watch.variables&&ws.watch.variables.length>0){const nv:WatchVariable[]=[];const nvis:Record<string,boolean>={};const nconf:Record<string,PlotChannelConfig>={};ws.watch.variables.forEach((vw:any,i:number)=>{const nid=Date.now().toString(36)+Math.random().toString(36).slice(2,6)+i;nv.push({id:nid,expression:vw.expression,value_type:(vw.valueType as WatchVariable["value_type"])||"u32",enabled:vw.enabled!==false,success_count:0,error_count:0});nvis[nid]=vw.plotVisible!==false;nconf[nid]={visible:vw.plotVisible!==false,color:vw.color||CHART_COLORS[i%CHART_COLORS.length],lineWidth:vw.lineWidth||1.5,yMode:vw.yMode||"auto",yMin:vw.yMin,yMax:vw.yMax,yScale:vw.yScale||1};});setWatchVars(nv);setChartVisibleIds(nvis);setPlotChannelConfig(nconf);} }
@@ -2921,6 +2977,8 @@ function App() {
       if (ws.ui) { if(ws.ui.language)setLanguage(ws.ui.language); if(typeof ws.ui.showLogs==="boolean")setShowLogs(ws.ui.showLogs); if(ws.ui.logTab)setLogTab(ws.ui.logTab as "gdb"|"openocd"); if(ws.ui.activeLeftTab)setActiveLeftTab(coerceLeftTab(ws.ui.activeLeftTab)); if(ws.ui.dashboardMode)setDashboardMode(ws.ui.dashboardMode as "classic"|"dashboard"); if(typeof ws.ui.leftPanelWidth==="number"&&typeof ws.ui.rightPanelWidth==="number"&&typeof ws.ui.consoleHeight==="number"){setWorkspaceLayout({leftWidth:ws.ui.leftPanelWidth,rightWidth:ws.ui.rightPanelWidth,consoleHeight:ws.ui.consoleHeight});} }
       if (ws.symbols) { const sy=ws.symbols; if(sy.loadSource)setSymbolLoadSource(sy.loadSource as SymbolLoadSource); if(sy.loadMessage)setSymbolLoadMessage(sy.loadMessage); if(sy.cacheStats)setSymbolCacheStats(sy.cacheStats); if(sy.variables||sy.sourceFiles||sy.typeInfoByExpression||sy.expandedByExpression){symbolCacheRef.current={kind:"octolink.symbol-cache",schemaVersion:1,elfPath:sy.elfPath||ws.paths?.elfPath||"",elfFingerprint:{size:0,modifiedMs:0},createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),source:"workspace",variables:sy.variables||[],sourceFiles:sy.sourceFiles||[],typeInfoByExpression:sy.typeInfoByExpression,expandedByExpression:sy.expandedByExpression};} if(sy.typeInfoByExpression)setSymbolTypeCache(sy.typeInfoByExpression); if(sy.ui){if(sy.ui.selectedSourceFile)setSelectedSourceFile(sy.ui.selectedSourceFile);if(typeof sy.ui.variableSearch==="string")setVariableSearch(sy.ui.variableSearch);if(sy.ui.expandedVariableIds)setExpandedVariableIds(sy.ui.expandedVariableIds);if(sy.ui.selectedVariableNodeId!==undefined)setSelectedVariableNodeId(sy.ui.selectedVariableNodeId);if(sy.ui.collapsedVariableFileGroups)setCollapsedVariableFileGroups(sy.ui.collapsedVariableFileGroups);if(sy.ui.collapsedSourceDirs)setCollapsedSourceDirs(sy.ui.collapsedSourceDirs);if(typeof sy.ui.symbolSearch==="string")setSymbolSearch(sy.ui.symbolSearch);if(typeof sy.ui.includeFunctions==="boolean")setIncludeFunctions(sy.ui.includeFunctions);if(sy.ui.symbolTypeFilter)setSymbolTypeFilter(sy.ui.symbolTypeFilter);} if(sy.recent){if(sy.recent.recentWatchExpressions)setRecentWatchExpressions(sy.recent.recentWatchExpressions);if(sy.recent.recentAddedExpressions)setRecentAddedExpressions(sy.recent.recentAddedExpressions);} }
       if (ws.name) setWorkspaceName(ws.name);
+      workspaceLoadedRef.current = true;
+      applyingWorkspaceRef.current = false;
       setProfileMessage({ type: "info", text: t.restoreWorkspaceCache });
     } catch {}
   }, []); // only on mount
@@ -2938,12 +2996,12 @@ function App() {
   }
 
   // ── Left Tab Rail ─────────────────────────────────────────────────────
-  type LeftWorkbenchTab = "device" | "stream" | "widgets";
+  type LeftWorkbenchTab = "device" | "variables" | "watch" | "widgets" | "stream";
   function coerceLeftTab(tab: unknown): LeftWorkbenchTab {
-    if (tab === "device" || tab === "stream" || tab === "widgets") return tab;
-    if (tab === "variables" || tab === "watch" || tab === "canvas") return "widgets";
+    if (tab === "device" || tab === "variables" || tab === "watch" || tab === "widgets" || tab === "stream") return tab;
+    if (tab === "canvas") return "widgets";
     if (tab === "logs" || tab === "tools" || tab === "settings") return "device";
-    return "widgets";
+    return "device";
   }
   const [activeLeftTab, setActiveLeftTab] = useState<LeftWorkbenchTab>(() => coerceLeftTab(localStorage.getItem("octolink.activeLeftTab")));
   useEffect(() => { localStorage.setItem("octolink.activeLeftTab", activeLeftTab); }, [activeLeftTab]);
@@ -3905,6 +3963,8 @@ function App() {
   const watchHistoryRef = useRef<WatchHistoryMap>({});
   const [chartVisibleIds, setChartVisibleIds] = useState<Record<string, boolean>>({});
   const [plotChannelConfig, setPlotChannelConfig] = useState<Record<string, PlotChannelConfig>>({});
+  const chartVisibleIdsRef=useRef<Record<string,boolean>>({});useEffect(()=>{chartVisibleIdsRef.current=chartVisibleIds;},[chartVisibleIds]);
+  const plotChannelConfigRef=useRef<Record<string,PlotChannelConfig>>({});useEffect(()=>{plotChannelConfigRef.current=plotChannelConfig;},[plotChannelConfig]);
   const [chartWindowSec, setChartWindowSec] = useState(10);
   const [chartMaxPoints] = useState(3000);
   const [chartVersion, setChartVersion] = useState(0);
@@ -3915,7 +3975,7 @@ function App() {
   // ── Dirty tracking ─────────────────────────────────────────────────────
   useEffect(() => {
     if (!profileInitializedRef.current) return;
-    if (applyingProfileRef.current) return;
+    if (applyingProfileRef.current || applyingWorkspaceRef.current) return;
     setProfileDirty(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [elfPath, gdbExePath, toolchainBinDir, ocdMode, ocdExePath, ocdScriptsDir, ocdCfgFile,
@@ -3924,7 +3984,7 @@ function App() {
 
   useEffect(() => {
     if (!profileInitializedRef.current) return;
-    if (applyingProfileRef.current) return;
+    if (applyingProfileRef.current || applyingWorkspaceRef.current) return;
     setProfileDirty(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [watchVars.length, chartVisibleIds, plotChannelConfig]);
@@ -3980,6 +4040,7 @@ function App() {
   // ── Effects ─────────────────────────────────────────────────────────────
 
   useEffect(() => {
+    if (applyingWorkspaceRef.current) return;
     localStorage.setItem("octolink.elfPath", elfPath);
   }, [elfPath]);
 
@@ -5461,6 +5522,46 @@ function App() {
     keywords: string[];
     enabled: boolean;
     run: () => void | Promise<void>;
+    shortcut?: string;
+    preventInInput?: boolean;
+  }
+
+  function isEditableTarget(target: EventTarget | null): boolean {
+    const el = target as HTMLElement | null;
+    if (!el) return false;
+    const tag = el.tagName?.toLowerCase();
+    return tag === "input" || tag === "textarea" || tag === "select" || el.isContentEditable;
+  }
+
+  function normalizeKeyCombo(e: KeyboardEvent): string {
+    const parts: string[] = [];
+    if (e.ctrlKey || e.metaKey) parts.push("Ctrl");
+    if (e.altKey) parts.push("Alt");
+    if (e.shiftKey) parts.push("Shift");
+    let key = e.key;
+    if (key === " ") key = "Space";
+    else if (key.length === 1) key = key.toUpperCase();
+    else if (key.startsWith("Arrow")) key = key.replace("Arrow", "");
+    else key = key[0].toUpperCase() + key.slice(1);
+    parts.push(key);
+    return parts.join("+");
+  }
+
+  function formatShortcut(shortcut: string): string {
+    const isMac = navigator.platform.toLowerCase().includes("mac");
+    return shortcut
+      .replace(/Ctrl/g, isMac ? "⌘" : "Ctrl")
+      .replace(/Shift/g, isMac ? "⇧" : "Shift")
+      .replace(/Alt/g, isMac ? "⌥" : "Alt")
+      .replace(/\+/g, " ");
+  }
+
+  function runCommandAction(action: CommandAction) {
+    if (!action.enabled) return;
+    void Promise.resolve(action.run()).catch((e) => {
+      console.error("[command action failed]", action.id, e);
+      setProfileMessage({ type: "error", text: String(e) });
+    });
   }
 
   function getCommandActions(): CommandAction[] {
@@ -5510,28 +5611,80 @@ function App() {
       { id: "save-dashboard", title: t.saveDashboard, group: "Dashboard", keywords: ["save", "dashboard"], enabled: true, run: saveDashboard },
       { id: "open-dashboard", title: t.openDashboard, group: "Dashboard", keywords: ["open", "dashboard"], enabled: true, run: openDashboard },
       { id: "new-dashboard", title: t.newDashboard, group: "Dashboard", keywords: ["new", "dashboard"], enabled: true, run: newDashboard },
+      // ── Edit commands ──
+      { id: "edit.undo", title: language === "zh" ? "撤销" : "Undo", group: "Edit", keywords: ["undo", "撤销"], enabled: dashboardUndoStack.length > 0, shortcut: "Ctrl+Z", run: undoCanvasChange },
+      { id: "edit.redo", title: language === "zh" ? "重做" : "Redo", group: "Edit", keywords: ["redo", "重做"], enabled: dashboardRedoStack.length > 0, shortcut: "Ctrl+Y", run: redoCanvasChange },
+      { id: "edit.copy", title: language === "zh" ? "复制组件" : "Copy Widget", group: "Edit", keywords: ["copy", "widget", "复制"], enabled: selectedWidgetIds.length > 0, shortcut: "Ctrl+C", run: copySelectedWidgets },
+      { id: "edit.paste", title: language === "zh" ? "粘贴组件" : "Paste Widget", group: "Edit", keywords: ["paste", "widget", "粘贴"], enabled: widgetClipboard.length > 0, shortcut: "Ctrl+V", run: pasteWidgets },
+      { id: "edit.cut", title: language === "zh" ? "剪切组件" : "Cut Widget", group: "Edit", keywords: ["cut", "widget", "剪切"], enabled: selectedWidgetIds.length > 0, shortcut: "Ctrl+X", run: () => { copySelectedWidgets(); deleteSelectedWidgets(); } },
+      { id: "edit.delete", title: language === "zh" ? "删除组件" : "Delete Widget", group: "Edit", keywords: ["delete", "remove", "删除"], enabled: selectedWidgetIds.length > 0, shortcut: "Delete", run: deleteSelectedWidgets },
+      { id: "edit.select-all", title: language === "zh" ? "全选组件" : "Select All Widgets", group: "Edit", keywords: ["select all", "全选"], enabled: dashboardCanvas.widgets.length > 0, shortcut: "Ctrl+A", run: selectAllWidgets },
+      { id: "edit.duplicate", title: language === "zh" ? "复制一份" : "Duplicate Widget", group: "Edit", keywords: ["duplicate", "copy", "复制一份"], enabled: selectedWidgetIds.length > 0, shortcut: "Ctrl+D", run: duplicateSelectedWidgets },
+      // ── Workspace commands ──
+      { id: "workspace.save", title: language === "zh" ? "保存工作区" : "Save Workspace", group: "Workspace", keywords: ["save", "workspace", "保存"], enabled: true, shortcut: "Ctrl+S", run: saveWorkspace },
+      { id: "workspace.open", title: language === "zh" ? "打开工作区" : "Open Workspace", group: "Workspace", keywords: ["open", "workspace", "打开"], enabled: true, shortcut: "Ctrl+O", run: openWorkspace },
+      // ── Tab commands ──
+      { id: "tab.device", title: language === "zh" ? "设备面板" : "Device Panel", group: "View", keywords: ["device", "tab", "设备"], enabled: true, shortcut: "Ctrl+1", run: () => setActiveLeftTab("device") },
+      { id: "tab.variables", title: language === "zh" ? "变量面板" : "Variables Panel", group: "View", keywords: ["variables", "tab", "变量"], enabled: true, shortcut: "Ctrl+2", run: () => setActiveLeftTab("variables") },
+      { id: "tab.watch", title: language === "zh" ? "监视面板" : "Watch Panel", group: "View", keywords: ["watch", "tab", "监视"], enabled: true, shortcut: "Ctrl+3", run: () => setActiveLeftTab("watch") },
+      { id: "tab.widgets", title: language === "zh" ? "组件面板" : "Widgets Panel", group: "View", keywords: ["widgets", "tab", "组件"], enabled: true, shortcut: "Ctrl+4", run: () => setActiveLeftTab("widgets") },
+      { id: "tab.stream", title: language === "zh" ? "串口面板" : "Stream Panel", group: "View", keywords: ["stream", "tab", "串口"], enabled: true, shortcut: "Ctrl+5", run: () => setActiveLeftTab("stream") },
     ];
   }
 
-  // Keyboard shortcut for Command Palette
+  // ── Unified keyboard shortcut handler ───────────────────────────────
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === "k") {
-        e.preventDefault();
-        setCommandPaletteOpen((v) => !v);
-        setCommandQuery("");
-        setCommandSelectedIdx(0);
+      const combo = normalizeKeyCombo(e);
+      const editable = isEditableTarget(e.target);
+
+      // Command Palette: always available
+      if (combo === "Ctrl+K" || combo === "Ctrl+Shift+P") {
+        e.preventDefault(); e.stopPropagation();
+        setCommandPaletteOpen((v) => combo === "Ctrl+K" ? !v : true);
+        setCommandQuery(""); setCommandSelectedIdx(0);
+        return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === "P") {
-        e.preventDefault();
-        setCommandPaletteOpen(true);
-        setCommandQuery("");
-        setCommandSelectedIdx(0);
+
+      // Command Palette open: Escape closes
+      if (commandPaletteOpen && combo === "Escape") {
+        e.preventDefault(); setCommandPaletteOpen(false); return;
       }
+
+      // Ctrl+S: save workspace (always, even in input)
+      if (combo === "Ctrl+S") {
+        e.preventDefault(); e.stopPropagation();
+        void saveWorkspace(); return;
+      }
+
+      // Ctrl+O: open workspace (always, even in input)
+      if (combo === "Ctrl+O") {
+        e.preventDefault(); e.stopPropagation();
+        void openWorkspace(); return;
+      }
+
+      // In editable fields, let browser handle Ctrl+Z/C/V/X/Y/A/D
+      if (editable) return;
+
+      // Backspace -> Delete for widget deletion
+      const normalized = combo === "Backspace" ? "Delete" : combo;
+
+      // Ctrl+Shift+Z -> redo
+      let action = getCommandActions().find((a) => a.shortcut === normalized && a.enabled);
+      if (!action && combo === "Ctrl+Shift+Z") {
+        action = getCommandActions().find((a) => a.id === "edit.redo" && a.enabled);
+      }
+      if (!action) return;
+
+      e.preventDefault(); e.stopPropagation();
+      runCommandAction(action);
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
+
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [commandPaletteOpen, dashboardCanvas, selectedWidgetId, selectedWidgetIds,
+      watchRunning, watchVars, activeLeftTab, ocdStatus, gdbStatus,
+      workspaceDirty, dashboardUndoStack, dashboardRedoStack, widgetClipboard]);
 
   function removeWatch(id: string) {
     setWatchVars((prev) => prev.filter((v) => v.id !== id));
@@ -5552,6 +5705,7 @@ function App() {
   }
   function clearChartHistory() {
     watchHistoryRef.current = {};
+    streamHistoryRef.current = {};
     setSessionMarkers([]);
     setChartVersion((v) => v + 1);
   }
@@ -6165,7 +6319,7 @@ function App() {
                 <button className="menu-dropdown-item" onClick={() => { openDashboard(); setActiveMenu(null); }}>{t.importDashboardOnly||"Import Dashboard Only..."}</button>
                 <button className="menu-dropdown-item" onClick={() => { saveDashboardAs(); setActiveMenu(null); }}>{t.exportDashboardOnly||"Export Dashboard Only..."}</button>
                 <div className="menu-dropdown-divider" />
-                <button className="menu-dropdown-item" onClick={exportWatchDataCsv}>{t.exportWatchDataCsv}</button>
+                <button className="menu-dropdown-item" onClick={() => exportWatchDataCsv()}>{t.exportWatchDataCsv}</button>
                 {recentWorkspaces.length > 0 && <div className="menu-dropdown-divider" />}
                 {recentWorkspaces.length > 0 && <div className="menu-dropdown-label">{t.recentWorkspaces||"Recent Workspaces"}</div>}
                 {recentWorkspaces.slice(0,5).map((rw) => (
@@ -6222,7 +6376,7 @@ function App() {
                 <button className="menu-dropdown-item" onClick={() => { setAgentBridgeOpen(true); setActiveMenu(null); }}>{t.agentBridge}</button>
                 <button className="menu-dropdown-item" onClick={() => { setDevToolsOpen(true); setActiveMenu(null); }}>{t.toggleDevTools}</button>
                 <div className="menu-dropdown-divider" />
-                <button className="menu-dropdown-item" onClick={exportWatchDataCsv}>{t.exportWatchDataCsv}</button>
+                <button className="menu-dropdown-item" onClick={() => exportWatchDataCsv()}>{t.exportWatchDataCsv}</button>
               </div>
             )}
           </div>
@@ -6294,17 +6448,19 @@ function App() {
         </div>
       )}
 
-      <div className="workbench" style={{ gridTemplateColumns: `52px ${workspaceLayout.leftWidth}px 6px minmax(0, 1fr) 6px ${workspaceLayout.rightWidth}px` }}>
+      <div className="workbench" style={{ gridTemplateColumns: `56px ${workspaceLayout.leftWidth}px 6px minmax(0, 1fr) 6px ${workspaceLayout.rightWidth}px` }}>
 
         {/* ════════════ LEFT TAB RAIL ════════════ */}
         <div className="left-tab-rail">
           {([
-            { id: "device" as LeftWorkbenchTab, icon: "⛓", label: t.deviceTab },
-            { id: "widgets" as LeftWorkbenchTab, icon: "◧", label: t.widgetsTab },
-            { id: "stream" as LeftWorkbenchTab, icon: "⌁", label: t.streamTab },
+            { id: "device" as LeftWorkbenchTab, icon: "🔌", label: language === "zh" ? "设备" : "Device", shortcut: "Ctrl+1" },
+            { id: "variables" as LeftWorkbenchTab, icon: "𝑥", label: language === "zh" ? "变量" : "Variables", shortcut: "Ctrl+2" },
+            { id: "watch" as LeftWorkbenchTab, icon: "👁", label: language === "zh" ? "监视" : "Watch", shortcut: "Ctrl+3" },
+            { id: "widgets" as LeftWorkbenchTab, icon: "▦", label: language === "zh" ? "组件" : "Widgets", shortcut: "Ctrl+4" },
+            { id: "stream" as LeftWorkbenchTab, icon: "⇄", label: language === "zh" ? "串口" : "Stream", shortcut: "Ctrl+5" },
           ]).map(tab => (
             <button key={tab.id} className={`left-tab-button${activeLeftTab === tab.id ? " active" : ""}`}
-              onClick={() => setActiveLeftTab(tab.id)} title={tab.label}>
+              onClick={() => setActiveLeftTab(tab.id)} title={`${tab.label} (${formatShortcut(tab.shortcut)})`}>
               <span className="left-tab-icon">{tab.icon}</span>
             </button>
           ))}
@@ -6312,7 +6468,10 @@ function App() {
 
         {/* ════════════ ACTIVE SIDE PANEL ════════════ */}
         <aside className="active-side-panel">
-          <div className="side-panel-header"><span className="side-panel-title">{({device:t.deviceTab,stream:t.streamTab,widgets:t.widgetsTab})[activeLeftTab]}</span></div>
+          <div className="side-panel-header">
+            <span className="side-panel-title">{({device:t.deviceTab,variables:language==="zh"?"变量":"Variables",watch:language==="zh"?"监视":"Watch",widgets:t.widgetsTab,stream:t.streamTab})[activeLeftTab]}</span>
+            <span className="side-panel-subtitle">{({device:language==="zh"?"连接、路径、状态":"Connect, Paths, Status",variables:language==="zh"?"ELF 变量树与符号":"ELF Variable Tree & Symbols",watch:language==="zh"?"监视表达式与采样":"Watch Expressions & Sampling",widgets:language==="zh"?"仪表盘组件配置":"Dashboard Widget Config",stream:language==="zh"?"串口数据流":"Serial Data Stream"})[activeLeftTab]}</span>
+          </div>
           <div className="side-panel-body">
 
           {activeLeftTab === "device" && (<>
@@ -6322,9 +6481,7 @@ function App() {
             <h3 className="panel-title">{t.connectToDevice}</h3>
 
             {/* ELF File */}
-            <label className="panel-label">
-              <span>{t.elfPath}</span>
-            </label>
+            <label className="panel-label"><span>{t.elfPath}</span></label>
             <div className="path-input-row">
               <input type="text" value={elfPath} onChange={(e) => setElfPath(e.target.value)} placeholder="path/to/file.elf" />
               <button className="browse-button" onClick={() => pickFile(setElfPath, [{ name: "ELF", extensions: ["elf", "axf", "out"] }])}>{t.browse}</button>
@@ -6336,84 +6493,75 @@ function App() {
               setDeviceProfile(e.target.value);
               const p = DEVICE_PROFILES[e.target.value];
               if (p) { setOcdMode(p.ocdMode); if (p.interfaceCfg) setInterfaceCfg(p.interfaceCfg); if (p.targetCfg) setTargetCfg(p.targetCfg); if (p.adapterSpeed) setAdapterSpeed(p.adapterSpeed); if (p.cfgFile) setOcdCfgFile(p.cfgFile); }
-            }} style={{ marginBottom: 8 }}>
+            }}>
               {Object.entries(DEVICE_PROFILES).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
             </select>
-
-            {/* CFG File (custom mode) or split summary */}
-            {ocdMode === "custom" ? (
-              <>
-                <label className="panel-label"><span>{t.ocdCfgFile}</span></label>
-                <div className="path-input-row compact">
-                  <input type="text" value={ocdCfgFile} onChange={(e) => setOcdCfgFile(e.target.value)} className="path-preview" />
-                  <button className="browse-button" onClick={() => pickFile(setOcdCfgFile, [{ name: "OpenOCD Config", extensions: ["cfg"] }])}>{t.browse}</button>
-                </div>
-              </>
-            ) : (
-              <div className="split-summary">
-                <span className="mono" style={{ fontSize: "0.72em", color: "var(--muted)" }}>{t.interfaceCfg}: {interfaceCfg} · {t.targetCfg}: {targetCfg} · {t.adapterSpeed}: {adapterSpeed}</span>
-              </div>
-            )}
-
-            {/* CFG summary */}
-            <div className="preview-box" style={{ marginBottom: 8 }}>{previewCommand()}</div>
 
             {/* Status chips */}
             <div className="status-chips">
               <span className={ocdStatus.running ? (ocdStatus.gdb_server_ready ? "badge badge-ok" : "badge badge-stale") : "badge badge-neutral"}>
-                {t.openocd}: {ocdStatus.running ? (ocdStatus.gdb_server_ready ? t.ready : t.starting) : t.stopped}
+                OCD: {ocdStatus.running ? (ocdStatus.gdb_server_ready ? t.ready : t.starting) : t.stopped}
               </span>
               <span className={gdbStatus.running ? (gdbStatus.connected_to_target ? "badge badge-ok" : "badge badge-stale") : "badge badge-neutral"}>
-                {t.gdb}: {gdbStatus.running ? (gdbStatus.connected_to_target ? t.connected : t.running) : t.stopped}
+                GDB: {gdbStatus.running ? (gdbStatus.connected_to_target ? t.connected : t.running) : t.stopped}
               </span>
               <span className={gdbStatus.target_state === "running" ? "badge badge-accent" : gdbStatus.target_state === "stopped" ? "badge badge-ok" : "badge badge-neutral"}>
-                {t.target}: {gdbStatus.target_state === "running" ? t.running : gdbStatus.target_state === "stopped" ? t.stopped : t.unknown}
+                {gdbStatus.target_state === "running" ? t.running : gdbStatus.target_state === "stopped" ? t.stopped : "—"}
               </span>
             </div>
 
-            {/* Connect / Disconnect button */}
+            {/* Connect / Disconnect */}
             <button
               className={isDeviceConnected ? "disconnect-device-button" : "connect-button"}
               disabled={connectLoading || disconnectLoading}
               onClick={isDeviceConnected ? disconnectDevice : connectToDevice}
             >
-              {connectLoading ? connectStep || "..."
-                : disconnectLoading ? t.disconnecting
-                : isDeviceConnected ? t.disconnect
-                : t.connectToDevice}
+              {connectLoading ? connectStep || "..." : disconnectLoading ? t.disconnecting : isDeviceConnected ? t.disconnect : t.connectToDevice}
             </button>
             {connectError && <p className="error">{connectError}</p>}
 
-            {/* Manual Controls */}
+            {/* Advanced: OpenOCD config + Manual Controls */}
             <div className="panel-divider" />
             <div className="collapsible-header" onClick={() => setShowManualControls(!showManualControls)}>
-              <span className="arrow">{showManualControls ? "▼" : "▶"}</span> {t.manualControls}
+              <span className="arrow">{showManualControls ? "▼" : "▶"}</span> {language === "zh" ? "高级配置与手动控制" : "Advanced Config & Manual Controls"}
             </div>
-            {showManualControls && (
-              <>
-                <div className="button-row" style={{ marginTop: 6 }}>
-                  <button onClick={startOpenOcd} disabled={ocdLoading || ocdStatus.running} className="btn-sm">{t.startOpenOcd}</button>
-                  <button onClick={stopOpenOcd} disabled={ocdLoading || !ocdStatus.running} className="btn-sm btn-secondary">{t.stopOpenOcd}</button>
-                  <button onClick={killAllOpenOcd} className="btn-sm btn-danger">{t.killAll}</button>
+            {showManualControls && (<>
+              {ocdMode === "custom" ? (
+                <>
+                  <label className="panel-label"><span>{t.ocdCfgFile}</span></label>
+                  <div className="path-input-row compact">
+                    <input type="text" value={ocdCfgFile} onChange={(e) => setOcdCfgFile(e.target.value)} className="path-preview" />
+                    <button className="browse-button" onClick={() => pickFile(setOcdCfgFile, [{ name: "OpenOCD Config", extensions: ["cfg"] }])}>{t.browse}</button>
+                  </div>
+                </>
+              ) : (
+                <div className="split-summary">
+                  <span className="mono" style={{ fontSize: "0.72em", color: "var(--muted)" }}>{interfaceCfg} · {targetCfg} · {adapterSpeed}</span>
                 </div>
-                <div className="button-row">
-                  <button onClick={startGdb} disabled={gdbLoading || gdbStatus.running} className="btn-sm">{t.startGdb}</button>
-                  <button onClick={stopGdb} disabled={gdbLoading || !gdbStatus.running} className="btn-sm btn-secondary">{t.stopGdb}</button>
-                  <button onClick={connectToOpenOcd} disabled={!gdbStatus.running} className="btn-sm btn-accent">{t.connect}</button>
-                </div>
-                <div className="button-row">
-                  <button onClick={continueTarget} disabled={!gdbStatus.running} className="btn-sm">{t.continue_}</button>
-                  <button onClick={interruptTarget} disabled={!gdbStatus.running} className="btn-sm">{t.interrupt}</button>
-                  <button onClick={resetHaltTarget} disabled={!gdbStatus.running} className="btn-sm">{t.resetHalt}</button>
-                  <button onClick={resetRunTarget} disabled={!gdbStatus.running} className="btn-sm">{t.resetRun}</button>
-                </div>
-                {ocdError && <p className="error" style={{ fontSize: "0.75em" }}>{ocdError}</p>}
-                {gdbError && <p className="error" style={{ fontSize: "0.75em" }}>{gdbError}</p>}
-              </>
-            )}
+              )}
+              <div className="preview-box">{previewCommand()}</div>
+              <div className="button-row" style={{ marginTop: 6 }}>
+                <button onClick={startOpenOcd} disabled={ocdLoading || ocdStatus.running} className="btn-sm">{t.startOpenOcd}</button>
+                <button onClick={stopOpenOcd} disabled={ocdLoading || !ocdStatus.running} className="btn-sm btn-secondary">{t.stopOpenOcd}</button>
+                <button onClick={killAllOpenOcd} className="btn-sm btn-danger">{t.killAll}</button>
+              </div>
+              <div className="button-row">
+                <button onClick={startGdb} disabled={gdbLoading || gdbStatus.running} className="btn-sm">{t.startGdb}</button>
+                <button onClick={stopGdb} disabled={gdbLoading || !gdbStatus.running} className="btn-sm btn-secondary">{t.stopGdb}</button>
+                <button onClick={connectToOpenOcd} disabled={!gdbStatus.running} className="btn-sm btn-accent">{t.connect}</button>
+              </div>
+              <div className="button-row">
+                <button onClick={continueTarget} disabled={!gdbStatus.running} className="btn-sm">{t.continue_}</button>
+                <button onClick={interruptTarget} disabled={!gdbStatus.running} className="btn-sm">{t.interrupt}</button>
+                <button onClick={resetHaltTarget} disabled={!gdbStatus.running} className="btn-sm">{t.resetHalt}</button>
+                <button onClick={resetRunTarget} disabled={!gdbStatus.running} className="btn-sm">{t.resetRun}</button>
+              </div>
+              {ocdError && <p className="error" style={{ fontSize: "0.75em" }}>{ocdError}</p>}
+              {gdbError && <p className="error" style={{ fontSize: "0.75em" }}>{gdbError}</p>}
+            </>)}
           </div>
           </>)}
-          {activeLeftTab === "device" && (<>
+          {activeLeftTab === "watch" && (<>
 
           {/* ── Add Watch ───────────────────────────────────── */}
           <div className="panel">
@@ -6644,7 +6792,7 @@ function App() {
             {lastPollElapsed != null && <div className="inspector-row"><span className="label">{t.elapsed}</span><span>{lastPollElapsed}ms</span></div>}
           </div>
           </>)}
-          {activeLeftTab === "device" && (<>
+          {activeLeftTab === "variables" && (<>
             <div className="panel"><h3 className="panel-title">{t.variablesTab}</h3>
               <div className="panel-row"><button className="btn-sm btn-accent" style={{flex:1}} onClick={() => { setVariablePickerOpen(true); if (variableTree.length === 0 && gdbStatus.running) loadGlobalVariables(); }}>{t.variablePicker}</button></div>
               <div className="panel-row"><button className="btn-sm btn-secondary" style={{flex:1}} onClick={() => { setSymbolBrowserOpen(true); if (symbols.length === 0) loadElfSymbols(); }}>{t.symbolBrowser}</button></div>
@@ -6807,7 +6955,7 @@ function App() {
                 <button className="btn-sm btn-secondary" onClick={()=>setAgentBridgeOpen(true)}>{t.agentBridge}</button>
                 <button className="btn-sm btn-secondary" onClick={()=>setDevToolsOpen(true)}>{t.developerTools}</button>
                 <button className="btn-sm btn-secondary" onClick={()=>setCommandPaletteOpen(true)}>{t.commandPalette}</button>
-                <button className="btn-sm btn-secondary" onClick={exportWatchDataCsv}>{t.exportWatchDataCsv}</button>
+                <button className="btn-sm btn-secondary" onClick={() => exportWatchDataCsv()}>{t.exportWatchDataCsv}</button>
               </div>
             </div>
           </>)}
@@ -6925,6 +7073,8 @@ function App() {
                   <button onClick={stopWatchPolling} className="btn-sm btn-danger">{t.stopWatch}</button>
                 )}
                 <button onClick={clearChartHistory} className="btn-sm btn-secondary">{t.clearHistory}</button>
+                <button onClick={() => exportWatchDataCsv("wide")} className="btn-sm btn-secondary">{t.exportCsvWide}</button>
+                <button onClick={() => exportWatchDataCsv("long")} className="btn-sm btn-secondary">{t.exportCsvLong}</button>
               </div>
             </div>
 
@@ -7900,7 +8050,10 @@ function App() {
                             <span className="command-palette-title">{a.title}</span>
                             {a.subtitle && <span className="command-palette-subtitle">{a.subtitle}</span>}
                           </div>
-                          <span className="command-palette-tag">{group}</span>
+                          <div className="command-palette-meta">
+                            {a.shortcut && <span className="command-shortcut">{formatShortcut(a.shortcut)}</span>}
+                            <span className="command-palette-tag">{group}</span>
+                          </div>
                         </div>
                       );
                     })}

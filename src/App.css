@@ -192,14 +192,14 @@ body { margin: 0; overflow: hidden; background: var(--bg); }
   flex: 1;
   height: calc(100vh - 48px);
   display: grid;
-  grid-template-columns: 52px 300px 6px minmax(0, 1fr) 6px 320px;
+  grid-template-columns: 56px 300px 6px minmax(0, 1fr) 6px 320px;
   gap: 0;
   padding: 8px;
   overflow: hidden;
   min-height: 0;
 }
 
-/* ── Left Tab Rail ─────────────────────────────────────────────────────── */
+/* ── Left Tab Rail (icon-only activity bar) ──────────────────────────── */
 
 .left-tab-rail {
   background: var(--surface);
@@ -211,6 +211,7 @@ body { margin: 0; overflow: hidden; background: var(--bg); }
   padding: 8px 4px;
   gap: 4px;
   overflow-y: auto;
+  overflow-x: hidden;
 }
 .left-tab-button {
   width: 40px;
@@ -222,11 +223,25 @@ body { margin: 0; overflow: hidden; background: var(--bg); }
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: background 0.15s;
+  transition: background 0.15s, color 0.15s;
   color: var(--muted);
+  position: relative;
 }
 .left-tab-button:hover { background: var(--surface-2); color: var(--text); }
-.left-tab-button.active { background: var(--accent-bg); color: var(--accent); }
+.left-tab-button.active {
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+.left-tab-button.active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
+}
 .left-tab-icon { font-size: 1.2em; }
 
 /* ── Workspace Resizers ─────────────────────────────────────────────────── */
@@ -1478,6 +1493,7 @@ input[type="checkbox"] {
 .path-preview {
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .split-summary {
@@ -2377,6 +2393,24 @@ input[type="checkbox"] {
   flex-shrink: 0;
 }
 
+.command-palette-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.command-shortcut {
+  font-size: 0.68em;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text-soft);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  white-space: nowrap;
+}
+
 .command-palette-footer {
   border-top: 1px solid var(--border);
   padding: 8px 16px;
@@ -2761,22 +2795,38 @@ body.octolink-widget-dragging * { cursor: grabbing !important; }
   display: flex;
   flex-direction: column;
   min-width: 0;
+  max-width: 100%;
   min-height: 0;
   overflow: hidden;
   background: var(--surface-2);
 }
 .side-panel-header {
-  padding: 8px 12px;
+  padding: 10px 12px;
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
-  font-weight: 600;
-  font-size: 0.85em;
+}
+.side-panel-title {
+  font-weight: 700;
+  font-size: 0.88em;
   color: var(--text);
+  display: block;
+}
+.side-panel-subtitle {
+  font-size: 0.72em;
+  color: var(--muted);
+  margin-top: 2px;
+  display: block;
 }
 .side-panel-body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
+}
+.side-panel-body input[type="text"],
+.side-panel-body select {
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 /* ── Z-index fixes ────────────────────────────────────────────────────── */
