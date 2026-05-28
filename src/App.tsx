@@ -276,7 +276,7 @@ interface DashboardCanvas {
 
 interface WorkspaceSymbolsState {
   elfPath?: string;
-  loadSource?: "none"|"cache"|"offline-gdb"|"runtime-gdb"|"fallback-runtime"|"nm-fallback"|"error"|"workspace";
+  loadSource?: "none"|"cache"|"offline-gdb"|"offline-gdb+nm"|"runtime-gdb"|"fallback-runtime"|"nm-fallback"|"error"|"workspace";
   loadMessage?: string;
   cacheStats?: { variables: number; typeInfo: number; expanded: number };
 
@@ -429,6 +429,21 @@ interface PlotChannelConfig {
   yMin?: number;
   yMax?: number;
   yScale: number;
+}
+
+// ── Classic Plot Source Mode ─────────────────────────────────────────────
+
+type ClassicPlotSourceMode = "gdb" | "stream" | "mixed";
+
+// ── Toast system types ───────────────────────────────────────────────────
+
+interface AppToast {
+  id: string;
+  type: "info" | "success" | "warning" | "error";
+  title: string;
+  message?: string;
+  createdAt: number;
+  timeoutMs?: number;
 }
 
 interface OctoLinkProfile {
@@ -1751,10 +1766,10 @@ function App() {
       cancel: "取消", dashboardOnly: "仅仪表盘",
       importDashboardOnly: "仅导入仪表盘...", exportDashboardOnly: "仅导出仪表盘...",
       workspacePrimaryHint: "工作区 JSON 是主配置，仪表盘 JSON 仅用于画布迁移。",
-      xMode: "X 轴模式", autoFit: "智能适配", rollingWindow: "滚动窗口", fullHistory: "全部历史",
+      xMode: "X 轴模式", autoFit: "智能适配", rollingWindow: "滚动窗口", fullHistory: "保留历史",
       autoFitHint: "智能适配：历史较短时自动填满视野，历史较长时滚动显示",
       rollingHint: "滚动窗口：始终显示最近 N 秒",
-      fullHistoryHint: "全部历史：显示当前全部采样历史",
+      fullHistoryHint: "保留历史：显示全部保留的采样历史",
       timeWindowOnlyRolling: "仅滚动窗口模式有效",
       xAutoFitDisabledHint: "智能适配模式下由数据范围自动决定 X 轴",
       yAutoDisabledHint: "自动 Y 轴开启时由数据范围自动决定 Y 轴",
@@ -2123,10 +2138,10 @@ function App() {
       cancel: "Cancel", dashboardOnly: "Dashboard Only",
       importDashboardOnly: "Import Dashboard Only...", exportDashboardOnly: "Export Dashboard Only...",
       workspacePrimaryHint: "Workspace JSON is the primary config; Dashboard JSON is canvas-only.",
-      xMode: "X Mode", autoFit: "Auto Fit", rollingWindow: "Rolling", fullHistory: "Full History",
+      xMode: "X Mode", autoFit: "Auto Fit", rollingWindow: "Rolling", fullHistory: "Retained History",
       autoFitHint: "Auto Fit: fit short history, roll when history exceeds window",
       rollingHint: "Rolling: always show latest N seconds",
-      fullHistoryHint: "Full History: show all recorded samples",
+      fullHistoryHint: "Retained History: show all retained samples",
       timeWindowOnlyRolling: "Rolling mode only",
       xAutoFitDisabledHint: "Auto Fit: X axis determined by data range",
       yAutoDisabledHint: "Auto Y: Y axis determined by data range",
@@ -2940,8 +2955,10 @@ function App() {
       const finalPath = selectedPath.toLowerCase().endsWith(".csv") ? selectedPath : `${selectedPath}.csv`;
       await invoke("write_text_file", { path: finalPath, contents: csv });
       setProfileMessage({ type: "success", text: t.csvExported });
+      pushToast("success", t.csvExported, finalPath);
     } catch (e) {
       setProfileMessage({ type: "error", text: String(e) });
+      pushToast("error", language === "zh" ? "CSV 导出失败" : "CSV export failed", String(e));
     }
   }
 
@@ -2961,6 +2978,32 @@ function App() {
   });
   useEffect(() => { localStorage.setItem("octolink.plotXZoom", String(plotXZoom)); }, [plotXZoom]);
   const [plotXPan, setPlotXPan] = useState(1); // kept for compat, not used in UI
+
+  // ── Classic Plot Source Mode ─────────────────────────────────────────────
+  const [classicPlotSourceMode, setClassicPlotSourceMode] = useState<ClassicPlotSourceMode>(() => {
+    const saved = localStorage.getItem("octolink.classicPlotSourceMode");
+    return saved === "stream" || saved === "mixed" ? saved : "gdb";
+  });
+  useEffect(() => { localStorage.setItem("octolink.classicPlotSourceMode", classicPlotSourceMode); }, [classicPlotSourceMode]);
+
+  // ── Cursor measurement (PID tuning) ─────────────────────────────────────
+  const [cursorA, setCursorA] = useState<{ t: number; y: number } | null>(null);
+  const [cursorB, setCursorB] = useState<{ t: number; y: number } | null>(null);
+  const [cursorPhase, setCursorPhase] = useState<"none" | "a" | "b">("none");
+  const [freezeViewport, setFreezeViewport] = useState(false);
+
+  // ── Toast notification system ────────────────────────────────────────────
+  const [toasts, setToasts] = useState<AppToast[]>([]);
+  const toastCounterRef = useRef(0);
+  function pushToast(type: AppToast["type"], title: string, message?: string, timeoutMs?: number) {
+    const id = `toast-${++toastCounterRef.current}-${Date.now()}`;
+    const defaults: Record<AppToast["type"], number> = { info: 4500, success: 4000, warning: 6000, error: 8000 };
+    const toast: AppToast = { id, type, title, message, createdAt: Date.now(), timeoutMs: timeoutMs ?? defaults[type] };
+    setToasts((prev) => [...prev.slice(-3), toast]);
+    setTimeout(() => dismissToast(id), toast.timeoutMs);
+    return id;
+  }
+  function dismissToast(id: string) { setToasts((prev) => prev.filter((t) => t.id !== id)); }
 
   // ── Developer Tools modal ────────────────────────────────────────────────
   const [devToolsOpen, setDevToolsOpen] = useState(false);
@@ -3134,9 +3177,9 @@ function App() {
   function buildWorkspaceFromState(): OctoLinkWorkspace { return { kind:"octolink.workspace",schemaVersion:1,name:workspaceName,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),paths:{elfPath,gdbExePath,toolchainBinDir,openocdExePath:ocdExePath,openocdScriptsDir:ocdScriptsDir},openocd:{mode:ocdMode,cfgFile:ocdCfgFile,interfaceCfg,targetCfg,adapterSpeed,extraCommands:ocdExtraCommands,disableTelnetTcl,deviceProfile},watch:{mode:watchMode,intervalMs:watchInterval,variables:watchVars.map(v=>({expression:v.expression,valueType:v.value_type,enabled:v.enabled,plotVisible:chartVisibleIds[v.id]===true,color:plotChannelConfig[v.id]?.color,lineWidth:plotChannelConfig[v.id]?.lineWidth,yMode:plotChannelConfig[v.id]?.yMode,yMin:plotChannelConfig[v.id]?.yMin,yMax:plotChannelConfig[v.id]?.yMax,yScale:plotChannelConfig[v.id]?.yScale}))},plot:{windowSec:chartWindowSec,yZoom:chartYZoom,autoScaleY,yScaleMode:plotYScaleMode,xMode:plotXMode,xZoom:plotXZoom,xPan:plotXPan},dashboard:dashboardCanvas,stream:{serial:{portName:serialPortName,baudRate:serialBaudRate,dataBits:serialDataBits,stopBits:serialStopBits,parity:serialParity,flowControl:serialFlowControl,decoderMode:serialDecoderMode,terminalViewMode:serialTerminalViewMode,appendNewline:serialAppendNewline},variables:Object.values(streamLatestRef.current).map(sv=>({key:sv.key,varId:sv.varId,name:sv.name,displayName:sv.displayName,valueType:sv.valueType,unit:sv.unit,shape:sv.shape}))},symbols:{elfPath,loadSource:symbolLoadSource,loadMessage:symbolLoadMessage,cacheStats:symbolCacheStats,variables:symbolCacheRef.current?.variables,sourceFiles:symbolCacheRef.current?.sourceFiles,typeInfoByExpression:symbolCacheRef.current?.typeInfoByExpression,expandedByExpression:symbolCacheRef.current?.expandedByExpression,ui:{selectedSourceFile,variableSearch,expandedVariableIds,selectedVariableNodeId,collapsedVariableFileGroups,collapsedSourceDirs,symbolSearch,includeFunctions,symbolTypeFilter},recent:{recentWatchExpressions,recentAddedExpressions}},ui:{language,showLogs,logTab,activeLeftTab,dashboardMode,leftPanelWidth:workspaceLayout.leftWidth,rightPanelWidth:workspaceLayout.rightWidth,consoleHeight:workspaceLayout.consoleHeight} }; }
   async function writeWorkspaceToPath(path:string,ws:OctoLinkWorkspace){await invoke("write_text_file",{path,contents:JSON.stringify(ws,null,2)});setWorkspaceDirty(false);addRecentWorkspace(path,ws.name);}
   function createDefaultWorkspace():OctoLinkWorkspace{return{kind:"octolink.workspace",schemaVersion:1,name:"Untitled Workspace",createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),paths:{elfPath:"",gdbExePath:"",toolchainBinDir:"",openocdExePath:"",openocdScriptsDir:""},openocd:{mode:"split",cfgFile:"",interfaceCfg:"cmsis-dap.cfg",targetCfg:"stm32h7x.cfg",adapterSpeed:"10000",extraCommands:"",disableTelnetTcl:false,deviceProfile:"stm32h743"},watch:{mode:"gdb_display_poll",intervalMs:500,variables:[]},plot:{windowSec:10,yZoom:1,autoScaleY:true,yScaleMode:"stacked",xMode:"auto_fit",xZoom:1},dashboard:createDefaultDashboard(),ui:{language:"zh",showLogs:true,logTab:"gdb"}};}
-  async function saveWorkspace(){if(!currentWorkspacePath){await saveWorkspaceAs();return;}const ws=buildWorkspaceFromState();await writeWorkspaceToPath(currentWorkspacePath,ws);setProfileMessage({type:"success",text:language==="zh"?"工作区已保存":"Workspace saved"});}
+  async function saveWorkspace(){if(!currentWorkspacePath){await saveWorkspaceAs();return;}const ws=buildWorkspaceFromState();await writeWorkspaceToPath(currentWorkspacePath,ws);setProfileMessage({type:"success",text:language==="zh"?"工作区已保存":"Workspace saved"});pushToast("success",language==="zh"?"工作区已保存":"Workspace saved",ws.name);}
   async function saveWorkspaceAs(){try{const ws=buildWorkspaceFromState();const dn=`${sanitizeFileName(ws.name)}.octolink.json`;const sp=await save({title:language==="zh"?"工作区另存为":"Save Workspace As",defaultPath:dn,filters:[{name:"OctoLink Workspace",extensions:["octolink.json"]}]})as string|null;if(!sp)return;await writeWorkspaceToPath(sp,ws);setCurrentWorkspacePath(sp);localStorage.setItem("octolink.currentWorkspacePath",sp);setProfileMessage({type:"success",text:language==="zh"?"工作区已保存":"Workspace saved"});}catch(e){setProfileMessage({type:"error",text:String(e)});}}
-  async function openWorkspace(){try{const sp=await open({title:language==="zh"?"打开工作区":"Open Workspace",filters:[{name:"OctoLink Workspace",extensions:["octolink.json","json"]}]})as string|null;if(!sp)return;const text=await invoke<string>("read_text_file",{path:sp});const parsed=JSON.parse(text);if(parsed?.kind==="octolink.workspace"){applyingWorkspaceRef.current=true;const ws=parsed as OctoLinkWorkspace;setWorkspaceName(ws.name||"Imported");if(ws.paths){setElfPath(ws.paths.elfPath||"");setGdbExePath(ws.paths.gdbExePath||"");setToolchainBinDir(ws.paths.toolchainBinDir||"");setOcdExePath(ws.paths.openocdExePath||"");setOcdScriptsDir(ws.paths.openocdScriptsDir||"");}if(ws.openocd){const o=ws.openocd;setOcdMode((o.mode as "custom"|"split")||"split");setOcdCfgFile(o.cfgFile||"");setInterfaceCfg(o.interfaceCfg||"cmsis-dap.cfg");setTargetCfg(o.targetCfg||"stm32h7x.cfg");setAdapterSpeed(o.adapterSpeed||"10000");setOcdExtraCommands(o.extraCommands||"");setDisableTelnetTcl(o.disableTelnetTcl||false);setDeviceProfile(o.deviceProfile||"");}if(ws.watch){setWatchMode(ws.watch.mode as WatchMode||"gdb_display_poll");setWatchInterval(ws.watch.intervalMs||500);if(ws.watch.variables&&ws.watch.variables.length>0){const newVars:WatchVariable[]=[];const newVis:Record<string,boolean>={};const newConf:Record<string,PlotChannelConfig>={};ws.watch.variables.forEach((vw:any,i:number)=>{const nid=Date.now().toString(36)+Math.random().toString(36).slice(2,6)+i;newVars.push({id:nid,expression:vw.expression,value_type:(vw.valueType as WatchVariable["value_type"])||"u32",enabled:vw.enabled!==false,success_count:0,error_count:0});newVis[nid]=vw.plotVisible!==false;newConf[nid]={visible:vw.plotVisible!==false,color:vw.color||CHART_COLORS[i%CHART_COLORS.length],lineWidth:vw.lineWidth||1.5,yMode:vw.yMode||"auto",yMin:vw.yMin,yMax:vw.yMax,yScale:vw.yScale||1};});setWatchVars(newVars);setChartVisibleIds(newVis);setPlotChannelConfig(newConf);}}if(ws.plot){setChartWindowSec(ws.plot.windowSec||10);setChartYZoom(ws.plot.yZoom||1);setAutoScaleY(ws.plot.autoScaleY!==false);if(ws.plot.yScaleMode)setPlotYScaleMode(ws.plot.yScaleMode as PlotYScaleMode);if(ws.plot.xMode)setPlotXMode(ws.plot.xMode as PlotXMode);if(typeof ws.plot.xZoom==="number")setPlotXZoom(ws.plot.xZoom);setChartVersion(v=>v+1);}if(ws.dashboard){setDashboardCanvas(ws.dashboard);setDashboardUndoStack([]);setDashboardRedoStack([]);}if(ws.ui){if(ws.ui.language)setLanguage(ws.ui.language);if(typeof ws.ui.showLogs==="boolean")setShowLogs(ws.ui.showLogs);if(ws.ui.logTab)setLogTab(ws.ui.logTab as "gdb"|"openocd");if(ws.ui.activeLeftTab)setActiveLeftTab(coerceLeftTab(ws.ui.activeLeftTab));if(ws.ui.dashboardMode)setDashboardMode(ws.ui.dashboardMode as "classic"|"dashboard");if(typeof ws.ui.leftPanelWidth==="number"&&typeof ws.ui.rightPanelWidth==="number"&&typeof ws.ui.consoleHeight==="number"){setWorkspaceLayout({leftWidth:ws.ui.leftPanelWidth,rightWidth:ws.ui.rightPanelWidth,consoleHeight:ws.ui.consoleHeight});}}if(ws.symbols){const sy=ws.symbols;if(sy.loadSource)setSymbolLoadSource(sy.loadSource as SymbolLoadSource);if(sy.loadMessage)setSymbolLoadMessage(sy.loadMessage);if(sy.cacheStats)setSymbolCacheStats(sy.cacheStats);if(sy.variables||sy.sourceFiles||sy.typeInfoByExpression||sy.expandedByExpression){symbolCacheRef.current={kind:"octolink.symbol-cache",schemaVersion:1,elfPath:sy.elfPath||ws.paths?.elfPath||"",elfFingerprint:{size:0,modifiedMs:0},createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),source:"workspace",variables:sy.variables||[],sourceFiles:sy.sourceFiles||[],typeInfoByExpression:sy.typeInfoByExpression,expandedByExpression:sy.expandedByExpression};if(sy.variables)setSymbolCacheStats(prev=>({...prev,variables:sy.variables!.length}));if(sy.typeInfoByExpression)setSymbolCacheStats(prev=>({...prev,typeInfo:Object.keys(sy.typeInfoByExpression!).length}));if(sy.expandedByExpression)setSymbolCacheStats(prev=>({...prev,expanded:Object.keys(sy.expandedByExpression!).length}));}if(sy.typeInfoByExpression)setSymbolTypeCache(sy.typeInfoByExpression);if(sy.ui){if(sy.ui.selectedSourceFile)setSelectedSourceFile(sy.ui.selectedSourceFile);if(typeof sy.ui.variableSearch==="string")setVariableSearch(sy.ui.variableSearch);if(sy.ui.expandedVariableIds)setExpandedVariableIds(sy.ui.expandedVariableIds);if(sy.ui.selectedVariableNodeId!==undefined)setSelectedVariableNodeId(sy.ui.selectedVariableNodeId);if(sy.ui.collapsedVariableFileGroups)setCollapsedVariableFileGroups(sy.ui.collapsedVariableFileGroups);if(sy.ui.collapsedSourceDirs)setCollapsedSourceDirs(sy.ui.collapsedSourceDirs);if(typeof sy.ui.symbolSearch==="string")setSymbolSearch(sy.ui.symbolSearch);if(typeof sy.ui.includeFunctions==="boolean")setIncludeFunctions(sy.ui.includeFunctions);if(sy.ui.symbolTypeFilter)setSymbolTypeFilter(sy.ui.symbolTypeFilter);}if(sy.recent){if(sy.recent.recentWatchExpressions)setRecentWatchExpressions(sy.recent.recentWatchExpressions);if(sy.recent.recentAddedExpressions)setRecentAddedExpressions(sy.recent.recentAddedExpressions);}}if(ws.stream){if(ws.stream.serial){const s=ws.stream.serial;if(s.portName)setSerialPortName(s.portName);if(s.baudRate)setSerialBaudRate(s.baudRate);if(s.dataBits)setSerialDataBits(s.dataBits);if(s.stopBits)setSerialStopBits(s.stopBits);if(s.parity)setSerialParity(s.parity);if(s.flowControl)setSerialFlowControl(s.flowControl);if(s.decoderMode)setSerialDecoderMode(s.decoderMode);if(s.terminalViewMode)setSerialTerminalViewMode(s.terminalViewMode);if(s.appendNewline)setSerialAppendNewline(s.appendNewline);}if(ws.stream.variables){const restored:Record<string,StreamVariable>={};ws.stream.variables.forEach(v=>{restored[v.key]={key:v.key,varId:v.varId,name:v.name,displayName:v.displayName??v.name,valueType:v.valueType||"float",source:"serial",unit:v.unit,shape:v.shape,lastRaw:null,lastValue:null,lastDisplayValue:"—",lastUpdateMs:null,sampleCount:0};});streamLatestRef.current=restored;setStreamVariables(restored);}}setCurrentWorkspacePath(sp);localStorage.setItem("octolink.currentWorkspacePath",sp);setWorkspaceDirty(false);setDashboardUndoStack([]);setDashboardRedoStack([]);setSelectedWidgetId(null);setSelectedWidgetIds([]);addRecentWorkspace(sp,ws.name||"Imported");workspaceLoadedRef.current=true;applyingWorkspaceRef.current=false;setProfileMessage({type:"success",text:language==="zh"?"工作区已加载":"Workspace loaded"});}else if(parsed?.kind==="octolink.dashboard"){setDashboardCanvas(parsed as DashboardCanvas);setWorkspaceDirty(true);setProfileMessage({type:"info",text:language==="zh"?"已导入旧仪表盘，请另存为工作区":"Legacy dashboard imported. Save as Workspace."});}else{setProfileMessage({type:"error",text:"Unknown file format"});}}catch(e){setProfileMessage({type:"error",text:String(e)});}}
+  async function openWorkspace(){try{const sp=await open({title:language==="zh"?"打开工作区":"Open Workspace",filters:[{name:"OctoLink Workspace",extensions:["octolink.json","json"]}]})as string|null;if(!sp)return;const text=await invoke<string>("read_text_file",{path:sp});const parsed=JSON.parse(text);if(parsed?.kind==="octolink.workspace"){applyingWorkspaceRef.current=true;const ws=parsed as OctoLinkWorkspace;setWorkspaceName(ws.name||"Imported");if(ws.paths){setElfPath(ws.paths.elfPath||"");setGdbExePath(ws.paths.gdbExePath||"");setToolchainBinDir(ws.paths.toolchainBinDir||"");setOcdExePath(ws.paths.openocdExePath||"");setOcdScriptsDir(ws.paths.openocdScriptsDir||"");}if(ws.openocd){const o=ws.openocd;setOcdMode((o.mode as "custom"|"split")||"split");setOcdCfgFile(o.cfgFile||"");setInterfaceCfg(o.interfaceCfg||"cmsis-dap.cfg");setTargetCfg(o.targetCfg||"stm32h7x.cfg");setAdapterSpeed(o.adapterSpeed||"10000");setOcdExtraCommands(o.extraCommands||"");setDisableTelnetTcl(o.disableTelnetTcl||false);setDeviceProfile(o.deviceProfile||"");}if(ws.watch){setWatchMode(ws.watch.mode as WatchMode||"gdb_display_poll");setWatchInterval(ws.watch.intervalMs||500);if(ws.watch.variables&&ws.watch.variables.length>0){const newVars:WatchVariable[]=[];const newVis:Record<string,boolean>={};const newConf:Record<string,PlotChannelConfig>={};ws.watch.variables.forEach((vw:any,i:number)=>{const nid=Date.now().toString(36)+Math.random().toString(36).slice(2,6)+i;newVars.push({id:nid,expression:vw.expression,value_type:(vw.valueType as WatchVariable["value_type"])||"u32",enabled:vw.enabled!==false,success_count:0,error_count:0});newVis[nid]=vw.plotVisible!==false;newConf[nid]={visible:vw.plotVisible!==false,color:vw.color||CHART_COLORS[i%CHART_COLORS.length],lineWidth:vw.lineWidth||1.5,yMode:vw.yMode||"auto",yMin:vw.yMin,yMax:vw.yMax,yScale:vw.yScale||1};});setWatchVars(newVars);setChartVisibleIds(newVis);setPlotChannelConfig(newConf);}}if(ws.plot){setChartWindowSec(ws.plot.windowSec||10);setChartYZoom(ws.plot.yZoom||1);setAutoScaleY(ws.plot.autoScaleY!==false);if(ws.plot.yScaleMode)setPlotYScaleMode(ws.plot.yScaleMode as PlotYScaleMode);if(ws.plot.xMode)setPlotXMode(ws.plot.xMode as PlotXMode);if(typeof ws.plot.xZoom==="number")setPlotXZoom(ws.plot.xZoom);setChartVersion(v=>v+1);}if(ws.dashboard){setDashboardCanvas(ws.dashboard);setDashboardUndoStack([]);setDashboardRedoStack([]);}if(ws.ui){if(ws.ui.language)setLanguage(ws.ui.language);if(typeof ws.ui.showLogs==="boolean")setShowLogs(ws.ui.showLogs);if(ws.ui.logTab)setLogTab(ws.ui.logTab as "gdb"|"openocd");if(ws.ui.activeLeftTab)setActiveLeftTab(coerceLeftTab(ws.ui.activeLeftTab));if(ws.ui.dashboardMode)setDashboardMode(ws.ui.dashboardMode as "classic"|"dashboard");if(typeof ws.ui.leftPanelWidth==="number"&&typeof ws.ui.rightPanelWidth==="number"&&typeof ws.ui.consoleHeight==="number"){setWorkspaceLayout({leftWidth:ws.ui.leftPanelWidth,rightWidth:ws.ui.rightPanelWidth,consoleHeight:ws.ui.consoleHeight});}}if(ws.symbols){const sy=ws.symbols;if(sy.loadSource)setSymbolLoadSource(sy.loadSource as SymbolLoadSource);if(sy.loadMessage)setSymbolLoadMessage(sy.loadMessage);if(sy.cacheStats)setSymbolCacheStats(sy.cacheStats);if(sy.variables||sy.sourceFiles||sy.typeInfoByExpression||sy.expandedByExpression){symbolCacheRef.current={kind:"octolink.symbol-cache",schemaVersion:1,elfPath:sy.elfPath||ws.paths?.elfPath||"",elfFingerprint:{size:0,modifiedMs:0},createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),source:"workspace",variables:sy.variables||[],sourceFiles:sy.sourceFiles||[],typeInfoByExpression:sy.typeInfoByExpression,expandedByExpression:sy.expandedByExpression};if(sy.variables)setSymbolCacheStats(prev=>({...prev,variables:sy.variables!.length}));if(sy.typeInfoByExpression)setSymbolCacheStats(prev=>({...prev,typeInfo:Object.keys(sy.typeInfoByExpression!).length}));if(sy.expandedByExpression)setSymbolCacheStats(prev=>({...prev,expanded:Object.keys(sy.expandedByExpression!).length}));}if(sy.typeInfoByExpression)setSymbolTypeCache(sy.typeInfoByExpression);if(sy.ui){if(sy.ui.selectedSourceFile)setSelectedSourceFile(sy.ui.selectedSourceFile);if(typeof sy.ui.variableSearch==="string")setVariableSearch(sy.ui.variableSearch);if(sy.ui.expandedVariableIds)setExpandedVariableIds(sy.ui.expandedVariableIds);if(sy.ui.selectedVariableNodeId!==undefined)setSelectedVariableNodeId(sy.ui.selectedVariableNodeId);if(sy.ui.collapsedVariableFileGroups)setCollapsedVariableFileGroups(sy.ui.collapsedVariableFileGroups);if(sy.ui.collapsedSourceDirs)setCollapsedSourceDirs(sy.ui.collapsedSourceDirs);if(typeof sy.ui.symbolSearch==="string")setSymbolSearch(sy.ui.symbolSearch);if(typeof sy.ui.includeFunctions==="boolean")setIncludeFunctions(sy.ui.includeFunctions);if(sy.ui.symbolTypeFilter)setSymbolTypeFilter(sy.ui.symbolTypeFilter);}if(sy.recent){if(sy.recent.recentWatchExpressions)setRecentWatchExpressions(sy.recent.recentWatchExpressions);if(sy.recent.recentAddedExpressions)setRecentAddedExpressions(sy.recent.recentAddedExpressions);}}if(ws.stream){if(ws.stream.serial){const s=ws.stream.serial;if(s.portName)setSerialPortName(s.portName);if(s.baudRate)setSerialBaudRate(s.baudRate);if(s.dataBits)setSerialDataBits(s.dataBits);if(s.stopBits)setSerialStopBits(s.stopBits);if(s.parity)setSerialParity(s.parity);if(s.flowControl)setSerialFlowControl(s.flowControl);if(s.decoderMode)setSerialDecoderMode(s.decoderMode);if(s.terminalViewMode)setSerialTerminalViewMode(s.terminalViewMode);if(s.appendNewline)setSerialAppendNewline(s.appendNewline);}if(ws.stream.variables){const restored:Record<string,StreamVariable>={};ws.stream.variables.forEach(v=>{restored[v.key]={key:v.key,varId:v.varId,name:v.name,displayName:v.displayName??v.name,valueType:v.valueType||"float",source:"serial",unit:v.unit,shape:v.shape,lastRaw:null,lastValue:null,lastDisplayValue:"—",lastUpdateMs:null,sampleCount:0};});streamLatestRef.current=restored;setStreamVariables(restored);}}setCurrentWorkspacePath(sp);localStorage.setItem("octolink.currentWorkspacePath",sp);setWorkspaceDirty(false);setDashboardUndoStack([]);setDashboardRedoStack([]);setSelectedWidgetId(null);setSelectedWidgetIds([]);addRecentWorkspace(sp,ws.name||"Imported");workspaceLoadedRef.current=true;applyingWorkspaceRef.current=false;setProfileMessage({type:"success",text:language==="zh"?"工作区已加载":"Workspace loaded"});pushToast("success",language==="zh"?"工作区已加载":"Workspace loaded",ws.name||"");}else if(parsed?.kind==="octolink.dashboard"){setDashboardCanvas(parsed as DashboardCanvas);setWorkspaceDirty(true);setProfileMessage({type:"info",text:language==="zh"?"已导入旧仪表盘，请另存为工作区":"Legacy dashboard imported. Save as Workspace."});}else{setProfileMessage({type:"error",text:"Unknown file format"});}}catch(e){setProfileMessage({type:"error",text:String(e)});}}
   function newWorkspace(){const ws=createDefaultWorkspace();setWorkspaceName(ws.name);setCurrentWorkspacePath(null);localStorage.removeItem("octolink.currentWorkspacePath");localStorage.removeItem("octolink.lastWorkspaceSnapshot");workspaceLoadedRef.current=false;setWorkspaceDirty(false);setElfPath("");setGdbExePath("");setToolchainBinDir("");setOcdExePath("");setOcdScriptsDir("");setOcdMode("split");setWatchVars([]);watchHistoryRef.current={};setChartVersion(v=>v+1);setDashboardCanvas(createDefaultDashboard());setDashboardUndoStack([]);setDashboardRedoStack([]);setSelectedWidgetId(null);setSelectedWidgetIds([]);}
   function addRecentWorkspace(path:string,name:string){const rw={path,name,updatedAt:new Date().toISOString()};setRecentWorkspaces(prev=>{const filtered=prev.filter(r=>r.path!==path);const next=[rw,...filtered].slice(0,10);localStorage.setItem("octolink.recentWorkspaces",JSON.stringify(next));return next;});}
 
@@ -3699,8 +3742,8 @@ function App() {
   }, [dashboardMode, selectedWidgetIds, dashboardCanvas, dashboardUndoStack, dashboardRedoStack]);
 
   // ── Symbol Cache ──────────────────────────────────────────────────────
-  interface SymbolCacheFile { kind: "octolink.symbol-cache"; schemaVersion: 1; elfPath: string; elfFingerprint: { size: number; modifiedMs: number }; createdAt: string; updatedAt: string; source: "offline-gdb"|"runtime-gdb"|"nm-fallback"|"workspace"; variables: GdbVariableSymbol[]; sourceFiles: string[]; typeInfoByExpression?: Record<string, GdbTypeInfo>; expandedByExpression?: Record<string, GdbExpandExpressionResult>; }
-  type SymbolLoadSource = "none"|"cache"|"offline-gdb"|"runtime-gdb"|"fallback-runtime"|"nm-fallback"|"error"|"workspace";
+  interface SymbolCacheFile { kind: "octolink.symbol-cache"; schemaVersion: 1; elfPath: string; elfFingerprint: { size: number; modifiedMs: number }; createdAt: string; updatedAt: string; source: "offline-gdb"|"offline-gdb+nm"|"runtime-gdb"|"nm-fallback"|"workspace"; variables: GdbVariableSymbol[]; sourceFiles: string[]; typeInfoByExpression?: Record<string, GdbTypeInfo>; expandedByExpression?: Record<string, GdbExpandExpressionResult>; }
+  type SymbolLoadSource = "none"|"cache"|"offline-gdb"|"offline-gdb+nm"|"runtime-gdb"|"fallback-runtime"|"nm-fallback"|"error"|"workspace";
   const [symbolLoadSource, setSymbolLoadSource] = useState<SymbolLoadSource>("none");
   const [symbolLoadMessage, setSymbolLoadMessage] = useState("");
   const symbolCacheRef = useRef<SymbolCacheFile | null>(null);
@@ -3739,6 +3782,68 @@ function App() {
       setSymbolCacheStats({ variables:cache.variables?.length||0, typeInfo:Object.keys(cache.typeInfoByExpression||{}).length, expanded:Object.keys(cache.expandedByExpression||{}).length });
     } catch {}
   }
+
+  function mergeVariableResults(
+    primary: GdbListVariablesResult | null,
+    secondary: GdbListVariablesResult | null
+  ): GdbListVariablesResult | null {
+    const vars = new Map<string, GdbVariableSymbol>();
+    const sourceFiles = new Set<string>();
+
+    const addResult = (r: GdbListVariablesResult | null, preferExisting: boolean) => {
+      if (!r?.variables) return;
+      for (const sf of r.sourceFiles || []) {
+        if (sf) sourceFiles.add(sf);
+      }
+      for (const v of r.variables) {
+        if (!v || !v.name || !v.expression) continue;
+        if (v.expression.startsWith("/") || v.expression.startsWith("\\")) continue;
+        const key = v.expression || v.name;
+        if (preferExisting && vars.has(key)) continue;
+        const existing = vars.get(key);
+        if (existing) {
+          vars.set(key, {
+            ...v,
+            sourceFile: existing.sourceFile || v.sourceFile,
+            sourcePath: existing.sourcePath || v.sourcePath,
+            declaration: existing.declaration || v.declaration,
+            typeText: existing.typeText || v.typeText,
+          });
+        } else {
+          vars.set(key, v);
+        }
+      }
+    };
+
+    addResult(primary, true);
+    addResult(secondary, true);
+
+    const mergedVars = Array.from(vars.values()).sort((a, b) =>
+      (a.expression || a.name).localeCompare(b.expression || b.name)
+    );
+
+    if (mergedVars.length === 0) return null;
+
+    return {
+      success: true,
+      variables: mergedVars,
+      sourceFiles: Array.from(sourceFiles),
+      rawResponse: [
+        primary?.rawResponse || "",
+        secondary?.rawResponse || "",
+      ].filter(Boolean).join("\n\n--- merged with nm ---\n\n"),
+      elapsedMs: (primary?.elapsedMs || 0) + (secondary?.elapsedMs || 0),
+      error: null,
+      diagnostics: {
+        gdbCount: primary?.variables?.length || 0,
+        nmCount: secondary?.variables?.length || 0,
+        mergedCount: mergedVars.length,
+        gdbError: primary?.error || null,
+        nmError: secondary?.error || null,
+      } as unknown,
+    };
+  }
+
   async function loadVariablesWithCache(forceReload: boolean) {
     setVariableTreeLoading(true); setVariableTreeError(""); setSymbolLoadSource("none"); setSymbolLoadMessage("");
     const offlineGdbPath = resolveOfflineGdbPath();
@@ -3762,49 +3867,77 @@ function App() {
           setVariableTreeLoading(false); return;
         }
       }
-      // Try offline GDB
-      let result: GdbListVariablesResult | null = null;
-      try {
-        result = await invoke<GdbListVariablesResult>("offline_gdb_list_variables",{req:{elfPath,gdbPath:offlineGdbPath}});
-      } catch (e) { loadErrors.push(`offline-gdb: ${String(e)}`); }
-      if (result && !result.success) { loadErrors.push(`offline-gdb: ${result.error || "no variables"}`); }
-      if (result?.success && result.variables?.length > 0) {
-        lastSymbolListRef.current = result;
-        setVariableTreeFromResult(result);
-        setSymbolLoadSource("offline-gdb");
-        setSymbolLoadMessage(language==="zh"?"离线 GDB":"Offline GDB");
+      // Always try both GDB and NM, then merge
+      let gdbResult: GdbListVariablesResult | null = null;
+      let nmResult: GdbListVariablesResult | null = null;
+
+      if (variableProviderMode !== "nm") {
+        try {
+          gdbResult = await invoke<GdbListVariablesResult>("offline_gdb_list_variables",{req:{elfPath,gdbPath:offlineGdbPath}});
+        } catch (e) { loadErrors.push(`offline-gdb: ${String(e)}`); }
+        if (gdbResult && !gdbResult.success) { loadErrors.push(`offline-gdb: ${gdbResult.error || "no variables"}`); }
+      }
+
+      if (variableProviderMode !== "gdb") {
+        try {
+          nmResult = await invoke<GdbListVariablesResult>("offline_nm_list_variables",{req:{elfPath,nmPath:offlineNmPath,gdbPath:offlineGdbPath}});
+        } catch (e) { loadErrors.push(`nm: ${String(e)}`); }
+        if (nmResult && !nmResult.success) { loadErrors.push(`nm: ${nmResult.error || "no variables"}`); }
+      }
+
+      const mergedResult = variableProviderMode === "gdb"
+        ? (gdbResult?.success ? gdbResult : null)
+        : variableProviderMode === "nm"
+          ? (nmResult?.success ? nmResult : null)
+          : mergeVariableResults(
+              gdbResult?.success ? gdbResult : null,
+              nmResult?.success ? nmResult : null
+            );
+
+      if (mergedResult && mergedResult.variables.length > 0) {
+        lastSymbolListRef.current = mergedResult;
+        setVariableTreeFromResult(mergedResult);
+
+        const gdbCount = gdbResult?.variables?.length || 0;
+        const nmCount = nmResult?.variables?.length || 0;
+        const mergedCount = mergedResult.variables.length;
+
+        const src: SymbolLoadSource = variableProviderMode === "gdb" ? "offline-gdb"
+          : variableProviderMode === "nm" ? "nm-fallback"
+          : gdbCount > 0 && nmCount > 0 ? "offline-gdb+nm"
+          : gdbCount > 0 ? "offline-gdb" : "nm-fallback";
+        setSymbolLoadSource(src);
+
+        if (variableProviderMode === "merged") {
+          setSymbolLoadMessage(
+            language === "zh"
+              ? `已加载 ${mergedCount} 个变量（GDB ${gdbCount}，NM ${nmCount}）`
+              : `Loaded ${mergedCount} variables (GDB ${gdbCount}, NM ${nmCount})`
+          );
+        } else {
+          setSymbolLoadMessage(
+            language === "zh"
+              ? `已加载 ${mergedCount} 个变量（${variableProviderMode.toUpperCase()}）`
+              : `Loaded ${mergedCount} variables (${variableProviderMode.toUpperCase()})`
+          );
+        }
+
         const fp2 = await invoke<{size:number;modifiedMs:number}>("get_file_fingerprint",{path:elfPath}).catch(()=>null);
         if (fp2) {
           const prevCache = symbolCacheRef.current;
           await writeSymbolCache({
             kind:"octolink.symbol-cache",schemaVersion:1,elfPath,elfFingerprint:fp2,
             createdAt:(prevCache?.elfFingerprint?.size===fp2.size&&prevCache?.elfFingerprint?.modifiedMs===fp2.modifiedMs&&prevCache?.createdAt)?prevCache.createdAt:new Date().toISOString(),
-            updatedAt:new Date().toISOString(),source:"offline-gdb",
-            variables:result.variables,sourceFiles:result.sourceFiles,
+            updatedAt:new Date().toISOString(),source: variableProviderMode === "merged" ? "offline-gdb+nm" : variableProviderMode === "gdb" ? "offline-gdb" : "nm-fallback",
+            variables:mergedResult.variables,sourceFiles:mergedResult.sourceFiles,
             typeInfoByExpression:prevCache?.typeInfoByExpression??{},
             expandedByExpression:prevCache?.expandedByExpression??{},
           });
           symbolCacheRef.current = await readSymbolCache(elfPath);
-          setSymbolCacheStats({variables:result.variables.length,typeInfo:Object.keys(prevCache?.typeInfoByExpression??{}).length,expanded:Object.keys(prevCache?.expandedByExpression??{}).length});
+          setSymbolCacheStats({variables:mergedCount,typeInfo:Object.keys(prevCache?.typeInfoByExpression??{}).length,expanded:Object.keys(prevCache?.expandedByExpression??{}).length});
         }
         setVariableTreeLoading(false); return;
       }
-      // Try NM fallback
-      try {
-        const nmResult = await invoke<GdbListVariablesResult>("offline_nm_list_variables",{req:{elfPath,nmPath:offlineNmPath,gdbPath:offlineGdbPath}});
-        if (nmResult && !nmResult.success) { loadErrors.push(`nm-fallback: ${nmResult.error || "no variables"}`); }
-        if (nmResult?.success && nmResult.variables?.length > 0) {
-          lastSymbolListRef.current = nmResult;
-          setVariableTreeFromResult(nmResult);
-          setSymbolLoadSource("nm-fallback");
-          setSymbolLoadMessage(language==="zh"?"nm 兜底":"NM fallback");
-          const fp3 = await invoke<{size:number;modifiedMs:number}>("get_file_fingerprint",{path:elfPath}).catch(()=>null);
-          if (fp3) {
-            await writeSymbolCache({kind:"octolink.symbol-cache",schemaVersion:1,elfPath,elfFingerprint:fp3,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),source:"nm-fallback",variables:nmResult.variables,sourceFiles:nmResult.sourceFiles||[]});
-          }
-          setVariableTreeLoading(false); return;
-        }
-      } catch (e) { loadErrors.push(`nm-fallback: ${String(e)}`); }
       // Runtime GDB fallback
       if (gdbStatus.running) {
         loadGlobalVariables?.();
@@ -3826,7 +3959,28 @@ function App() {
       setSymbolLoadSource("error"); setSymbolLoadMessage(String(e));
     } finally { setVariableTreeLoading(false); }
   }
-  function setVariableTreeFromResult(result: GdbListVariablesResult) { const nodes: VariableTreeNode[] = (result.variables||[]).filter((v:GdbVariableSymbol)=>v.name&&v.expression&&!v.expression.startsWith("/")).map((v:GdbVariableSymbol)=>{const sk=v.sourcePath||v.sourceFile||"unknown";return{id:`var:${sk}:${v.expression}`,name:v.name,expression:v.expression,sourceFile:v.sourceFile||"unknown",sourcePath:v.sourcePath||null,typeName:v.typeText||null,valueTypeHint:null,drawable:true,expandable:true,loadedChildren:false,loadingChildren:false,children:[],raw:v};}); setVariableTree(nodes); setVariableSourceFiles(result.sourceFiles||[]); }
+  function setVariableTreeFromResult(result: GdbListVariablesResult) {
+    const seen = new Set<string>();
+    const nodes: VariableTreeNode[] = [];
+    for (const v of result.variables || []) {
+      if (!v?.name || !v?.expression) continue;
+      if (v.expression.startsWith("/") || v.expression.startsWith("\\")) continue;
+      const sourceKey = getVariableSymbolSourceKey(v);
+      const id = `var:${sourceKey}:${v.expression}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      nodes.push({
+        id, name: v.name, expression: v.expression,
+        sourceFile: v.sourceFile || "unknown", sourcePath: v.sourcePath || null,
+        typeName: v.typeText || null, valueTypeHint: null,
+        drawable: true, expandable: true,
+        loadedChildren: false, loadingChildren: false,
+        children: [], raw: v,
+      });
+    }
+    setVariableTree(nodes);
+    setVariableSourceFiles(result.sourceFiles || []);
+  }
 
   // ── Variable Picker state ───────────────────────────────────────────────
   const [variablePickerOpen, setVariablePickerOpen] = useState(false);
@@ -3840,6 +3994,8 @@ function App() {
   const [selectedVariableNodeId, setSelectedVariableNodeId] = useState<string | null>(null);
   const [collapsedVariableFileGroups, setCollapsedVariableFileGroups] = useState<Record<string, boolean>>({});
   const [collapsedSourceDirs, setCollapsedSourceDirs] = useState<Record<string, boolean>>({});
+  type VariableProviderMode = "merged" | "gdb" | "nm";
+  const [variableProviderMode, setVariableProviderMode] = useState<VariableProviderMode>("merged");
 
   // ── Variable Picker auto-load (useEffect instead of render IIFE) ────
   const variablePickerAutoLoadKeyRef = useRef<string>("");
@@ -4196,7 +4352,13 @@ function App() {
     setStreamVariables(streamLatestRef.current);
     setWorkspaceDirty(true);
   }
-  const MAX_STREAM_HISTORY = 5000;
+  const DEFAULT_MAX_RETAINED_PLOT_POINTS = 50000;
+  const [chartMaxPoints, setChartMaxPoints] = useState(() => {
+    const saved = Number(localStorage.getItem("octolink.chartMaxPoints"));
+    return Number.isFinite(saved) && saved >= 1000 ? saved : DEFAULT_MAX_RETAINED_PLOT_POINTS;
+  });
+  useEffect(() => { localStorage.setItem("octolink.chartMaxPoints", String(chartMaxPoints)); }, [chartMaxPoints]);
+  const MAX_STREAM_HISTORY = chartMaxPoints;
 
   // ── Chart / History state ─────────────────────────────────────────────
   const watchHistoryRef = useRef<WatchHistoryMap>({});
@@ -4205,7 +4367,6 @@ function App() {
   const chartVisibleIdsRef=useRef<Record<string,boolean>>({});useEffect(()=>{chartVisibleIdsRef.current=chartVisibleIds;},[chartVisibleIds]);
   const plotChannelConfigRef=useRef<Record<string,PlotChannelConfig>>({});useEffect(()=>{plotChannelConfigRef.current=plotChannelConfig;},[plotChannelConfig]);
   const [chartWindowSec, setChartWindowSec] = useState(10);
-  const chartMaxPoints = 100000;
   const [chartVersion, setChartVersion] = useState(0);
   useEffect(() => { setChartVersion((v) => v + 1); }, [appTheme]);
   const [autoScaleY, setAutoScaleY] = useState(true);
@@ -5077,7 +5238,7 @@ function App() {
     setVariableTreeError("");
     try {
       const result = await invoke<GdbListVariablesResult>("gdb_list_global_variables", {
-        request: { includeStatic: true, includeFunctions: false, maxVariables: 5000, includeSystemFiles: false },
+        request: { includeStatic: true, includeFunctions: false, maxVariables: 50000, includeSystemFiles: false },
       });
       if (!result.success) {
         setVariableTreeError(result.error || "Failed to list variables");
@@ -5349,31 +5510,6 @@ function App() {
     return result;
   }
 
-  function getBaseName(path: string): string {
-    const normalized = path.replace(/\\/g, "/");
-    const parts = normalized.split("/").filter(Boolean);
-    return parts[parts.length - 1] || path;
-  }
-
-  function hasPathSeparator(path: string): boolean {
-    return path.includes("/") || path.includes("\\");
-  }
-
-  function dedupeAndDropBasenameDuplicates(keys: string[]): string[] {
-    const normalized = keys
-      .map(normalizeSourceKey)
-      .filter((k) => k && k !== "unknown" && k !== "all");
-    const unique = Array.from(new Set(normalized));
-    const fullLikeKeys = unique.filter(hasPathSeparator);
-    const fullBasenames = new Set(fullLikeKeys.map(getBaseName));
-    return unique
-      .filter((key) => {
-        if (hasPathSeparator(key)) return true;
-        return !fullBasenames.has(getBaseName(key));
-      })
-      .sort((a, b) => a.localeCompare(b));
-  }
-
   // ── Path normalization & project root inference ─────────────────────────
 
   function normalizeFsPath(path: string): string {
@@ -5550,7 +5686,7 @@ function App() {
       .map(getVariableNodeSourceKey)
       .map(normalizeSourceKey)
       .filter((sf) => sf !== "unknown" && sf !== "all");
-    const cleaned = dedupeAndDropBasenameDuplicates(fromNodes);
+    const cleaned = Array.from(new Set(fromNodes)).sort((a, b) => a.localeCompare(b));
     return ["all", ...cleaned];
   })();
 
@@ -6005,17 +6141,18 @@ function App() {
     try { const ports = await invoke<SerialPortInfo[]>("list_serial_ports"); setSerialPorts(ports); if (ports.length > 0 && !serialPortName) setSerialPortName(ports[0].portName); } catch (e) { setProfileMessage({ type: "error", text: String(e) }); }
   }
   async function openSerial() {
-    if (!serialPortName) { setProfileMessage({ type: "error", text: "No port selected" }); return; }
+    if (!serialPortName) { pushToast("error", language === "zh" ? "未选择串口" : "No port selected"); return; }
     try {
       const status = await invoke<SerialStatus>("open_serial", { request: { portName: serialPortName, baudRate: Number(serialBaudRate), dataBits: Number(serialDataBits), stopBits: Number(serialStopBits), parity: serialParity, flowControl: serialFlowControl, timeoutMs: 50 } });
       setSerialStatus(status);
-      if (status.lastError) { setProfileMessage({ type: "error", text: status.lastError }); return; }
+      if (status.lastError) { pushToast("error", language === "zh" ? "串口打开失败" : "Serial open failed", status.lastError); return; }
+      pushToast("success", language === "zh" ? "串口已打开" : "Serial opened", `${serialPortName} @ ${serialBaudRate}`);
       setLogTab("serial");
       setShowLogs(true);
-    } catch (e) { setProfileMessage({ type: "error", text: String(e) }); }
+    } catch (e) { pushToast("error", language === "zh" ? "串口打开失败" : "Serial open failed", String(e)); }
   }
   async function closeSerial() {
-    try { const status = await invoke<SerialStatus>("close_serial"); setSerialStatus(status); serialAutoOpenedRef.current = false; } catch (e) { setProfileMessage({ type: "error", text: String(e) }); }
+    try { const status = await invoke<SerialStatus>("close_serial"); setSerialStatus(status); serialAutoOpenedRef.current = false; pushToast("info", language === "zh" ? "串口已关闭" : "Serial closed"); } catch (e) { pushToast("error", language === "zh" ? "串口关闭失败" : "Serial close failed", String(e)); }
   }
   async function refreshSerialStatus() {
     try { const status = await invoke<SerialStatus>("get_serial_status"); setSerialStatus(status); } catch {}
@@ -6465,6 +6602,46 @@ function App() {
     }
     return next;
   }, [plotChannelConfig, streamVariables, _streamDataVersion]);
+
+  // ── Classic Plot merged data (source-aware) ──────────────────────────────
+  const classicPlotVars = useMemo(() => {
+    if (classicPlotSourceMode === "gdb") return watchVars;
+    if (classicPlotSourceMode === "stream") return streamVirtualWatchVars;
+    return [...watchVars, ...streamVirtualWatchVars];
+  }, [classicPlotSourceMode, watchVars, streamVirtualWatchVars]);
+
+  const classicPlotHistoryRef = useRef<WatchHistoryMap>({});
+  classicPlotHistoryRef.current = classicPlotSourceMode === "gdb"
+    ? watchHistoryRef.current
+    : classicPlotSourceMode === "stream"
+      ? streamHistoryRef.current
+      : { ...watchHistoryRef.current, ...streamHistoryRef.current };
+
+  const classicPlotVisibleIds = useMemo(() => {
+    const next: Record<string, boolean> = { ...chartVisibleIds };
+    if (classicPlotSourceMode !== "gdb") {
+      for (const sv of Object.values(streamVariables)) {
+        const key = `stream:${sv.key}`;
+        if (next[key] === undefined) next[key] = true;
+      }
+    }
+    return next;
+  }, [chartVisibleIds, streamVariables, classicPlotSourceMode, _streamDataVersion]);
+
+  const classicPlotPlotConfig = useMemo(() => {
+    const next: Record<string, PlotChannelConfig> = { ...plotChannelConfig };
+    if (classicPlotSourceMode !== "gdb") {
+      let idx = watchVars.length;
+      for (const sv of Object.values(streamVariables)) {
+        const key = `stream:${sv.key}`;
+        if (!next[key]) {
+          next[key] = { visible: true, color: CHART_COLORS[idx % CHART_COLORS.length], lineWidth: 1.5, yMode: "auto", yScale: 1 };
+        }
+        idx++;
+      }
+    }
+    return next;
+  }, [plotChannelConfig, streamVariables, classicPlotSourceMode, watchVars.length, _streamDataVersion]);
 
   // Serial event listeners
   useEffect(() => {
@@ -7154,23 +7331,24 @@ function App() {
                 <span className="serial-stat">{t.txBytes}: {serialStatus.txBytes}</span>
               </div>
             </div>
-            <div className="panel"><h3 className="panel-title">{t.decoder}</h3>
-              <div className="panel-row">
-                <select className="serial-control" value={serialDecoderMode} onChange={e => { const m = e.target.value as StreamDecoderMode; setSerialDecoderMode(m); if (m === "raw") { setLogTab("serial"); setShowLogs(true); }}}>
+            <div className="panel serial-decoder-panel"><h3 className="panel-title">{t.decoder}</h3>
+              <label className="serial-field-label full">
+                <span>{t.decoder}</span>
+                <select className="serial-control full" value={serialDecoderMode} onChange={e => { const m = e.target.value as StreamDecoderMode; setSerialDecoderMode(m); if (m === "raw") { setLogTab("serial"); setShowLogs(true); }}}>
                   <option value="raw">{t.decoderRaw}（{t.decoderRawHint}）</option>
                   <option value="line_kv">{t.decoderLineKv}（key=value）</option>
                   <option value="json_lines">{t.decoderJsonLines}</option>
                   <option value="octolink_binary">{t.decoderOctolinkBinary}</option>
                 </select>
+              </label>
+              <div className="serial-action-grid">
+                <button className="btn-sm btn-secondary" onClick={injectDemoSerialData}>{t.injectDemoData}</button>
+                <button className="btn-sm btn-secondary" onClick={() => confirmAndClearStreamData(false)}>{t.clearStreamVariables}</button>
+                <button className="btn-sm btn-secondary" onClick={() => confirmAndClearStreamData(true)}>{t.clearStreamAndTerminal}</button>
               </div>
-              <div className="panel-row">
-                <button className="serial-primary-button btn-secondary" onClick={injectDemoSerialData}>{t.injectDemoData}</button>
-                <button className="serial-primary-button btn-secondary" onClick={() => confirmAndClearStreamData(false)}>{t.clearStreamVariables}</button>
-                <button className="serial-small-button btn-secondary" onClick={() => confirmAndClearStreamData(true)}>{t.clearStreamAndTerminal}</button>
-              </div>
-              <div style={{fontSize:12,color:"var(--muted)",marginTop:6}}>
-                {language === "zh" ? "原始终端也显示在下方，可打开底部完整控制台。" : "Raw terminal is shown below. You can also open the full bottom console."}
-                {" "}<button className="serial-small-button" style={{display:"inline"}} onClick={()=>{setLogTab("serial");setShowLogs(true);}}>{t.openFullConsole}</button>
+              <div className="serial-console-hint">
+                <span>{language === "zh" ? "原始终端也显示在下方，可打开底部完整控制台。" : "Raw terminal is shown below. You can also open the full bottom console."}</span>
+                <button className="btn-link-inline" onClick={()=>{setLogTab("serial");setShowLogs(true);}}>{t.openFullConsole}</button>
               </div>
             </div>
             <div className="panel serial-terminal-hint-panel">
@@ -7334,12 +7512,32 @@ function App() {
                 <p>{watchMode === "gdb_display_poll" ? "GDB Display Poll" : watchMode}</p>
               </div>
               <div className="plot-actions">
-                {!watchRunning ? (
-                  <button onClick={startWatchPolling} disabled={watchVars.length === 0 || !gdbStatus.connected_to_target} className="btn-sm btn-accent">
-                    {t.startWatch}
-                  </button>
-                ) : (
-                  <button onClick={stopWatchPolling} className="btn-sm btn-danger">{t.stopWatch}</button>
+                {/* Source mode selector */}
+                <label className="watch-interval-label">
+                  <span>{language === "zh" ? "数据源" : "Source"}</span>
+                  <select className="plot-mode-select" value={classicPlotSourceMode} onChange={(e) => { setClassicPlotSourceMode(e.target.value as ClassicPlotSourceMode); setChartVersion((v) => v + 1); }}>
+                    <option value="gdb">GDB Watch</option>
+                    <option value="stream">{language === "zh" ? "串口数据流" : "Serial Stream"}</option>
+                    <option value="mixed">{language === "zh" ? "混合" : "Mixed"}</option>
+                  </select>
+                </label>
+                {/* GDB watch controls */}
+                {classicPlotSourceMode !== "stream" && (
+                  !watchRunning ? (
+                    <button onClick={startWatchPolling} disabled={watchVars.length === 0 || !gdbStatus.connected_to_target} className="btn-sm btn-accent">
+                      {t.startWatch}
+                    </button>
+                  ) : (
+                    <button onClick={stopWatchPolling} className="btn-sm btn-danger">{t.stopWatch}</button>
+                  )
+                )}
+                {/* Serial stream controls */}
+                {classicPlotSourceMode !== "gdb" && (
+                  serialStatus.open ? (
+                    <span className="badge badge-ok" style={{fontSize:"0.72em",padding:"2px 8px"}}>Serial Live</span>
+                  ) : (
+                    <button onClick={openSerial} className="btn-sm btn-accent">{language === "zh" ? "打开串口" : "Open Serial"}</button>
+                  )
                 )}
                 <button onClick={clearChartHistory} className="btn-sm btn-secondary">{t.clearHistory}</button>
                 <button onClick={() => exportWatchDataCsv("wide")} className="btn-sm btn-secondary">{t.exportCsvWide}</button>
@@ -7384,12 +7582,35 @@ function App() {
               </span>
             </div>
 
-            {/* Marker strip */}
+            {/* Marker & PID tools strip */}
             <div className="plot-marker-strip">
               <button className="btn-sm btn-secondary" onClick={() => {
                 const label = window.prompt(t.markerLabel || "Marker label");
                 if (label && label.trim()) addSessionMarker(label.trim());
               }}>{t.addMarker}</button>
+              <button className="btn-sm btn-secondary" onClick={() => addSessionMarker(language === "zh" ? "调参标记" : "PID step")}>PID Mark</button>
+              {/* Cursor measurement */}
+              <button className={`btn-sm ${cursorPhase !== "none" ? "btn-accent" : "btn-secondary"}`}
+                onClick={() => {
+                  if (cursorPhase === "none") { setCursorA(null); setCursorB(null); setCursorPhase("a"); }
+                  else { setCursorA(null); setCursorB(null); setCursorPhase("none"); }
+                }}>
+                {cursorPhase !== "none" ? (language === "zh" ? "取消光标" : "Clear Cursor") : (language === "zh" ? "光标测量" : "Cursor AB")}
+              </button>
+              {cursorA && cursorB && (
+                <span className="marker-chip" style={{fontSize:"0.72em"}}>
+                  dt={((cursorB.t - cursorA.t) / 1000).toFixed(3)}s dy={(cursorB.y - cursorA.y).toFixed(4)}
+                </span>
+              )}
+              {/* Freeze / Follow */}
+              <button className={`btn-sm ${freezeViewport ? "btn-accent" : "btn-secondary"}`}
+                onClick={() => setFreezeViewport(!freezeViewport)}>
+                {freezeViewport ? (language === "zh" ? "解冻跟随" : "Follow") : (language === "zh" ? "冻结视口" : "Freeze")}
+              </button>
+              {/* PID quick view */}
+              <button className="btn-sm btn-secondary" onClick={() => {
+                setPlotYScaleMode("per_channel"); setAutoScaleY(true); setPlotXMode("rolling"); setChartWindowSec(10); setChartVersion((v) => v + 1);
+              }}>PID View</button>
               {sessionMarkers.length > 0 && (
                 <>
                   {sessionMarkers.slice(-3).reverse().map((mk) => (
@@ -7405,8 +7626,7 @@ function App() {
             </div>
 
             <div className="plot-variable-strip">
-              {watchVars.length === 0 && <span style={{ color: "var(--muted)", fontSize: "0.78em" }}>{t.noVariablesAdded}</span>}
-              {watchVars.map((v) => (
+              {classicPlotSourceMode !== "stream" && watchVars.map((v) => (
                 <label key={v.id} className="watch-interval-label">
                   <input
                     type="checkbox"
@@ -7419,55 +7639,97 @@ function App() {
                   <span>{v.expression}</span>
                 </label>
               ))}
+              {classicPlotSourceMode !== "gdb" && Object.values(streamVariables).map((sv) => (
+                <label key={`stream:${sv.key}`} className="watch-interval-label" style={{opacity: sv.stale ? 0.5 : 1}}>
+                  <input
+                    type="checkbox"
+                    checked={chartVisibleIds[`stream:${sv.key}`] !== false}
+                    onChange={(e) => {
+                      setChartVisibleIds((prev) => ({ ...prev, [`stream:${sv.key}`]: e.target.checked }));
+                      setChartVersion((ver) => ver + 1);
+                    }}
+                  />
+                  <span style={{fontSize:"0.82em"}}>{sv.displayName ?? sv.name}</span>
+                </label>
+              ))}
+              {classicPlotSourceMode !== "stream" && watchVars.length === 0 && classicPlotSourceMode === "gdb" && (
+                <span style={{ color: "var(--muted)", fontSize: "0.78em" }}>{t.noVariablesAdded}</span>
+              )}
             </div>
 
-            <div className="plot-canvas-wrap" onWheel={(e) => {
+            <div className="plot-canvas-wrap" onClick={(e) => {
+              if (cursorPhase === "none") return;
+              const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+              const x = e.clientX - rect.left;
+              const y = e.clientY - rect.top;
+              // Convert to data coordinates (approximate)
+              const timeRange = (LivePlotCanvas as any).__lastTimeRange;
+              if (!timeRange) return;
+              const { tStart, tEnd, padLeft, plotW } = timeRange;
+              const safeSpan = Math.max(1, tEnd - tStart);
+              const t = tStart + ((x - padLeft) / plotW) * safeSpan;
+              if (cursorPhase === "a") { setCursorA({ t, y }); setCursorPhase("b"); }
+              else { setCursorB({ t, y }); setCursorPhase("none"); }
+            }} onWheel={(e) => {
               e.preventDefault();
               const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
               if (e.shiftKey) {
                 // Shift+wheel: adjust Y zoom (only when autoScaleY is off)
                 if (!autoScaleY) {
-                  setChartYZoom((z) => Math.min(10, Math.max(0.1, z * factor)));
-                }
-              } else {
-                // Normal wheel: adjust X zoom (only when not auto_fit)
-                if (plotXMode !== "auto_fit") {
-                  setPlotXZoom((z) => Math.min(10, Math.max(0.2, z * factor)));
+                  setChartYZoom((z) => Math.min(20, Math.max(0.1, z * factor)));
                   setChartVersion((v) => v + 1);
                 }
+              } else if (e.altKey) {
+                // Alt+wheel: horizontal pan
+                const panDelta = e.deltaY < 0 ? 0.1 : -0.1;
+                setPlotXPan((p) => Math.max(0, Math.min(2, p + panDelta)));
+                setChartVersion((v) => v + 1);
+              } else {
+                // Normal wheel: X zoom (auto-switch from auto_fit to full_history)
+                if (plotXMode === "auto_fit") {
+                  setPlotXMode("full_history");
+                }
+                setPlotXZoom((z) => Math.min(50, Math.max(0.2, z * factor)));
+                setChartVersion((v) => v + 1);
               }
             }}>
               <LivePlotCanvas
-                watchVars={watchVars}
-                historyRef={watchHistoryRef}
-                visibleIds={chartVisibleIds}
-                plotChannelCfg={plotChannelConfig}
+                watchVars={classicPlotVars}
+                historyRef={classicPlotHistoryRef}
+                visibleIds={classicPlotVisibleIds}
+                plotChannelCfg={classicPlotPlotConfig}
                 windowSec={chartWindowSec}
                 version={chartVersion}
                 autoScale={autoScaleY}
                 yZoom={chartYZoom}
                 yScaleMode={plotYScaleMode}
-                plotXMode={plotXMode}
+                plotXMode={freezeViewport ? "full_history" : plotXMode}
                 xZoom={plotXZoom}
                 xPan={plotXPan}
                 selectedWatchId={selectedWatchId}
                 lang={language}
                 markers={sessionMarkers}
                 emptyMessage={
-                  watchVars.filter((v) => {
-                    const cfg = plotChannelConfig[v.id];
-                    return cfg ? cfg.visible : chartVisibleIds[v.id] === true;
+                  classicPlotVars.filter((v) => {
+                    const cfg = classicPlotPlotConfig[v.id];
+                    return cfg ? cfg.visible : classicPlotVisibleIds[v.id] === true;
                   }).length === 0
                     ? t.selectVariablesToPlot
                     : t.waitingForSamples
                 }
               />
             </div>
+            {/* Interaction hint */}
+            <div className="plot-interaction-hint" style={{fontSize:"0.68em",color:"var(--muted)",textAlign:"center",padding:"2px 0",opacity:0.7}}>
+              {language === "zh"
+                ? "滚轮: X缩放 · Shift+滚轮: Y缩放 · Alt+滚轮: 平移 · 双击: 自适应"
+                : "Wheel: X Zoom · Shift+Wheel: Y Zoom · Alt+Wheel: Pan · Double-click: Auto Fit"}
+            </div>
             {/* X/Y Zoom Strip */}
             <div className="plot-zoom-strip">
               <label title={plotXMode === "auto_fit" ? t.xAutoFitDisabledHint : undefined}>
                 <span>X</span>
-                <input type="range" min={0.2} max={10} step={0.05} value={plotXZoom}
+                <input type="range" min={0.2} max={50} step={0.05} value={plotXZoom}
                   onChange={(e) => { setPlotXZoom(Number(e.target.value)); setChartVersion((v) => v + 1); }}
                   disabled={plotXMode === "auto_fit"} />
                 <strong>{plotXMode === "auto_fit" ? (language === "zh" ? "智能" : "Auto") : `${plotXZoom.toFixed(1)}x`}</strong>
@@ -8074,7 +8336,13 @@ function App() {
                 <p style={{ margin: 0, fontSize: "0.8em", color: "var(--muted)", maxWidth: "600px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{elfPath}</p>
               </div>
               <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                {symbolLoadSource !== "none" && <span className={`badge ${symbolLoadSource === "cache" ? "badge-ok" : symbolLoadSource === "error" ? "badge-missing" : "badge-accent"}`} style={{fontSize:"0.68em"}} title={symbolLoadMessage}>{symbolLoadSource === "cache" ? (language==="zh"?"缓存":"Cache") : symbolLoadSource === "offline-gdb" ? "Offline GDB" : symbolLoadSource === "nm-fallback" ? "NM" : symbolLoadSource === "fallback-runtime" ? "Runtime" : symbolLoadSource === "error" ? "Error" : symbolLoadSource}</span>}
+                {symbolLoadSource !== "none" && <span className={`badge ${symbolLoadSource === "cache" ? "badge-ok" : symbolLoadSource === "error" ? "badge-missing" : "badge-accent"}`} style={{fontSize:"0.68em"}} title={symbolLoadMessage}>{symbolLoadSource === "cache" ? (language==="zh"?"缓存":"Cache") : symbolLoadSource === "offline-gdb" ? "Offline GDB" : symbolLoadSource === "offline-gdb+nm" ? "GDB+NM" : symbolLoadSource === "nm-fallback" ? "NM" : symbolLoadSource === "fallback-runtime" ? "Runtime" : symbolLoadSource === "error" ? "Error" : symbolLoadSource}</span>}
+                {variableTree.length > 0 && <span style={{fontSize:"0.68em",color:"var(--muted)",whiteSpace:"nowrap"}} title={`GDB: ${symbolCacheStats.variables}, Files: ${sourceFilesForSidebar.length - 1}`}>{language==="zh"?`变量: ${variableTree.length} | 文件: ${Math.max(0,sourceFilesForSidebar.length-1)}`:`Vars: ${variableTree.length} | Files: ${Math.max(0,sourceFilesForSidebar.length-1)}`}</span>}
+                <select value={variableProviderMode} onChange={(e) => setVariableProviderMode(e.target.value as VariableProviderMode)} style={{fontSize:"0.68em",padding:"2px 4px",borderRadius:4,border:"1px solid var(--border)",background:"var(--bg)",color:"var(--text)"}} title={language==="zh"?"变量数据源":"Variable data source"}>
+                  <option value="merged">{language==="zh"?"合并 (GDB+NM)":"Merged (GDB+NM)"}</option>
+                  <option value="gdb">{language==="zh"?"仅 GDB":"GDB Only"}</option>
+                  <option value="nm">{language==="zh"?"仅 NM":"NM Only"}</option>
+                </select>
                 {elfPath && <button className="btn-sm btn-accent" onClick={() => loadVariablesWithCache(true)} disabled={variableTreeLoading} title={language==="zh"?"从 ELF 离线加载变量":"Load variables from ELF offline"}>{variableTreeLoading ? "..." : (language==="zh"?"从 ELF 加载":"Load from ELF")}</button>}
                 {elfPath && <button className="btn-sm btn-secondary" onClick={() => loadVariablesWithCache(true)} disabled={variableTreeLoading}>{t.reloadVariables}</button>}
                 <button className="settings-close" onClick={() => setVariablePickerOpen(false)}>&times;</button>
@@ -8195,7 +8463,7 @@ function App() {
                   <div className="variable-picker-footer">
                     <span style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}>
                       <span style={{fontSize:"0.72em",color:"var(--muted)"}}>
-                        {symbolLoadSource === "cache" ? "💾" : symbolLoadSource === "offline-gdb" ? "🔌" : symbolLoadSource === "nm-fallback" ? "📦" : symbolLoadSource === "runtime-gdb" || symbolLoadSource === "fallback-runtime" ? "⚡" : symbolLoadSource === "error" ? "❌" : "·"} {t.doubleClickToAdd}
+                        {symbolLoadSource === "cache" ? "💾" : symbolLoadSource === "offline-gdb" ? "🔌" : symbolLoadSource === "offline-gdb+nm" ? "🔌📦" : symbolLoadSource === "nm-fallback" ? "📦" : symbolLoadSource === "runtime-gdb" || symbolLoadSource === "fallback-runtime" ? "⚡" : symbolLoadSource === "error" ? "❌" : "·"} {t.doubleClickToAdd}
                       </span>
                       <span style={{fontSize:"0.68em",color:"var(--muted)"}}>
                         {symbolCacheStats.variables > 0 && <>{symbolCacheStats.variables} vars</>}
@@ -8516,6 +8784,12 @@ function App() {
                         {Object.entries(DEVICE_PROFILES).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
                       </select>
                     </div>
+                    <h3>{language === "zh" ? "最大保留点数" : "Max Retained Points"}</h3>
+                    <div className="settings-row">
+                      <input type="number" value={chartMaxPoints} min={1000} max={200000} step={1000}
+                        onChange={(e) => setChartMaxPoints(Math.max(1000, Math.min(200000, Number(e.target.value) || 50000)))} />
+                      <span style={{fontSize:"0.78em",color:"var(--muted)"}}>1000 ~ 200000</span>
+                    </div>
                   </div>
                 )}
                 {settingsTab === "toolchain" && (
@@ -8616,6 +8890,24 @@ function App() {
             <WidgetCatalogPreview type={paletteDrag.type} />
           </div>
           <div className="widget-drag-ghost-title">{getWidgetTitle(paletteDrag.type)}</div>
+        </div>
+      )}
+
+      {/* ── Toast Stack (bottom-right) ──────────────────────────────── */}
+      {toasts.length > 0 && (
+        <div className="toast-stack">
+          {toasts.map((toast) => (
+            <div key={toast.id} className={`toast-card toast-${toast.type}`} onClick={() => dismissToast(toast.id)}>
+              <div className="toast-icon">
+                {toast.type === "success" ? "✓" : toast.type === "error" ? "✕" : toast.type === "warning" ? "⚠" : "ℹ"}
+              </div>
+              <div className="toast-body">
+                <div className="toast-title">{toast.title}</div>
+                {toast.message && <div className="toast-message">{toast.message}</div>}
+              </div>
+              <button className="toast-close" onClick={(e) => { e.stopPropagation(); dismissToast(toast.id); }}>&times;</button>
+            </div>
+          ))}
         </div>
       )}
     </div>

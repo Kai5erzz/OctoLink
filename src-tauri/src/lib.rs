@@ -3843,7 +3843,7 @@ fn gdb_list_global_variables(
     let include_static = request.include_static.unwrap_or(true);
     let include_functions = request.include_functions.unwrap_or(false);
     let include_system_files = request.include_system_files.unwrap_or(false);
-    let max_variables = request.max_variables.unwrap_or(5000);
+    let max_variables = request.max_variables.unwrap_or(50000).min(100000);
 
     let cmd = if let Some(ref filter) = request.filter {
         let escaped = escape_mi_string(&format!("info variables {}", filter));
@@ -4384,7 +4384,7 @@ struct OfflineGdbDiagnostics {
 fn offline_gdb_list_variables(req: OfflineListRequest) -> Result<GdbListVariablesResult, String> {
     let gdb_exe = req.gdb_path.as_deref().unwrap_or("arm-none-eabi-gdb").to_string();
     let start = std::time::Instant::now();
-    let out = run_offline_gdb_batch_out(&gdb_exe, &req.elf_path, &["set pagination off", "info variables"], 25)?;
+    let out = run_offline_gdb_batch_out(&gdb_exe, &req.elf_path, &["set pagination off", "set print elements 0", "info variables"], 25)?;
     let raw = out.combined.clone();
     let (variables, source_files) = parse_batch_info_variables(&raw);
     let has_vars = !variables.is_empty();
@@ -4490,9 +4490,16 @@ fn offline_nm_list_variables(req: OfflineNmListRequest) -> Result<GdbListVariabl
     for line in stdout.lines() {
         let line = line.trim();
         if line.is_empty() { continue; }
-        let parts: Vec<&str> = line.splitn(3, ' ').collect();
+        let parts: Vec<&str> = line.splitn(4, ' ').collect();
         if parts.len() < 2 { continue; }
-        let (_addr, sym_type, name) = if parts.len() == 2 { (parts[0], "", parts[1]) } else { (parts[0], parts[1], parts[2]) };
+        // nm -S output: "addr size type name" (4 fields) or "addr type name" (3 fields)
+        let (_addr, sym_type, name) = if parts.len() >= 4 && parts[2].len() == 1 && parts[2].chars().next().map(|c| c.is_ascii_alphabetic()).unwrap_or(false) {
+            (parts[0], parts[2], parts[3])
+        } else if parts.len() >= 3 {
+            (parts[0], parts[1], parts[2])
+        } else {
+            (parts[0], "", parts[1])
+        };
         let name = name.trim();
         if name.is_empty() || name.starts_with("__") || name.starts_with("_e") || name.starts_with("_s") { continue; }
         let s_type = sym_type.trim().to_uppercase();

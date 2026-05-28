@@ -3643,3 +3643,134 @@ body.octolink-expr-dragging select,
 .watch-quick-interval { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }
 .watch-quick-interval input { width: 72px; height: 32px; }
 @media (max-width: 1100px) { .watch-quickbar { align-items: stretch; flex-direction: column; } .watch-quickbar-actions { justify-content: flex-start; } .watch-quick-add-input { width: 100%; min-width: 180px; } }
+
+/* ── Toast Stack ──────────────────────────────────────────────────────── */
+.toast-stack {
+  position: fixed;
+  bottom: 16px;
+  right: 16px;
+  z-index: 10000;
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 8px;
+  pointer-events: none;
+  max-width: 360px;
+}
+.toast-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-lg);
+  pointer-events: auto;
+  cursor: pointer;
+  animation: toast-slide-in 160ms ease-out;
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+.toast-card:active { transform: scale(0.98); }
+.toast-card.toast-success { border-left: 3px solid var(--success); }
+.toast-card.toast-error { border-left: 3px solid var(--danger); }
+.toast-card.toast-warning { border-left: 3px solid var(--warning); }
+.toast-card.toast-info { border-left: 3px solid var(--accent); }
+.toast-icon {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: #fff;
+}
+.toast-success .toast-icon { background: var(--success); }
+.toast-error .toast-icon { background: var(--danger); }
+.toast-warning .toast-icon { background: var(--warning); }
+.toast-info .toast-icon { background: var(--accent); }
+.toast-body { flex: 1; min-width: 0; }
+.toast-title { font-size: 12px; font-weight: 600; color: var(--text); line-height: 1.3; }
+.toast-message { font-size: 11px; color: var(--muted); margin-top: 2px; line-height: 1.3; word-break: break-all; }
+.toast-close {
+  flex-shrink: 0;
+  background: none;
+  border: none;
+  color: var(--muted);
+  font-size: 16px;
+  cursor: pointer;
+  padding: 0 2px;
+  line-height: 1;
+}
+.toast-close:hover { color: var(--text); }
+
+@keyframes toast-slide-in {
+  from { opacity: 0; transform: translateX(24px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+/* ── Serial Decoder Panel Fix ─────────────────────────────────────────── */
+.serial-decoder-panel { overflow: visible; }
+.serial-field-label.full { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+.serial-control.full { width: 100%; }
+.serial-action-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+@media (min-width: 1200px) {
+  .serial-action-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+  .serial-action-grid button:last-child {
+    grid-column: 1 / -1;
+  }
+}
+.serial-console-hint {
+  margin-top: 8px;
+  padding: 8px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.btn-link-inline {
+  margin-left: 6px;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+  padding: 0;
+  font-size: inherit;
+}
+.btn-link-inline:hover { text-decoration: underline; }
+
+/* ── Right Rail Scroll Fix ────────────────────────────────────────────── */
+.right-rail { overflow-y: auto; min-height: 0; }
+
+/* ── UI Animations ────────────────────────────────────────────────────── */
+.panel { transition: box-shadow 140ms ease; }
+.panel:hover { box-shadow: var(--shadow); }
+.widget-card { transition: transform 140ms ease, box-shadow 140ms ease; }
+.widget-card:hover { transform: translateY(-1px); box-shadow: var(--shadow-lg); }
+.settings-modal, .rename-workspace-modal, .devtools-modal { animation: modal-fade-in 150ms ease-out; }
+@keyframes modal-fade-in {
+  from { opacity: 0; transform: scale(0.97); }
+  to { opacity: 1; transform: scale(1); }
+}
+button { transition: background 120ms ease, border-color 120ms ease, transform 100ms ease; }
+button:active { transform: scale(0.97); }
+.tab-button, .settings-sidebar-item { transition: background 120ms ease, color 120ms ease; }
+.badge { transition: background 120ms ease, color 120ms ease; }
+
+/* ── Reduced Motion ───────────────────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
