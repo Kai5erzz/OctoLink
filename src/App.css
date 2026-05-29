@@ -623,6 +623,8 @@ body.octolink-resizing * {
   height: 100%;
   min-height: 0;
   position: relative;
+  cursor: crosshair;
+  overscroll-behavior: contain;
 }
 
 .live-plot-canvas {
@@ -3048,12 +3050,26 @@ body.octolink-widget-dragging * { cursor: grabbing !important; }
   padding: 16px;
 }
 
+.widget-empty-hint {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  color: var(--muted);
+  font-size: 0.8em;
+  text-align: center;
+  padding: 12px;
+  opacity: 0.7;
+  user-select: none;
+}
+
 /* ── Bitfield Widget ───────────────────────────────────────────────────── */
 
 .bitfield-widget {
   padding: 4px;
   height: 100%;
   align-content: start;
+  overflow: auto;
 }
 .bitfield-cell {
   width: 22px; height: 22px;
@@ -3352,10 +3368,15 @@ body.octolink-palette-dragging * { cursor: grabbing !important; }
 .multi-selection-actions button { font-size: 0.72em; }
 
 /* ── Status LED ─────────────────────────────────────────────────────── */
+.status-led-widget { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; gap: 6px; }
 .status-led-dot { width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--border-strong); transition: background 0.2s, box-shadow 0.2s; }
 .status-led-dot.on { border-color: transparent; }
 .status-led-dot.blink { animation: led-blink 0.8s ease-in-out infinite; }
+.status-led-threshold { font-size: 0.7em; color: var(--muted); font-family: "Cascadia Code", "Fira Code", Consolas, monospace; }
 @keyframes led-blink { 0%,100% { opacity:1; } 50% { opacity:0.3; } }
+
+/* ── Raw Text Widget ──────────────────────────────────────────────────── */
+.raw-text-widget { font-size: 0.72em; padding: 4px; line-height: 1.4; height: 100%; overflow: auto; }
 
 /* ── Binding Status ──────────────────────────────────────────────────── */
 .widget-binding-status { font-size: 0.65em; padding: 1px 6px; border-radius: 999px; white-space: nowrap; flex-shrink: 0; }

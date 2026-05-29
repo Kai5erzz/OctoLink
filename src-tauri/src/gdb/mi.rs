@@ -1,0 +1,154 @@
+use std::io::Write;
+use std::time::{Duration, SystemTime};
+use tauri::{AppHandle, Emitter};
+
+use crate::state::GdbProcessState;
+use crate::types::GdbLogEvent;
+use crate::utils::process::check_child_alive;
+use crate::utils::time::timestamp_ms;
+
+/// Send a MI command without token wait. For -exec-continue / -exec-interrupt
+/// that rely on async records (*running, *stopped) rather than token responses.
+pub fn send_gdb_mi_command_no_wait(
+    command_body: &str,
+    state: &GdbProcessState,
+    app: Option<&AppHandle>,
+    emit_debug_log: bool,
+) -> Result<(), String> {
+    {
+        let mut guard = state.child.lock().map_err(|e| e.to_string())?;
+        if let Some(child) = guard.as_mut() {
+            if !check_child_alive(child) {
+                return Err("GDB is not running".to_string());
+            }
+        } else {
+            return Err("GDB is not running".to_string());
+        }
+    }
+
+    let full_cmd = format!("{}\n", command_body);
+
+    if emit_debug_log {
+        if let Some(app_handle) = app {
+            let debug_line = format!("[octolink -> gdb no-wait] {}", command_body);
+            let _ = app_handle.emit(
+                "gdb-log",
+                &GdbLogEvent {
+                    stream: "octolink".to_string(),
+                    line: debug_line,
+                    timestamp_ms: timestamp_ms(),
+                },
+            );
+        }
+    }
+
+    let mut si = state.stdin.lock().map_err(|e| e.to_string())?;
+    if let Some(ref mut stdin) = *si {
+        stdin
+            .write_all(full_cmd.as_bytes())
+            .map_err(|e| format!("Failed to write to GDB stdin: {}", e))?;
+        stdin
+            .flush()
+            .map_err(|e| format!("Failed to flush: {}", e))?;
+    } else {
+        return Err("GDB stdin not available".to_string());
+    }
+    Ok(())
+}
+
+/// Internal: send a token-prefixed MI command and wait for the result line.
+/// `command_body` must include the leading dash, e.g. "-data-evaluate-expression \"uwTick\""
+/// `emit_debug_log` controls whether to emit [octolink -> gdb] to frontend log.
+pub fn send_gdb_mi_command_wait(
+    command_body: &str,
+    timeout_ms: u64,
+    state: &GdbProcessState,
+    app: Option<&AppHandle>,
+    emit_debug_log: bool,
+) -> Result<(u64, String), String> {
+    {
+        let mut guard = state.child.lock().map_err(|e| e.to_string())?;
+        if let Some(child) = guard.as_mut() {
+            if !check_child_alive(child) {
+                return Err("GDB is not running".to_string());
+            }
+        } else {
+            return Err("GDB is not running".to_string());
+        }
+    }
+
+    let token = {
+        let mut tok = state.next_token.lock().map_err(|e| e.to_string())?;
+        let t = *tok;
+        *tok += 1;
+        t
+    };
+
+    let full_cmd = format!("{}{}\n", token, command_body);
+
+    {
+        let mut accs = state
+            .pending_accumulators
+            .lock()
+            .map_err(|e| e.to_string())?;
+        accs.insert(token, Vec::new());
+    }
+
+    if emit_debug_log {
+        if let Some(app_handle) = app {
+            let debug_line = format!("[octolink -> gdb] {}{}", token, command_body);
+            let _ = app_handle.emit(
+                "gdb-log",
+                &GdbLogEvent {
+                    stream: "octolink".to_string(),
+                    line: debug_line,
+                    timestamp_ms: timestamp_ms(),
+                },
+            );
+        }
+    }
+
+    {
+        let mut si = state.stdin.lock().map_err(|e| e.to_string())?;
+        if let Some(ref mut stdin) = *si {
+            stdin
+                .write_all(full_cmd.as_bytes())
+                .map_err(|e| format!("Failed to write to GDB stdin: {}", e))?;
+            stdin
+                .flush()
+                .map_err(|e| format!("Failed to flush: {}", e))?;
+        } else {
+            return Err("GDB stdin not available".to_string());
+        }
+    }
+
+    let deadline = SystemTime::now() + Duration::from_millis(timeout_ms);
+    loop {
+        {
+            let mut pending = state
+                .pending_responses
+                .lock()
+                .map_err(|e| e.to_string())?;
+            if let Some(response) = pending.remove(&token) {
+                return Ok((token, response));
+            }
+        }
+
+        if SystemTime::now() >= deadline {
+            let _ = state
+                .pending_responses
+                .lock()
+                .map(|mut p| p.remove(&token));
+            let _ = state
+                .pending_accumulators
+                .lock()
+                .map(|mut a| a.remove(&token));
+            return Err(format!(
+                "Timeout waiting for GDB response to token {}",
+                token
+            ));
+        }
+
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
