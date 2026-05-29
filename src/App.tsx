@@ -127,6 +127,7 @@ function LivePlotCanvas({
   const timeRangeRef = useRef({ tStart: 0, tEnd: 0, padLeft: 72, padTop: 20, plotW: 0, plotH: 0 });
   const lockedYRangeRef = useRef<{ min: number; max: number } | null>(null);
   const prevAutoScaleRef = useRef(autoScale);
+  const currentYRangeRef = useRef<{ min: number; max: number } | null>(null);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -169,6 +170,16 @@ function LivePlotCanvas({
     const PAD = { top: 20, right: 18, bottom: 28, left: 72 };
     const plotW = W - PAD.left - PAD.right;
     const plotH = H - PAD.top - PAD.bottom;
+    const plotRect = { x: PAD.left, y: PAD.top, width: plotW, height: plotH };
+
+    // ── Stable Y coordinate mapping ────────────────────────────────────
+    function yToPx(value: number, rangeMin: number, rangeMax: number, rectY: number, rectH: number): number {
+      const span = rangeMax - rangeMin;
+      if (!Number.isFinite(value) || !Number.isFinite(span) || Math.abs(span) < 1e-12) {
+        return rectY + rectH / 2;
+      }
+      return rectY + rectH - ((value - rangeMin) / span) * rectH;
+    }
 
     const visible = watchVars.filter((v) => {
       const cfg = plotChannelCfg[v.id];
@@ -373,32 +384,47 @@ function LivePlotCanvas({
 
     // ── Range / draw helpers ─────────────────────────────────────────
     function computeRange(points: { v: number }[], cfg: PlotChannelConfig | undefined): { min: number; max: number } {
+      const safeYZoom = Math.max(yZoom, 0.01);
+
       // Manual per-channel Y takes priority
       if (cfg?.yMode === "manual" && Number.isFinite(cfg.yMin) && Number.isFinite(cfg.yMax) && cfg.yMax! > cfg.yMin!) {
-        const scale = cfg?.yScale ?? 1;
+        const scale = (cfg?.yScale ?? 1) * safeYZoom;
         const center = (cfg.yMin! + cfg.yMax!) / 2;
-        const half = ((cfg.yMax! - cfg.yMin!) / 2) / Math.max(scale * yZoom, 0.01);
-        return { min: center - half, max: center + half };
+        const half = ((cfg.yMax! - cfg.yMin!) / 2) / Math.max(scale, 0.01);
+        const lo = center - half, hi = center + half;
+        return { min: lo, max: hi };
       }
       // When autoScale is off, use locked range (yZoom still applies to locked range)
       if (!autoScale && lockedYRangeRef.current) {
         const lr = lockedYRangeRef.current;
         const center = (lr.min + lr.max) / 2;
-        const half = ((lr.max - lr.min) / 2) / Math.max(yZoom, 0.01);
+        const half = ((lr.max - lr.min) / 2) / Math.max(safeYZoom, 0.01);
         const lo = center - half;
         const hi = center + half;
         if (hi - lo < 1e-6) return { min: center - 0.5, max: center + 0.5 };
         return { min: lo, max: hi };
       }
-      // Auto range from data
+      // Auto range from data — filter NaN/Infinity
       let lo = Infinity, hi = -Infinity;
-      for (const p of points) { if (p.v < lo) lo = p.v; if (p.v > hi) hi = p.v; }
-      if (!Number.isFinite(lo) || !Number.isFinite(hi)) return { min: 0, max: 1 };
-      const margin = (hi - lo) * 0.1 || 1;
-      lo -= margin; hi += margin;
-      const scale = cfg?.yScale ?? 1;
+      for (const p of points) {
+        if (!Number.isFinite(p.v)) continue;
+        if (p.v < lo) lo = p.v;
+        if (p.v > hi) hi = p.v;
+      }
+      if (!Number.isFinite(lo) || !Number.isFinite(hi)) return { min: -1, max: 1 };
+      // min == max: expand to avoid division by zero
+      if (Math.abs(hi - lo) < 1e-12) {
+        const abs = Math.abs(lo);
+        const expand = abs > 1 ? abs * 0.05 : 1;
+        lo -= expand; hi += expand;
+      }
+      // 8% padding
+      const pad = (hi - lo) * 0.08;
+      lo -= pad; hi += pad;
+      // Apply yScale * yZoom centered
+      const scale = (cfg?.yScale ?? 1) * safeYZoom;
       const center = (lo + hi) / 2;
-      const half = ((hi - lo) / 2) / Math.max(scale * yZoom, 0.01);
+      const half = ((hi - lo) / 2) / Math.max(scale, 0.01);
       lo = center - half; hi = center + half;
       if (hi - lo < 1e-6) { lo = center - 0.5; hi = center + 0.5; }
       return { min: lo, max: hi };
@@ -422,7 +448,14 @@ function LivePlotCanvas({
       let started = false;
       let lastPoint: { t: number; sessionId?: number } | null = null;
       for (const p of sampledPoints) {
-        const x = toX(p.t), y = toY(p.v);
+        // Break path on non-finite values
+        if (!Number.isFinite(p.v)) {
+          started = false; lastPoint = null; continue;
+        }
+        const x = toX(p.t);
+        const yRaw = toY(p.v);
+        // Soft pixel clamp to prevent extreme canvas path coordinates
+        const y = Math.max(plotRect.y - 10000, Math.min(plotRect.y + plotRect.height + 10000, yRaw));
         const shouldBreak = !lastPoint
           || (p.sessionId !== undefined && lastPoint.sessionId !== undefined && p.sessionId !== lastPoint.sessionId)
           || (p.t - lastPoint.t > maxGapMs);
@@ -436,6 +469,7 @@ function LivePlotCanvas({
       if (points.length === 0) return;
       ctx.fillStyle = color;
       const drawPt = (p: { t: number; v: number }) => {
+        if (!Number.isFinite(p.v)) return;
         ctx.beginPath(); ctx.arc(toX(p.t), toY(p.v), 2.5, 0, Math.PI * 2); ctx.fill();
       };
       if (points.length <= 3) { points.forEach(drawPt); } else { drawPt(points[points.length - 1]); }
@@ -476,7 +510,7 @@ function LivePlotCanvas({
         ctx.strokeStyle = gridColor;
         ctx.lineWidth = 0.5;
         for (const tick of yTicks) {
-          const y = top + height - ((tick - yMin) / (yMax - yMin)) * height;
+          const y = yToPx(tick, yMin, yMax, top, height);
           if (y < top - 1 || y > top + height + 1) continue;
           ctx.beginPath();
           ctx.moveTo(gridLeft, y);
@@ -491,7 +525,7 @@ function LivePlotCanvas({
       ctx.textAlign = align === "right" ? "right" : "left";
       ctx.textBaseline = "middle";
       for (const tick of yTicks) {
-        const y = top + height - ((tick - yMin) / (yMax - yMin)) * height;
+        const y = yToPx(tick, yMin, yMax, top, height);
         if (y < top - 4 || y > top + height + 4) continue;
         ctx.fillText(formatTickValue(tick), labelX, y);
       }
@@ -518,7 +552,11 @@ function LivePlotCanvas({
     if (yScaleMode === "global") {
       let yMin = Infinity, yMax = -Infinity;
       for (const s of seriesData) {
-        for (const p of s.points) { if (p.v < yMin) yMin = p.v; if (p.v > yMax) yMax = p.v; }
+        for (const p of s.points) {
+          if (!Number.isFinite(p.v)) continue;
+          if (p.v < yMin) yMin = p.v;
+          if (p.v > yMax) yMax = p.v;
+        }
       }
       const singleCfg = visible.length === 1 ? plotChannelCfg[visible[0].id] : undefined;
       if (singleCfg?.yMode === "manual" && Number.isFinite(singleCfg.yMin) && Number.isFinite(singleCfg.yMax) && singleCfg.yMax! > singleCfg.yMin!) {
@@ -542,6 +580,7 @@ function LivePlotCanvas({
       const half = ((yMax - yMin) / 2) / Math.max(effectiveYZoom, 0.01);
       yMin = center - half; yMax = center + half;
       if (yMax - yMin < 1e-6) { yMin = center - 0.5; yMax = center + 0.5; }
+      currentYRangeRef.current = { min: yMin, max: yMax };
 
       // Draw plot area border
       ctx.strokeStyle = plotBorder; ctx.lineWidth = 1;
@@ -559,12 +598,18 @@ function LivePlotCanvas({
       });
 
       drawXGridAndLabels();
-      const toY = (v: number) => PAD.top + plotH - ((v - yMin) / (yMax - yMin)) * plotH;
+      const toY = (v: number) => yToPx(v, yMin, yMax, PAD.top, plotH);
+      // Clip to plot area before drawing curves
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(plotRect.x, plotRect.y, plotRect.width, plotRect.height);
+      ctx.clip();
       for (let si = 0; si < seriesData.length; si++) {
         const s = seriesData[si];
         const cfg = plotChannelCfg[s.id];
         drawSeriesLine(s.points, toY, cfg?.color ?? CHART_COLORS[si % CHART_COLORS.length], cfg?.lineWidth ?? 1.5);
       }
+      ctx.restore();
       // Scale difference warning
       if (seriesData.length > 1) {
         const ranges = seriesData.map((s) => {
@@ -630,14 +675,20 @@ function LivePlotCanvas({
 
       drawXGridAndLabels();
 
+      // Clip to plot area before drawing curves
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(plotRect.x, plotRect.y, plotRect.width, plotRect.height);
+      ctx.clip();
       for (let si = 0; si < seriesData.length; si++) {
         const s = seriesData[si];
         const cfg = plotChannelCfg[s.id];
         const range = computeRange(s.points, cfg);
-        const toY = (v: number) => PAD.top + plotH - ((v - range.min) / (range.max - range.min)) * plotH;
+        const toY = (v: number) => yToPx(v, range.min, range.max, PAD.top, plotH);
         drawSeriesLine(s.points, toY, cfg?.color ?? CHART_COLORS[si % CHART_COLORS.length], cfg?.lineWidth ?? 1.5);
         drawMarkers(s.points, toY, cfg?.color ?? CHART_COLORS[si % CHART_COLORS.length]);
       }
+      ctx.restore();
 
       // Legend with ranges
       ctx.font = "10px sans-serif"; let legendX = PAD.left + 8; let legendY = PAD.top + 38;
@@ -716,9 +767,15 @@ function LivePlotCanvas({
         }
         ctx.textAlign = "start";
 
-        const toY = (v: number) => laneTop + laneH - ((v - range.min) / (range.max - range.min)) * laneH;
+        // Clip to lane area before drawing curves
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(PAD.left, laneTop, plotW, laneH);
+        ctx.clip();
+        const toY = (v: number) => yToPx(v, range.min, range.max, laneTop, laneH);
         drawSeriesLine(s.points, toY, color, cfg?.lineWidth ?? 1.5);
         drawMarkers(s.points, toY, color);
+        ctx.restore();
       }
 
       // X axis labels at bottom
@@ -818,6 +875,12 @@ function LivePlotCanvas({
     return Math.max(lo, Math.min(hi, v));
   }, []);
 
+  const pxToY = useCallback((px: number, rangeMin: number, rangeMax: number, rectY: number, rectH: number): number => {
+    if (rectH <= 0) return (rangeMin + rangeMax) / 2;
+    const span = rangeMax - rangeMin;
+    return rangeMin + (1 - (px - rectY) / rectH) * span;
+  }, []);
+
   const handlePlotDoubleClick = useCallback(() => {
     if (onViewportChange) {
       onViewportChange({ xMode: "auto_fit", xZoom: 1, xPan: 1, yZoom: 1, autoScale: true });
@@ -832,9 +895,31 @@ function LivePlotCanvas({
     e.stopPropagation();
     const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
     if (e.shiftKey) {
-      // Shift+wheel: Y zoom; auto-disable autoScale if needed
+      // Shift+wheel: Y zoom anchored at mouse position; auto-disable autoScale
       if (onViewportChange) {
-        onViewportChange({ yZoom: clampNum(yZoom * factor, 0.1, 20), autoScale: false });
+        const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+        const mouseY = e.clientY - rect.top;
+        const yRange = currentYRangeRef.current;
+        if (yRange && timeRangeRef.current.plotH > 0) {
+          // Anchor at mouse Y value
+          const anchorValue = pxToY(mouseY, yRange.min, yRange.max, timeRangeRef.current.padTop, timeRangeRef.current.plotH);
+          const oldSpan = yRange.max - yRange.min;
+          const newSpan = oldSpan * (1 / factor); // factor > 1 means zoom in (smaller span)
+          const clampedSpan = clampNum(newSpan, 1e-6, 1e12);
+          // Compute new range centered at anchor
+          const ratioAbove = (yRange.max - anchorValue) / oldSpan;
+          const ratioBelow = (anchorValue - yRange.min) / oldSpan;
+          const newMax = anchorValue + ratioAbove * clampedSpan;
+          const newMin = anchorValue - ratioBelow * clampedSpan;
+          // Convert back to yZoom: if old locked range had span L, new yZoom = L / newSpan
+          // But we don't have L here, so we just scale the current yZoom
+          const newZoom = clampNum(yZoom * factor, 0.1, 20);
+          // Store the anchored range as locked so auto-scale doesn't immediately override
+          lockedYRangeRef.current = { min: newMin, max: newMax };
+          onViewportChange({ yZoom: newZoom, autoScale: false });
+        } else {
+          onViewportChange({ yZoom: clampNum(yZoom * factor, 0.1, 20), autoScale: false });
+        }
       }
     } else if (e.altKey) {
       // Alt+wheel: X pan; switch from auto_fit to full_history first
