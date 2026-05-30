@@ -128,6 +128,17 @@ export interface EvaluateExpressionResult {
   error?: string | null;
 }
 
+export interface WriteGdbVariableResult {
+  expression: string;
+  requestedValue: string;
+  success: boolean;
+  verified: boolean;
+  readBackValue?: string | null;
+  writeRawResponse: string;
+  readRawResponse: string;
+  error?: string | null;
+}
+
 export interface ReadMemoryBytesResult {
   address: string;
   length: number;

@@ -134,6 +134,27 @@ pub struct EvaluateExpressionResult {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WriteGdbVariableRequest {
+    pub expression: String,
+    pub value: String,
+    pub timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WriteGdbVariableResult {
+    pub expression: String,
+    pub requested_value: String,
+    pub success: bool,
+    pub verified: bool,
+    pub read_back_value: Option<String>,
+    pub write_raw_response: String,
+    pub read_raw_response: String,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct WatchExpressionRequest {
     pub expressions: Vec<String>,
     pub timeout_ms: Option<u64>,

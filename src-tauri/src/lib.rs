@@ -1,11 +1,11 @@
-pub mod types;
-pub mod state;
-pub mod utils;
 pub mod commands;
-pub mod openocd;
 pub mod gdb;
+pub mod openocd;
 pub mod serial;
+pub mod state;
 pub mod symbols;
+pub mod types;
+pub mod utils;
 
 pub fn default_true() -> bool {
     true
@@ -36,6 +36,7 @@ pub fn run() {
             commands::gdb::send_gdb_mi_command,
             commands::gdb::connect_gdb_to_openocd,
             commands::gdb::evaluate_expression,
+            commands::gdb::write_gdb_variable,
             commands::gdb::batch_evaluate_expressions,
             commands::gdb::continue_target,
             commands::gdb::interrupt_target,

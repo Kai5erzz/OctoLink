@@ -4,14 +4,12 @@ use tauri::AppHandle;
 use crate::gdb::eval::{batch_evaluate_expressions_inner, evaluate_expression_inner};
 use crate::gdb::mi::{send_gdb_mi_command_no_wait, send_gdb_mi_command_wait};
 use crate::gdb::process::{get_gdb_status_from_state, start_gdb_process, stop_gdb_process};
-use crate::gdb::target::{
-    continue_target_inner, interrupt_target_inner,
-};
+use crate::gdb::target::{continue_target_inner, interrupt_target_inner};
 use crate::state::GdbProcessState;
 use crate::types::{
     BatchEvaluateResult, ConnectGdbResult, EvaluateExpressionRequest, EvaluateExpressionResult,
-    GdbCommandResult, GdbConfig,
-    GdbStatus, WatchExpressionRequest,
+    GdbCommandResult, GdbConfig, GdbStatus, WatchExpressionRequest, WriteGdbVariableRequest,
+    WriteGdbVariableResult,
 };
 use crate::utils::mi::{escape_mi_string, extract_mi_string_field};
 use crate::utils::process::check_child_alive;
@@ -60,7 +58,9 @@ pub fn send_gdb_mi_command(
         stdin
             .write_all(cmd.as_bytes())
             .map_err(|e| format!("Failed to write to GDB stdin: {}", e))?;
-        stdin.flush().map_err(|e| format!("Failed to flush: {}", e))?;
+        stdin
+            .flush()
+            .map_err(|e| format!("Failed to flush: {}", e))?;
 
         Ok(GdbCommandResult {
             sent: true,
@@ -120,8 +120,16 @@ pub fn connect_gdb_to_openocd(
                 let guard = state.child.lock().unwrap_or_else(|e| e.into_inner());
                 guard.as_ref().map(|c| c.id())
             };
-            let ts = state.target_state.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let ls = state.last_stop_reason.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let ts = state
+                .target_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let ls = state
+                .last_stop_reason
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             let status = GdbStatus {
                 running: true,
                 pid,
@@ -152,8 +160,16 @@ pub fn connect_gdb_to_openocd(
                 let guard = state.child.lock().unwrap_or_else(|e| e.into_inner());
                 guard.as_ref().map(|c| c.id())
             };
-            let ts = state.target_state.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let ls = state.last_stop_reason.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let ts = state
+                .target_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let ls = state
+                .last_stop_reason
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             let status = GdbStatus {
                 running: true,
                 pid,
@@ -185,7 +201,98 @@ pub fn evaluate_expression(
 ) -> Result<EvaluateExpressionResult, String> {
     let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
     let timeout = request.timeout_ms.unwrap_or(2000);
-    Ok(evaluate_expression_inner(&request.expression, timeout, &state, Some(&app), true))
+    Ok(evaluate_expression_inner(
+        &request.expression,
+        timeout,
+        &state,
+        Some(&app),
+        true,
+    ))
+}
+
+#[tauri::command]
+pub fn write_gdb_variable(
+    request: WriteGdbVariableRequest,
+    app: AppHandle,
+    state: tauri::State<'_, GdbProcessState>,
+) -> Result<WriteGdbVariableResult, String> {
+    let expression = request.expression.trim().to_string();
+    let value = request.value.trim().to_string();
+    if expression.is_empty() {
+        return Err("Expression is empty".to_string());
+    }
+    if value.is_empty() {
+        return Err("Value is empty".to_string());
+    }
+    if expression.contains('\n')
+        || expression.contains('\r')
+        || value.contains('\n')
+        || value.contains('\r')
+    {
+        return Err("Expression and value must be single-line".to_string());
+    }
+
+    let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
+
+    {
+        let mut guard = state.child.lock().map_err(|e| e.to_string())?;
+        if let Some(child) = guard.as_mut() {
+            if !check_child_alive(child) {
+                return Err("GDB is not running".to_string());
+            }
+        } else {
+            return Err("GDB is not running".to_string());
+        }
+    }
+
+    let timeout = request.timeout_ms.unwrap_or(2500);
+    let console_cmd = format!("set var {} = {}", expression, value);
+    let escaped = escape_mi_string(&console_cmd);
+    let command_body = format!("-interpreter-exec console \"{}\"", escaped);
+
+    let write_result = send_gdb_mi_command_wait(&command_body, timeout, &state, Some(&app), true);
+    match write_result {
+        Ok((_token, write_raw)) => {
+            if write_raw.contains("^error") {
+                let msg = extract_mi_string_field(&write_raw, "msg")
+                    .unwrap_or_else(|| "GDB rejected variable write".to_string());
+                return Ok(WriteGdbVariableResult {
+                    expression,
+                    requested_value: value,
+                    success: false,
+                    verified: false,
+                    read_back_value: None,
+                    write_raw_response: write_raw,
+                    read_raw_response: String::new(),
+                    error: Some(msg),
+                });
+            }
+
+            let read_back =
+                evaluate_expression_inner(&expression, timeout, &state, Some(&app), false);
+            let verified = read_back.success && read_back.value.is_some();
+            Ok(WriteGdbVariableResult {
+                expression,
+                requested_value: value,
+                success: verified,
+                verified,
+                read_back_value: read_back.value,
+                write_raw_response: write_raw,
+                read_raw_response: read_back.raw_response,
+                error: read_back.error,
+            })
+        }
+        Err(e) => Ok(WriteGdbVariableResult {
+            expression,
+            requested_value: value,
+            success: false,
+            verified: false,
+            read_back_value: None,
+            write_raw_response: String::new(),
+            read_raw_response: String::new(),
+            error: Some(e),
+        }),
+    }
 }
 
 #[tauri::command]
@@ -215,7 +322,12 @@ pub fn batch_evaluate_expressions(
     }
 
     let timeout = request.timeout_ms.unwrap_or(500);
-    Ok(batch_evaluate_expressions_inner(&request.expressions, timeout, &state, Some(&app)))
+    Ok(batch_evaluate_expressions_inner(
+        &request.expressions,
+        timeout,
+        &state,
+        Some(&app),
+    ))
 }
 
 #[tauri::command]
