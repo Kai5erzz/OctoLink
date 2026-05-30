@@ -182,6 +182,35 @@ pub struct WatchPollResult {
     pub stopped_seq_after: u64,
 }
 
+// ── GDB Variable Overwrite ────────────────────────────────────────────────
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetGdbVariableRequest {
+    pub expression: String,
+    pub value: String,
+    pub timeout_ms: Option<u64>,
+    pub halt_if_running: Option<bool>,
+    pub verify: Option<bool>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetGdbVariableResult {
+    pub expression: String,
+    pub requested_value: String,
+    pub success: bool,
+    pub write_raw_response: String,
+    pub readback_value: Option<String>,
+    pub readback_raw_response: String,
+    pub verified: bool,
+    pub target_state_before: String,
+    pub target_state_after: String,
+    pub resumed: bool,
+    pub error: Option<String>,
+    pub elapsed_ms: u128,
+}
+
 // ── Memory ────────────────────────────────────────────────────────────────
 
 #[derive(Clone, Serialize)]

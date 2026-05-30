@@ -2949,6 +2949,113 @@ body.octolink-widget-dragging * { cursor: grabbing !important; }
   overflow: hidden;
   background: var(--surface-2);
 }
+
+/* ── Dock Zone System ──────────────────────────────────────────────────── */
+
+.left-dock-rail {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface-2);
+}
+
+.dock-zone {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
+}
+
+.dock-zone-left,
+.dock-zone-right {
+  height: 100%;
+}
+
+.bottom-dock-zone,
+.dock-zone-bottom {
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.docked-panel-shell {
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+
+.dock-zone-left .docked-panel-shell,
+.dock-zone-right .docked-panel-shell {
+  flex: 1 1 0;
+}
+
+.dock-zone-bottom .docked-panel-shell {
+  flex: 1 1 0;
+}
+
+.docked-panel-header {
+  flex: 0 0 34px;
+  min-height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+  cursor: grab;
+  user-select: none;
+}
+
+.docked-panel-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.docked-panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.docked-panel-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.dock-zone-empty {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.console-terminal-panel,
+.watch-table-wrap,
+.dashboard-canvas,
+.dashboard-canvas-grid {
+  min-height: 0;
+  min-width: 0;
+}
 .side-panel-header {
   padding: 10px 12px;
   border-bottom: 1px solid var(--border);
@@ -3787,6 +3894,79 @@ button { transition: background 120ms ease, border-color 120ms ease, transform 1
 button:active { transform: scale(0.97); }
 .tab-button, .settings-sidebar-item { transition: background 120ms ease, color 120ms ease; }
 .badge { transition: background 120ms ease, color 120ms ease; }
+
+/* ── Watch Overwrite Table ────────────────────────────────────────────── */
+.watch-table-wrap { overflow-x: auto; overflow-y: auto; flex: 1; }
+.watch-table { border-collapse: collapse; width: 100%; font-size: 0.78em; }
+.watch-table th { position: sticky; top: 0; background: var(--surface-2, #f5f0ea); font-size: 0.85em; font-weight: 600; color: var(--muted); padding: 4px 6px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; z-index: 1; }
+.watch-table td { padding: 3px 6px; border-bottom: 1px solid var(--border, #eee); vertical-align: middle; }
+.watch-table tr:hover { background: var(--accent-bg, rgba(99,102,241,0.06)); }
+.watch-table tr.active { background: var(--accent-bg, rgba(99,102,241,0.1)); }
+.watch-expr { font-family: "Cascadia Code", "Fira Code", Consolas, monospace; font-weight: 600; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.watch-value { font-family: monospace; font-weight: 700; color: var(--success, #16a34a); max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.watch-overwrite-input { width: 90px; height: 22px; font-size: 0.85em; border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; background: var(--surface, #fff); color: var(--text); font-family: monospace; }
+.watch-overwrite-input:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 2px var(--accent-bg); }
+.watch-overwrite-input:disabled { opacity: 0.5; cursor: not-allowed; }
+.watch-overwrite-button { height: 22px; font-size: 0.75em; padding: 0 6px; min-width: 24px; }
+.watch-write-status.ok { color: var(--success, #16a34a); }
+.watch-write-status.mismatch { color: var(--warning, #d97706); }
+.watch-write-status.error { color: var(--danger, #dc2626); }
+.watch-write-status.writing { color: var(--muted); }
+.watch-write-status.idle { color: var(--muted); }
+
+/* ── Panel Float Button ──────────────────────────────────────────────── */
+.panel-float-button { background: none; border: none; cursor: pointer; font-size: 14px; color: var(--muted); padding: 2px 4px; border-radius: 4px; line-height: 1; transition: color 0.15s, background 0.15s; }
+.panel-float-button:hover { color: var(--accent); background: var(--accent-bg); }
+
+/* ── Dockable Panel Header (docked panels that can be dragged to float) ── */
+.dockable-panel-header { cursor: grab; user-select: none; }
+.dockable-panel-header:active { cursor: grabbing; }
+.dockable-panel-header button,
+.dockable-panel-header input,
+.dockable-panel-header select { cursor: pointer; }
+
+/* ── Floating Panel ──────────────────────────────────────────────────── */
+.floating-panel { position: fixed; z-index: 1200; display: flex; flex-direction: column; background: var(--surface, #fdf8f0); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 8px 32px rgba(0,0,0,0.18), 0 2px 8px rgba(0,0,0,0.08); overflow: hidden; min-width: 320px; min-height: 180px; }
+.floating-panel.dragging { opacity: 0.92; box-shadow: 0 12px 48px rgba(0,0,0,0.24); }
+.floating-panel-header { display: flex; align-items: center; padding: 6px 10px; background: var(--surface-2, #f0ebe3); border-bottom: 1px solid var(--border); cursor: grab; user-select: none; gap: 8px; flex-shrink: 0; height: 36px; }
+.floating-panel-header:active { cursor: grabbing; }
+.floating-panel-title { font-size: 0.82em; font-weight: 600; color: var(--text); flex: 1; }
+.floating-panel-actions { display: flex; gap: 2px; position: relative; z-index: 2; pointer-events: auto; }
+.floating-panel-action { background: none; border: none; cursor: pointer; font-size: 14px; color: var(--muted); padding: 2px 6px; border-radius: 4px; line-height: 1; pointer-events: auto; width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; }
+.floating-panel-action:hover { color: var(--accent); background: var(--accent-bg); }
+.floating-panel-body { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+.dock-panel-resize-handle { position: absolute; right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize; z-index: 10; }
+.dock-panel-resize-handle::before { content: ""; position: absolute; right: 3px; bottom: 3px; width: 8px; height: 8px; border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted); opacity: 0.5; }
+
+body.octolink-panel-dragging { cursor: grabbing !important; user-select: none !important; }
+body.octolink-panel-dragging * { cursor: grabbing !important; }
+body.octolink-panel-resizing { cursor: nwse-resize !important; user-select: none !important; }
+body.octolink-panel-resizing * { cursor: nwse-resize !important; }
+
+/* ── Console Terminal Panel (shared between docked and floating) ──────── */
+.console-terminal-panel { height: 100%; min-height: 0; display: flex; flex-direction: column; background: var(--surface); }
+.console-terminal-toolbar { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--border); background: var(--surface-2); }
+.console-terminal-body { flex: 1; min-height: 0; overflow: auto; background: var(--mono-bg, #1e1e1e); padding: 8px 10px; }
+.floating-console-terminal .console-terminal-body { font-size: 12px; }
+
+/* ── Dock Drop Preview ─────────────────────────────────────────────────── */
+.dock-drop-preview {
+  position: fixed;
+  z-index: 1190;
+  pointer-events: none;
+  border: 2px dashed var(--accent);
+  background: rgba(217, 119, 6, 0.12);
+  border-radius: 14px;
+  box-shadow: 0 0 0 1px rgba(217,119,6,0.16) inset;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+  font-weight: 700;
+  font-size: 12px;
+  text-transform: uppercase;
+  transition: left 0.12s ease, top 0.12s ease, width 0.12s ease, height 0.12s ease;
+}
 
 /* ── Reduced Motion ───────────────────────────────────────────────────── */
 @media (prefers-reduced-motion: reduce) {

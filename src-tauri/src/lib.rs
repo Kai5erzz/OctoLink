@@ -37,6 +37,7 @@ pub fn run() {
             commands::gdb::connect_gdb_to_openocd,
             commands::gdb::evaluate_expression,
             commands::gdb::batch_evaluate_expressions,
+            commands::gdb::set_gdb_variable,
             commands::gdb::continue_target,
             commands::gdb::interrupt_target,
             commands::gdb::reset_halt_target,

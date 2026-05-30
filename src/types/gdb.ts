@@ -186,6 +186,13 @@ export interface WatchVariable {
   error_count: number;
   stale?: boolean;
   last_error?: string | null;
+  overwrite_input?: string;
+  overwrite_busy?: boolean;
+  overwrite_status?: "idle" | "writing" | "ok" | "mismatch" | "error";
+  overwrite_message?: string | null;
+  last_write_value?: string | null;
+  last_write_readback?: string | null;
+  last_write_ms?: number | null;
 }
 
 export interface WatchPollResult {
@@ -205,3 +212,26 @@ export interface WatchPollResult {
 }
 
 export type WatchMode = "gdb_display_poll" | "halted_snapshot" | "sample_running" | "halt_read_resume" | "running_read" | "openocd_memory_sample";
+
+export interface SetGdbVariableRequest {
+  expression: string;
+  value: string;
+  timeoutMs?: number;
+  haltIfRunning?: boolean;
+  verify?: boolean;
+}
+
+export interface SetGdbVariableResult {
+  expression: string;
+  requestedValue: string;
+  success: boolean;
+  writeRawResponse: string;
+  readbackValue?: string | null;
+  readbackRawResponse: string;
+  verified: boolean;
+  targetStateBefore: string;
+  targetStateAfter: string;
+  resumed: boolean;
+  error?: string | null;
+  elapsedMs: number;
+}

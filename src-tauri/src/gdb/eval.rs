@@ -112,3 +112,52 @@ pub fn batch_evaluate_expressions_inner(
         elapsed_ms: elapsed,
     }
 }
+
+/// Write a GDB variable via console command. Caller must hold command_lock.
+/// Returns (success, raw_response, error_message).
+pub fn set_gdb_variable_inner(
+    expression: &str,
+    value: &str,
+    timeout_ms: u64,
+    state: &GdbProcessState,
+    app: Option<&AppHandle>,
+    emit_debug_log: bool,
+) -> (bool, String, Option<String>) {
+    let expr = expression.trim();
+    let val = value.trim();
+
+    if expr.is_empty() {
+        return (false, String::new(), Some("Expression is empty".to_string()));
+    }
+    if val.is_empty() {
+        return (false, String::new(), Some("Value is empty".to_string()));
+    }
+    // Prevent injection: reject newlines
+    if expr.contains('\n') || expr.contains('\r') {
+        return (false, String::new(), Some("Expression contains newline".to_string()));
+    }
+    if val.contains('\n') || val.contains('\r') {
+        return (false, String::new(), Some("Value contains newline".to_string()));
+    }
+
+    let console_cmd = format!("set var {} = {}", expr, val);
+    let escaped = escape_mi_string(&console_cmd);
+    let command_body = format!("-interpreter-exec console \"{}\"", escaped);
+
+    let result = send_gdb_mi_command_wait(&command_body, timeout_ms, state, app, emit_debug_log);
+
+    match result {
+        Ok((_token, raw)) => {
+            if raw.contains("^done") {
+                (true, raw, None)
+            } else if raw.contains("^error") {
+                let msg = extract_mi_string_field(&raw, "msg")
+                    .unwrap_or_else(|| "Unknown write error".to_string());
+                (false, raw, Some(msg))
+            } else {
+                (false, raw, Some("Unexpected response format".to_string()))
+            }
+        }
+        Err(e) => (false, String::new(), Some(e)),
+    }
+}

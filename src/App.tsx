@@ -32,6 +32,7 @@ import type {
   WatchVariable,
   WatchPollResult,
   WatchMode,
+  SetGdbVariableResult,
 } from "./types/gdb";
 import type {
   StreamDecoderMode,
@@ -100,6 +101,7 @@ function LivePlotCanvas({
   markers,
   onViewportChange,
   enableWheelZoom = true,
+  wheelZoomActive,
 }: {
   watchVars: WatchVariable[];
   historyRef: React.RefObject<WatchHistoryMap>;
@@ -119,6 +121,7 @@ function LivePlotCanvas({
   markers: SessionMarker[];
   onViewportChange?: (patch: { xZoom?: number; xPan?: number; xMode?: PlotXMode; yZoom?: number; autoScale?: boolean }) => void;
   enableWheelZoom?: boolean;
+  wheelZoomActive?: boolean;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -889,32 +892,25 @@ function LivePlotCanvas({
     }
   }, [plotXMode, onViewportChange]);
 
-  const handlePlotWheel = useCallback((e: React.WheelEvent) => {
-    if (!enableWheelZoom) return;
-    e.preventDefault();
-    e.stopPropagation();
+  const effectiveWheelZoomActive = wheelZoomActive ?? enableWheelZoom;
+
+  const processPlotWheel = useCallback((e: WheelEvent, el: HTMLElement) => {
     const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
     if (e.shiftKey) {
-      // Shift+wheel: Y zoom anchored at mouse position; auto-disable autoScale
       if (onViewportChange) {
-        const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+        const rect = el.getBoundingClientRect();
         const mouseY = e.clientY - rect.top;
         const yRange = currentYRangeRef.current;
         if (yRange && timeRangeRef.current.plotH > 0) {
-          // Anchor at mouse Y value
           const anchorValue = pxToY(mouseY, yRange.min, yRange.max, timeRangeRef.current.padTop, timeRangeRef.current.plotH);
           const oldSpan = yRange.max - yRange.min;
-          const newSpan = oldSpan * (1 / factor); // factor > 1 means zoom in (smaller span)
+          const newSpan = oldSpan * (1 / factor);
           const clampedSpan = clampNum(newSpan, 1e-6, 1e12);
-          // Compute new range centered at anchor
           const ratioAbove = (yRange.max - anchorValue) / oldSpan;
           const ratioBelow = (anchorValue - yRange.min) / oldSpan;
           const newMax = anchorValue + ratioAbove * clampedSpan;
           const newMin = anchorValue - ratioBelow * clampedSpan;
-          // Convert back to yZoom: if old locked range had span L, new yZoom = L / newSpan
-          // But we don't have L here, so we just scale the current yZoom
           const newZoom = clampNum(yZoom * factor, 0.1, 20);
-          // Store the anchored range as locked so auto-scale doesn't immediately override
           lockedYRangeRef.current = { min: newMin, max: newMax };
           onViewportChange({ yZoom: newZoom, autoScale: false });
         } else {
@@ -922,7 +918,6 @@ function LivePlotCanvas({
         }
       }
     } else if (e.altKey) {
-      // Alt+wheel: X pan; switch from auto_fit to full_history first
       const panDelta = e.deltaY < 0 ? 0.08 : -0.08;
       if (onViewportChange) {
         const patch: { xPan?: number; xMode?: PlotXMode } = { xPan: clampNum(_xPan + panDelta, 0, 1) };
@@ -930,21 +925,37 @@ function LivePlotCanvas({
         onViewportChange(patch);
       }
     } else {
-      // Plain wheel: X zoom; switch from auto_fit to full_history first
       if (onViewportChange) {
         const patch: { xZoom?: number; xMode?: PlotXMode } = { xZoom: clampNum(xZoom * factor, 0.2, 50) };
         if (plotXMode === "auto_fit") patch.xMode = "full_history";
         onViewportChange(patch);
       }
     }
-  }, [enableWheelZoom, onViewportChange, yZoom, xZoom, _xPan, plotXMode]);
+  }, [onViewportChange, yZoom, xZoom, _xPan, plotXMode]);
+
+  // Native wheel listener — HMR-safe, cleaned up on unmount/deps change.
+  // When effectiveWheelZoomActive is true, prevents default scroll and zooms the plot.
+  // When false, returns early — event bubbles normally and page scrolls.
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const onWheel = (ev: WheelEvent) => {
+      if (!enableWheelZoom || !effectiveWheelZoomActive) return;
+      // Block scroll chaining to parent containers
+      if (ev.cancelable) ev.preventDefault();
+      ev.stopPropagation();
+      processPlotWheel(ev, el);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => { el.removeEventListener("wheel", onWheel); };
+  }, [enableWheelZoom, effectiveWheelZoomActive, processPlotWheel]);
 
   return (
     <div ref={containerRef} className="live-plot-canvas-fill"
+      data-wheel-zoom-active={effectiveWheelZoomActive ? "true" : "false"}
       onPointerMove={handlePlotPointerMove}
       onPointerLeave={handlePlotPointerLeave}
       onDoubleClick={handlePlotDoubleClick}
-      onWheel={enableWheelZoom !== false ? handlePlotWheel : undefined}
     >
       <canvas ref={canvasRef} className="live-plot-canvas" />
       {plotHover && (
@@ -1155,7 +1166,7 @@ function buildWidgetPlotChannelConfig(widget: DashboardWidget, globalCfg: Record
   return next;
 }
 
-function renderDashboardWidget(widget: DashboardWidget, watchVars: WatchVariable[], historyRef: React.RefObject<WatchHistoryMap>, visibleIds: Record<string, boolean>, plotChannelCfg: Record<string, PlotChannelConfig>, windowSec: number, chartVersion: number, autoScaleY: boolean, chartYZoom: number, plotYScaleMode: PlotYScaleMode, plotXMode: PlotXMode, plotXZoom: number, selectedWatchId: string | null, lang: string, markers: SessionMarker[], onWidgetConfigPatch?: (widgetId: string, patch: Record<string, unknown>) => void) {
+function renderDashboardWidget(widget: DashboardWidget, watchVars: WatchVariable[], historyRef: React.RefObject<WatchHistoryMap>, visibleIds: Record<string, boolean>, plotChannelCfg: Record<string, PlotChannelConfig>, windowSec: number, chartVersion: number, autoScaleY: boolean, chartYZoom: number, plotYScaleMode: PlotYScaleMode, plotXMode: PlotXMode, plotXZoom: number, selectedWatchId: string | null, lang: string, markers: SessionMarker[], onWidgetConfigPatch?: (widgetId: string, patch: Record<string, unknown>) => void, wheelZoomActive?: boolean) {
   const _gcn = (k: string, f: number) => { const v = widget.config?.[k]; return (typeof v === "number" && Number.isFinite(v)) ? v : f; };
   const _gcs = (k: string, f: string) => { const v = widget.config?.[k]; return typeof v === "string" ? v : f; };
   const _gcb = (k: string, f: boolean) => { const v = widget.config?.[k]; return typeof v === "boolean" ? v : f; };
@@ -1163,7 +1174,7 @@ function renderDashboardWidget(widget: DashboardWidget, watchVars: WatchVariable
     case "live_plot": {
       const filteredVars = watchVars.filter(v => widget.bindings.length === 0 || widget.bindings.some(b => b.expression === v.expression));
       const livePlotCfg = buildWidgetPlotChannelConfig(widget, plotChannelCfg, filteredVars);
-      return <LivePlotCanvas watchVars={filteredVars} historyRef={historyRef} visibleIds={visibleIds} plotChannelCfg={livePlotCfg} windowSec={_gcn("windowSec", windowSec)} version={chartVersion} autoScale={_gcb("autoScale", autoScaleY)} yZoom={_gcn("yZoom", chartYZoom)} yScaleMode={_gcs("yScaleMode", plotYScaleMode) as PlotYScaleMode} plotXMode={_gcs("xMode", plotXMode) as PlotXMode} xZoom={_gcn("xZoom", plotXZoom)} xPan={_gcn("xPan", 1)} selectedWatchId={selectedWatchId} lang={lang} markers={markers} emptyMessage="No data" onViewportChange={onWidgetConfigPatch ? (patch) => onWidgetConfigPatch(widget.id, patch) : undefined} />;
+      return <LivePlotCanvas watchVars={filteredVars} historyRef={historyRef} visibleIds={visibleIds} plotChannelCfg={livePlotCfg} windowSec={_gcn("windowSec", windowSec)} version={chartVersion} autoScale={_gcb("autoScale", autoScaleY)} yZoom={_gcn("yZoom", chartYZoom)} yScaleMode={_gcs("yScaleMode", plotYScaleMode) as PlotYScaleMode} plotXMode={_gcs("xMode", plotXMode) as PlotXMode} xZoom={_gcn("xZoom", plotXZoom)} xPan={_gcn("xPan", 1)} selectedWatchId={selectedWatchId} lang={lang} markers={markers} emptyMessage="No data" onViewportChange={onWidgetConfigPatch ? (patch) => onWidgetConfigPatch(widget.id, patch) : undefined} wheelZoomActive={wheelZoomActive} />;
     }
     case "numeric_card":
       return <NumericCardWidget widget={widget} />;
@@ -2351,9 +2362,8 @@ function App() {
   function getWidgetDomRect(id: string): DOMRect | null { const el = document.querySelector(`[data-dashboard-widget-id="${id}"]`); return el ? el.getBoundingClientRect() : null; }
   function rectsIntersect(a: { left: number; top: number; right: number; bottom: number }, b: DOMRect): boolean { return !(a.right < b.left || a.left > b.right || a.bottom < b.top || a.top > b.bottom); }
   function getWidgetIdsInRect(r: { left: number; top: number; right: number; bottom: number }): string[] { return dashboardCanvas.widgets.filter(w => { const d = getWidgetDomRect(w.id); return d ? rectsIntersect(r, d) : false; }).map(w => w.id); }
-  function beginCanvasMarquee(e: React.PointerEvent) { if (e.button !== 0) return; const t = e.target as HTMLElement; if (t.closest("[data-dashboard-widget-id],button,input,select,textarea,.dashboard-widget-resize-handle,.widget-drag-ghost,.dashboard-context-menu")) return; e.preventDefault(); const m = { startX: e.clientX, startY: e.clientY, currentX: e.clientX, currentY: e.clientY, active: false }; marqueeRef.current = m; setMarqueeSelection(m); window.addEventListener("pointermove", handleMarqueeMove); window.addEventListener("pointerup", endMarquee, { once: true }); }
+  function beginCanvasMarquee(e: React.PointerEvent) { if (e.button !== 0) return; const t = e.target as HTMLElement; if (t.closest("[data-dashboard-widget-id],button,input,select,textarea,.dashboard-widget-resize-handle,.widget-drag-ghost,.dashboard-context-menu")) return; e.preventDefault(); const m = { startX: e.clientX, startY: e.clientY, currentX: e.clientX, currentY: e.clientY, active: false }; marqueeRef.current = m; setMarqueeSelection(m); const rmMove = addGlobalListener(window, "pointermove", handleMarqueeMove); const rmUp = addGlobalListener(window, "pointerup", () => { const mm = marqueeRef.current; marqueeRef.current = null; setMarqueeSelection(null); rmMove(); rmUp(); if (!mm?.active) clearWidgetSelection(); }); }
   function handleMarqueeMove(ev: PointerEvent) { const m = marqueeRef.current; if (!m) return; const dx = ev.clientX - m.startX; const dy = ev.clientY - m.startY; const active = m.active || Math.hypot(dx, dy) > 4; const next = { ...m, currentX: ev.clientX, currentY: ev.clientY, active }; marqueeRef.current = next; setMarqueeSelection(next); if (active) { const r = { left: Math.min(m.startX, ev.clientX), top: Math.min(m.startY, ev.clientY), right: Math.max(m.startX, ev.clientX), bottom: Math.max(m.startY, ev.clientY) }; const ids = getWidgetIdsInRect(r); setMultiWidgetSelection(ids); } }
-  function endMarquee() { const m = marqueeRef.current; marqueeRef.current = null; setMarqueeSelection(null); window.removeEventListener("pointermove", handleMarqueeMove); if (!m?.active) clearWidgetSelection(); }
   function selectAllWidgets() { const ids = dashboardCanvas.widgets.map(w => w.id); setMultiWidgetSelection(ids); }
 
   // ── Context menu ─────────────────────────────────────────────────────
@@ -2420,15 +2430,15 @@ function App() {
       const wid = (document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement)?.closest("[data-dashboard-widget-id]")?.getAttribute("data-dashboard-widget-id");
       setBindingDropTargetId(wid || null);
     };
+    const allRemovers: (() => void)[] = [];
     const cleanup = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointercancel", cleanup);
-      window.removeEventListener("blur", cleanup);
+      for (const r of allRemovers) { try { r(); } catch {} }
       document.body.classList.remove("octolink-expr-dragging");
       document.documentElement.classList.remove("octolink-no-select");
       window.getSelection()?.removeAllRanges();
     };
-    const onUp = (ev: PointerEvent) => {
+    allRemovers.push(addGlobalListener(window, "pointermove", onMove));
+    allRemovers.push(addGlobalListener(window, "pointerup", ((ev: PointerEvent) => {
       cleanup();
       const dr = exprDragRef.current; exprDragRef.current = null;
       setExpressionDrag(null); setBindingDropTargetId(null);
@@ -2452,11 +2462,9 @@ function App() {
       if (!isStreamSrc && !watchVars.some(v=>v.expression===dr.payload.expression)) addWatchExpression(dr.payload.expression, vt, {plotVisible:false});
       commitCanvasChange(prev=>({...prev,updatedAt:new Date().toISOString(),widgets:[...prev.widgets,w]}));
       setSelectedWidgetId(id); setDashboardMode("dashboard");
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp, { once: true });
-    window.addEventListener("pointercancel", cleanup, { once: true });
-    window.addEventListener("blur", cleanup, { once: true });
+    }) as EventListener));
+    allRemovers.push(addGlobalListener(window, "pointercancel", cleanup));
+    allRemovers.push(addGlobalListener(window, "blur", cleanup));
   }
   useEffect(() => { const bh = (e: Event) => { const { expression, valueType, label } = (e as CustomEvent).detail; if (!selectedWidgetId) { setProfileMessage({ type: "info", text: language === "zh" ? "请先选择一个组件" : "Select a widget first" }); setDashboardMode("dashboard"); return; } bindExpressionToWidget(selectedWidgetId, expression, { valueType: valueType || "u32", label: label || expression, addMissingToWatch: true }); }; window.addEventListener("octolink-bind-expression", bh); return () => window.removeEventListener("octolink-bind-expression", bh); }, [selectedWidgetId]);
 
@@ -2481,7 +2489,8 @@ function App() {
     widgetDragRef.current = { mode: "move", widgetId: widget.id, startClientX: e.clientX, startClientY: e.clientY, startLayout: { ...widget.layout } };
     setDraggingWidgetId(widget.id); setSelectedWidgetId(widget.id);
     document.body.classList.add("octolink-widget-dragging");
-    window.addEventListener("pointermove", handleDragMove); window.addEventListener("pointerup", endDrag, { once: true });
+    const rmMove = addGlobalListener(window, "pointermove", handleDragMove);
+    const rmUp = addGlobalListener(window, "pointerup", () => { widgetDragRef.current = null; setDraggingWidgetId(null); document.body.classList.remove("octolink-widget-dragging"); document.documentElement.classList.remove("octolink-no-select"); window.getSelection()?.removeAllRanges(); rmMove(); rmUp(); });
   }
   function beginWidgetResize(e: React.PointerEvent, widget: DashboardWidget) {
     e.preventDefault(); e.stopPropagation();
@@ -2490,10 +2499,10 @@ function App() {
     widgetDragRef.current = { mode: "resize", widgetId: widget.id, startClientX: e.clientX, startClientY: e.clientY, startLayout: { ...widget.layout } };
     setDraggingWidgetId(widget.id); setSelectedWidgetId(widget.id);
     document.body.classList.add("octolink-widget-dragging");
-    window.addEventListener("pointermove", handleDragMove); window.addEventListener("pointerup", endDrag, { once: true });
+    const rmMove = addGlobalListener(window, "pointermove", handleDragMove);
+    const rmUp = addGlobalListener(window, "pointerup", () => { widgetDragRef.current = null; setDraggingWidgetId(null); document.body.classList.remove("octolink-widget-dragging"); document.documentElement.classList.remove("octolink-no-select"); window.getSelection()?.removeAllRanges(); rmMove(); rmUp(); });
   }
   function handleDragMove(ev: PointerEvent) { const drag = widgetDragRef.current; const grid = dashboardGridRef.current; if (!drag || !grid) return; const rect = grid.getBoundingClientRect(); const cols = dashboardCanvasRef.current.layout.cols || 12; const rowH = dashboardCanvasRef.current.layout.rowHeight || 32; const gap = 10; const colW = (rect.width - gap * (cols - 1)) / cols; const dx = ev.clientX - drag.startClientX; const dy = ev.clientY - drag.startClientY; const dCol = Math.round(dx / (colW + gap)); const dRow = Math.round(dy / (rowH + gap)); if (drag.mode === "move") updateWidgetLayout(drag.widgetId, { x: drag.startLayout.x + dCol, y: drag.startLayout.y + dRow }); else updateWidgetLayout(drag.widgetId, { w: drag.startLayout.w + dCol, h: drag.startLayout.h + dRow }); }
-  function endDrag() { widgetDragRef.current = null; setDraggingWidgetId(null); document.body.classList.remove("octolink-widget-dragging"); document.documentElement.classList.remove("octolink-no-select"); window.getSelection()?.removeAllRanges(); window.removeEventListener("pointermove", handleDragMove); }
 
   // ── Palette pointer drag ──────────────────────────────────────────────
   function beginPalettePointerDrag(e: React.PointerEvent, type: DashboardWidgetType) {
@@ -2504,8 +2513,21 @@ function App() {
     const drag = { type, startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY, active: false };
     paletteDragRef.current = drag; setPaletteDrag(drag);
     document.body.classList.add("octolink-palette-dragging");
-    window.addEventListener("pointermove", handlePalettePointerMove);
-    window.addEventListener("pointerup", endPalettePointerDrag, { once: true });
+    const rmMove = addGlobalListener(window, "pointermove", handlePalettePointerMove);
+    const rmUp = addGlobalListener(window, "pointerup", (ev: PointerEvent) => {
+      const d = paletteDragRef.current;
+      rmMove(); rmUp();
+      document.body.classList.remove("octolink-palette-dragging");
+      document.documentElement.classList.remove("octolink-no-select");
+      window.getSelection()?.removeAllRanges();
+      if (!d) return;
+      const dx = ev.clientX - d.startX; const dy = ev.clientY - d.startY;
+      const active = d.active || Math.hypot(dx, dy) > 4;
+      const preview = paletteDropPreviewRef.current;
+      paletteDragRef.current = null; paletteDropPreviewRef.current = null;
+      setPaletteDrag(null); setPaletteDropPreview(null);
+      if (active && preview) addWidgetAt(d.type, { x: preview.x, y: preview.y });
+    });
   }
   function handlePalettePointerMove(ev: PointerEvent) {
     const drag = paletteDragRef.current; if (!drag) return;
@@ -2523,20 +2545,6 @@ function App() {
     const size = getDefaultWidgetSize(drag.type);
     const preview = { type: drag.type, x: pos.x, y: pos.y, w: size.w, h: size.h };
     paletteDropPreviewRef.current = preview; setPaletteDropPreview(preview);
-  }
-  function endPalettePointerDrag(ev: PointerEvent) {
-    const drag = paletteDragRef.current;
-    window.removeEventListener("pointermove", handlePalettePointerMove);
-    document.body.classList.remove("octolink-palette-dragging");
-    document.documentElement.classList.remove("octolink-no-select");
-    window.getSelection()?.removeAllRanges();
-    if (!drag) return;
-    const dx = ev.clientX - drag.startX; const dy = ev.clientY - drag.startY;
-    const active = drag.active || Math.hypot(dx, dy) > 4;
-    const preview = paletteDropPreviewRef.current;
-    paletteDragRef.current = null; paletteDropPreviewRef.current = null;
-    setPaletteDrag(null); setPaletteDropPreview(null);
-    if (active && preview) addWidgetAt(drag.type, { x: preview.x, y: preview.y });
   }
   function getWidgetTitle(type: DashboardWidgetType): string {
     const item = WIDGET_CATALOG.find(x => x.type === type);
@@ -3174,7 +3182,7 @@ function App() {
 
   const handlePickerResizerDown = useCallback((side: "left" | "right") => (e: React.PointerEvent) => {
     const resizer = e.currentTarget as HTMLElement;
-    resizer.setPointerCapture(e.pointerId);
+    try { resizer.setPointerCapture(e.pointerId); } catch {}
     resizer.classList.add("active");
     const startX = e.clientX;
     const startWidth = side === "left" ? pickerLeftRef.current : pickerRightRef.current;
@@ -3245,9 +3253,355 @@ function App() {
     }
   }
 
+  // ── Dockable / Floating Panel System ────────────────────────────────────
+  type DockPanelId = "activeSide" | "watch" | "console" | "inspector" | "dataSources";
+  type DockZone = "left" | "right" | "bottom" | "floating";
+  interface DockPanelState {
+    id: DockPanelId;
+    title: string;
+    zone: DockZone;
+    visible: boolean;
+    floating?: { x: number; y: number; w: number; h: number };
+  }
+  const DEFAULT_DOCK_PANELS: Record<DockPanelId, DockPanelState> = {
+    activeSide: { id: "activeSide", title: "Side Panel", zone: "left", visible: true },
+    watch: { id: "watch", title: "Watch Variables", zone: "right", visible: true },
+    console: { id: "console", title: "Console", zone: "bottom", visible: true },
+    inspector: { id: "inspector", title: "Inspector", zone: "right", visible: true },
+    dataSources: { id: "dataSources", title: "Data Sources", zone: "right", visible: true },
+  };
+  function normalizeDockPanels(raw: any): Record<DockPanelId, DockPanelState> {
+    const merged: Record<string, DockPanelState> = {};
+    for (const key of Object.keys(DEFAULT_DOCK_PANELS) as DockPanelId[]) {
+      const def = DEFAULT_DOCK_PANELS[key];
+      if (raw && typeof raw === "object" && raw[key] && typeof raw[key] === "object") {
+        const r = raw[key];
+        const zone: DockZone = ["left","right","bottom","floating"].includes(r.zone) ? r.zone : getDefaultDockZone(key);
+        const visible = typeof r.visible === "boolean" ? r.visible : true;
+        let floating = r.floating;
+        if (zone === "floating" && (!floating || typeof floating.x !== "number")) {
+          floating = defaultFloatingRect(key);
+        }
+        merged[key] = { id: key, title: r.title ?? def.title, zone, visible, floating };
+      } else {
+        merged[key] = { ...def };
+      }
+    }
+    return merged as Record<DockPanelId, DockPanelState>;
+  }
+  function getDefaultDockZone(id: DockPanelId): DockZone {
+    if (id === "console") return "bottom";
+    if (id === "activeSide") return "left";
+    return "right";
+  }
+  function defaultFloatingRect(id: DockPanelId) {
+    return {
+      x: 120 + Math.floor(Math.random() * 200),
+      y: 60 + Math.floor(Math.random() * 100),
+      w: id === "console" ? 860 : id === "watch" ? 620 : 420,
+      h: id === "console" ? 560 : id === "watch" ? 460 : 520,
+    };
+  }
+  const [dockPanels, setDockPanels] = useState<Record<DockPanelId, DockPanelState>>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("octolink.dockPanels.v3") || "");
+      return normalizeDockPanels(saved);
+    } catch { return DEFAULT_DOCK_PANELS; }
+  });
+  useEffect(() => {
+    localStorage.setItem("octolink.dockPanels.v3", JSON.stringify(dockPanels));
+  }, [dockPanels]);
+
+  // Zone-aware helpers — any panel can dock to any zone
+  const PANEL_ORDER: DockPanelId[] = ["activeSide", "dataSources", "watch", "inspector", "console"];
+
+  function getPanelsInZone(zone: Exclude<DockZone, "floating">): DockPanelId[] {
+    return PANEL_ORDER.filter(id => dockPanels[id]?.visible && dockPanels[id]?.zone === zone);
+  }
+
+  function hasDockZone(zone: Exclude<DockZone, "floating">): boolean {
+    return getPanelsInZone(zone).length > 0;
+  }
+
+  // Legacy helper kept for non-zone contexts (e.g. widget inspector conditional)
+  const isDockedVisible = (id: DockPanelId, zone: DockZone) =>
+    !!dockPanels[id]?.visible && dockPanels[id]?.zone === zone;
+
+  // Computed: which zones have visible docked panels
+  const hasLeftDock = hasDockZone("left");
+  const hasRightDock = hasDockZone("right");
+  const hasBottomDock = hasDockZone("bottom");
+
+  // Dynamic workbench grid columns
+  const workbenchGridColumns = [
+    "56px",
+    hasLeftDock ? `${workspaceLayout.leftWidth}px` : "0px",
+    hasLeftDock ? "6px" : "0px",
+    "minmax(0, 1fr)",
+    hasRightDock ? "6px" : "0px",
+    hasRightDock ? `${workspaceLayout.rightWidth}px` : "0px",
+  ].join(" ");
+
+  // Dock preview state (shown when dragging a floating panel near an edge)
+  type DockPreview = { zone: Exclude<DockZone, "floating">; rect: { x: number; y: number; w: number; h: number }; panelId: DockPanelId } | null;
+  const [dockPreview, setDockPreview] = useState<DockPreview>(null);
+
+  function getDockZoneAtPoint(x: number, y: number, id: DockPanelId): DockPreview {
+    const W = window.innerWidth;
+    const H = window.innerHeight;
+    const railW = 56;
+    const threshold = 96;
+
+    if (x < railW + threshold && id !== "activeSide") {
+      return { zone: "left", panelId: id, rect: { x: 8 + railW, y: 56, w: workspaceLayout.leftWidth, h: H - 64 } };
+    }
+    if (x > W - threshold) {
+      return { zone: "right", panelId: id, rect: { x: W - workspaceLayout.rightWidth - 8, y: 56, w: workspaceLayout.rightWidth, h: H - 64 } };
+    }
+    if (y > H - threshold) {
+      return { zone: "bottom", panelId: id, rect: { x: railW + 8, y: H - Math.max(160, workspaceLayout.consoleHeight) - 8, w: W - railW - 16, h: Math.max(160, workspaceLayout.consoleHeight) } };
+    }
+    return null;
+  }
+
+  function floatPanel(id: DockPanelId) {
+    setDockPanels(prev => ({
+      ...prev,
+      [id]: {
+        ...prev[id],
+        zone: "floating",
+        visible: true,
+        floating: prev[id].floating ?? defaultFloatingRect(id),
+      },
+    }));
+  }
+
+  function floatPanelFromRect(id: DockPanelId, rect: DOMRect, _clientX: number, _clientY: number) {
+    const defaultW = id === "console" ? 860 : id === "watch" ? 620 : 420;
+    const defaultH = id === "console" ? 560 : id === "watch" ? 460 : 520;
+    setDockPanels(prev => ({
+      ...prev,
+      [id]: {
+        ...prev[id],
+        zone: "floating",
+        visible: true,
+        floating: {
+          x: Math.max(8, Math.min(window.innerWidth - defaultW - 8, rect.left)),
+          y: Math.max(52, Math.min(window.innerHeight - defaultH - 8, rect.top)),
+          w: prev[id].floating?.w ?? defaultW,
+          h: prev[id].floating?.h ?? defaultH,
+        },
+      },
+    }));
+  }
+
+  function dockPanelTo(id: DockPanelId, zone?: DockZone) {
+    const z = zone ?? getDefaultDockZone(id);
+    setDockPanels(prev => ({ ...prev, [id]: { ...prev[id], zone: z, visible: true } }));
+  }
+
+  function hidePanel(id: DockPanelId) {
+    setDockPanels(prev => ({ ...prev, [id]: { ...prev[id], visible: false } }));
+  }
+
+  function showPanel(id: DockPanelId) {
+    setDockPanels(prev => {
+      const p = prev[id] ?? DEFAULT_DOCK_PANELS[id];
+      const isFloating = p.zone === "floating";
+      return {
+        ...prev,
+        [id]: {
+          ...p,
+          visible: true,
+          zone: isFloating ? "floating" : getDefaultDockZone(id),
+          floating: p.floating ?? (isFloating ? defaultFloatingRect(id) : undefined),
+        },
+      };
+    });
+  }
+
+  // Floating panel drag/resize state
+  const floatingDragRef = useRef<{ id: DockPanelId; startX: number; startY: number; origX: number; origY: number } | null>(null);
+  const floatingResizeRef = useRef<{ id: DockPanelId; startX: number; startY: number; origW: number; origH: number } | null>(null);
+
+  // ── Unified global listener cleanup ─────────────────────────────────
+  // Prevents dangling window listeners after HMR / unmount.
+  const globalCleanupRef = useRef<Set<() => void>>(new Set());
+
+  function addGlobalListener<K extends keyof WindowEventMap>(
+    target: Window,
+    type: K,
+    listener: (ev: WindowEventMap[K]) => void,
+    options?: boolean | AddEventListenerOptions,
+  ) {
+    target.addEventListener(type, listener as EventListener, options);
+    const cleanup = () => { try { target.removeEventListener(type, listener as EventListener, options); } catch {} };
+    globalCleanupRef.current.add(cleanup);
+    return () => { cleanup(); globalCleanupRef.current.delete(cleanup); };
+  }
+
+  function cleanupTransientUiState() {
+    floatingDragRef.current = null;
+    floatingResizeRef.current = null;
+    dockDragCandidateRef.current = null;
+    marqueeRef.current = null;
+    widgetDragRef.current = null;
+    paletteDragRef.current = null;
+    exprDragRef.current = null;
+    try {
+      document.body.classList.remove(
+        "octolink-panel-dragging",
+        "octolink-panel-resizing",
+        "octolink-widget-dragging",
+        "octolink-palette-dragging",
+        "octolink-expr-dragging",
+        "octolink-resizing",
+      );
+      document.documentElement.classList.remove("octolink-no-select");
+    } catch {}
+    for (const cleanup of Array.from(globalCleanupRef.current)) { try { cleanup(); } catch {} }
+    globalCleanupRef.current.clear();
+    try { setDockPreview(null); } catch {}
+  }
+
+  useEffect(() => {
+    return () => { cleanupTransientUiState(); };
+  }, []);
+
+  function handleFloatingPanelPointerDown(id: DockPanelId, e: React.PointerEvent) {
+    const target = e.target as HTMLElement;
+    if (target.closest("button,input,select,textarea,.floating-panel-action,.dock-panel-resize-handle")) return;
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const panel = dockPanels[id];
+    if (!panel?.floating) return;
+    floatingDragRef.current = { id, startX: e.clientX, startY: e.clientY, origX: panel.floating.x, origY: panel.floating.y };
+    document.body.classList.add("octolink-panel-dragging");
+    const onMove = (ev: PointerEvent) => {
+      if (!floatingDragRef.current) return;
+      const dx = ev.clientX - floatingDragRef.current.startX;
+      const dy = ev.clientY - floatingDragRef.current.startY;
+      const newX = Math.max(0, Math.min(window.innerWidth - 100, floatingDragRef.current.origX + dx));
+      const newY = Math.max(0, Math.min(window.innerHeight - 60, floatingDragRef.current.origY + dy));
+      setDockPanels(prev => {
+        const p = prev[floatingDragRef.current!.id];
+        if (!p?.floating) return prev;
+        return { ...prev, [floatingDragRef.current!.id]: { ...p, floating: { ...p.floating, x: newX, y: newY } } };
+      });
+      const preview = getDockZoneAtPoint(ev.clientX, ev.clientY, floatingDragRef.current.id);
+      setDockPreview(preview);
+    };
+    const removeMove = addGlobalListener(window, "pointermove", onMove);
+    const onUp = (ev: PointerEvent) => {
+      const draggedId = floatingDragRef.current?.id;
+      floatingDragRef.current = null;
+      document.body.classList.remove("octolink-panel-dragging");
+      removeMove();
+      removeUp();
+      const preview = getDockZoneAtPoint(ev.clientX, ev.clientY, draggedId!);
+      setDockPreview(null);
+      if (preview) { dockPanelTo(draggedId!, preview.zone); }
+    };
+    const removeUp = addGlobalListener(window, "pointerup", onUp);
+  }
+
+  function handleFloatingResizePointerDown(id: DockPanelId, e: React.PointerEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    const panel = dockPanels[id];
+    if (!panel?.floating) return;
+    floatingResizeRef.current = { id, startX: e.clientX, startY: e.clientY, origW: panel.floating.w, origH: panel.floating.h };
+    document.body.classList.add("octolink-panel-resizing");
+    const onMove = (ev: PointerEvent) => {
+      if (!floatingResizeRef.current) return;
+      const dx = ev.clientX - floatingResizeRef.current.startX;
+      const dy = ev.clientY - floatingResizeRef.current.startY;
+      const newW = Math.max(320, floatingResizeRef.current.origW + dx);
+      const newH = Math.max(180, floatingResizeRef.current.origH + dy);
+      setDockPanels(prev => {
+        const p = prev[floatingResizeRef.current!.id];
+        if (!p?.floating) return prev;
+        return { ...prev, [floatingResizeRef.current!.id]: { ...p, floating: { ...p.floating, w: newW, h: newH } } };
+      });
+    };
+    const removeMove = addGlobalListener(window, "pointermove", onMove);
+    const onUp = () => {
+      floatingResizeRef.current = null;
+      document.body.classList.remove("octolink-panel-resizing");
+      removeMove();
+      removeUp();
+    };
+    const removeUp = addGlobalListener(window, "pointerup", onUp);
+  }
+
+  // ── Docked panel drag-to-float ────────────────────────────────────────
+  type DockDragCandidate = { id: DockPanelId; startX: number; startY: number; sourceRect: DOMRect };
+  const dockDragCandidateRef = useRef<DockDragCandidate | null>(null);
+
+  function beginDockedPanelDrag(id: DockPanelId, e: React.PointerEvent) {
+    const target = e.target as HTMLElement;
+    if (target.closest("button,input,select,textarea,.panel-float-button,.floating-panel-action,.dock-panel-resize-handle")) return;
+    if (e.button !== 0) return;
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    dockDragCandidateRef.current = { id, startX: e.clientX, startY: e.clientY, sourceRect: rect };
+    const removeMove = addGlobalListener(window, "pointermove", onMove);
+    const onUp = () => {
+      dockDragCandidateRef.current = null;
+      removeMove();
+      removeUp();
+    };
+    const removeUp = addGlobalListener(window, "pointerup", onUp);
+    function onMove(ev: PointerEvent) {
+      if (!dockDragCandidateRef.current) return;
+      const dx = ev.clientX - dockDragCandidateRef.current.startX;
+      const dy = ev.clientY - dockDragCandidateRef.current.startY;
+      if (Math.abs(dx) > 12 || Math.abs(dy) > 12) {
+        const candidate = dockDragCandidateRef.current;
+        dockDragCandidateRef.current = null;
+        removeMove();
+        removeUp();
+        floatPanelFromRect(candidate.id, candidate.sourceRect, ev.clientX, ev.clientY);
+        setTimeout(() => {
+          setDockPanels(prev => {
+            const p = prev[candidate.id];
+            if (!p?.floating) return prev;
+            floatingDragRef.current = { id: candidate.id, startX: ev.clientX, startY: ev.clientY, origX: p.floating.x, origY: p.floating.y };
+            return prev;
+          });
+          document.body.classList.add("octolink-panel-dragging");
+          const rmFloatMove = addGlobalListener(window, "pointermove", (ev2: PointerEvent) => {
+            if (!floatingDragRef.current) return;
+            const fdx = ev2.clientX - floatingDragRef.current.startX;
+            const fdy = ev2.clientY - floatingDragRef.current.startY;
+            const newX = Math.max(0, Math.min(window.innerWidth - 100, floatingDragRef.current.origX + fdx));
+            const newY = Math.max(0, Math.min(window.innerHeight - 60, floatingDragRef.current.origY + fdy));
+            setDockPanels(prev => {
+              const p = prev[floatingDragRef.current!.id];
+              if (!p?.floating) return prev;
+              return { ...prev, [floatingDragRef.current!.id]: { ...p, floating: { ...p.floating, x: newX, y: newY } } };
+            });
+            const preview = getDockZoneAtPoint(ev2.clientX, ev2.clientY, floatingDragRef.current.id);
+            setDockPreview(preview);
+          });
+          const rmFloatUp = addGlobalListener(window, "pointerup", (ev2: PointerEvent) => {
+            const draggedId = floatingDragRef.current?.id;
+            floatingDragRef.current = null;
+            document.body.classList.remove("octolink-panel-dragging");
+            rmFloatMove();
+            rmFloatUp();
+            const preview = getDockZoneAtPoint(ev2.clientX, ev2.clientY, draggedId!);
+            setDockPreview(null);
+            if (preview) { dockPanelTo(draggedId!, preview.zone); }
+          });
+        }, 0);
+      }
+    }
+  }
+
   const handleWsResizerDown = useCallback((target: "left" | "right" | "console") => (e: React.PointerEvent) => {
     const resizer = e.currentTarget as HTMLElement;
-    resizer.setPointerCapture(e.pointerId);
+    try { resizer.setPointerCapture(e.pointerId); } catch {}
     resizer.classList.add("active");
     document.body.classList.add("octolink-resizing");
     const startX = e.clientX;
@@ -3324,6 +3678,11 @@ function App() {
   showLogsRef.current = showLogs;
   const logTabRef = useRef<LogTab>("gdb");
   logTabRef.current = logTab;
+
+  // Dynamic center-stage grid rows: bottom zone height based on consoleHeight when any panel is docked there
+  const centerStageGridRows = hasBottomDock
+    ? `minmax(0, 1fr) 6px ${Math.max(120, workspaceLayout.consoleHeight)}px`
+    : `minmax(0, 1fr) 0px 0px`;
   const [autoScrollLogs, setAutoScrollLogs] = useState(false);
   const [showVerboseLogs, setShowVerboseLogs] = useState(false);
   const [selectedWatchId, setSelectedWatchId] = useState<string | null>(null);
@@ -3625,6 +3984,92 @@ function App() {
     }
     watchHistoryRef.current[id] = list;
     scheduleChartUpdate();
+  }
+
+  // ── Watch Variable Overwrite ────────────────────────────────────────────
+
+  function patchWatchVar(id: string, patch: Partial<WatchVariable>) {
+    setWatchVars(prev => prev.map(v => v.id === id ? { ...v, ...patch } : v));
+  }
+
+  function setWatchOverwriteInput(id: string, value: string) {
+    patchWatchVar(id, { overwrite_input: value });
+  }
+
+  async function submitWatchOverwrite(id: string) {
+    const target = watchVars.find(v => v.id === id);
+    if (!target) return;
+    const newValue = (target.overwrite_input ?? "").trim();
+    if (!newValue) {
+      patchWatchVar(id, {
+        overwrite_status: "error",
+        overwrite_message: language === "zh" ? "覆写值为空" : "Empty value",
+      });
+      return;
+    }
+    if (!gdbStatus.running) {
+      patchWatchVar(id, {
+        overwrite_status: "error",
+        overwrite_message: language === "zh" ? "GDB 未启动" : "GDB is not running",
+      });
+      return;
+    }
+
+    patchWatchVar(id, {
+      overwrite_busy: true,
+      overwrite_status: "writing",
+      overwrite_message: language === "zh" ? "写入中..." : "Writing...",
+    });
+
+    try {
+      const result = await invoke<SetGdbVariableResult>("set_gdb_variable", {
+        request: {
+          expression: target.expression,
+          value: newValue,
+          timeoutMs: 2000,
+          haltIfRunning: true,
+          verify: true,
+        },
+      });
+
+      patchWatchVar(id, {
+        overwrite_busy: false,
+        overwrite_status: result.success && result.verified ? "ok" : result.success ? "mismatch" : "error",
+        overwrite_message: result.error ?? (
+          result.verified
+            ? (language === "zh" ? "写入成功" : "Write OK")
+            : (language === "zh" ? "已写入，但回读不一致" : "Written, readback differs")
+        ),
+        last_write_value: result.requestedValue,
+        last_write_readback: result.readbackValue ?? null,
+        last_write_ms: Date.now(),
+        value: result.readbackValue ?? target.value,
+        error: result.success ? null : (result.error ?? "write failed"),
+        last_error: result.success ? null : (result.error ?? "write failed"),
+        last_update_ms: result.readbackValue != null ? Date.now() : target.last_update_ms,
+        stale: false,
+      });
+
+      if (result.readbackValue != null) {
+        appendWatchSample(id, result.readbackValue);
+        setChartVersion(v => v + 1);
+      }
+
+      refreshGdbStatus();
+      pushToast(result.success ? (result.verified ? "success" : "warning") : "error",
+        language === "zh" ? "变量覆写" : "Variable overwrite",
+        `${target.expression} = ${newValue}${result.readbackValue != null ? ` → ${result.readbackValue}` : ""}`
+      );
+    } catch (e) {
+      patchWatchVar(id, {
+        overwrite_busy: false,
+        overwrite_status: "error",
+        overwrite_message: String(e),
+        last_error: String(e),
+        stale: true,
+      });
+      pushToast("error", language === "zh" ? "变量覆写失败" : "Overwrite failed", String(e));
+    }
   }
 
   // ── OpenOCD handlers ────────────────────────────────────────────────────
@@ -5804,6 +6249,250 @@ function App() {
     };
   }, []);
 
+  // ── Floating Panel Content Renderers ──────────────────────────────────
+  function renderActiveSidePanelContent() {
+    return (
+      <div className="side-panel-body">
+        {activeLeftTab === "device" && (
+          <div style={{padding:12,fontSize:12,color:"var(--muted)"}}>
+            <p>{language === "zh" ? "设备面板（浮动模式下为简化视图）" : "Device Panel (simplified in floating mode)"}</p>
+          </div>
+        )}
+        {activeLeftTab === "watch" && renderWatchTableContent({ compact: true })}
+        {activeLeftTab === "variables" && (
+          <div style={{padding:12,fontSize:12,color:"var(--muted)"}}>
+            <p>{language === "zh" ? "变量面板" : "Variables Panel"}</p>
+          </div>
+        )}
+        {activeLeftTab === "widgets" && (
+          <div style={{padding:12,fontSize:12,color:"var(--muted)"}}>
+            <p>{language === "zh" ? "组件面板" : "Widgets Panel"}</p>
+          </div>
+        )}
+        {activeLeftTab === "stream" && (
+          <div style={{padding:12,fontSize:12,color:"var(--muted)"}}>
+            <p>{language === "zh" ? "数据流面板" : "Stream Panel"}</p>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // Shared watch table content used by both docked and floating panels
+  function renderWatchTableContent(opts?: { compact?: boolean }) {
+    const isCompact = opts?.compact === true;
+    return (
+      <div style={{display:"flex",flexDirection:"column",height:"100%",overflow:"hidden"}}>
+        <div className="watch-sidebar-toolbar" style={isCompact ? {padding:"4px 8px"} : undefined}>
+          <input type="text" className="watch-filter-input" placeholder={t.searchVariables} value={watchFilter} onChange={(e) => setWatchFilter(e.target.value)} />
+          {!isCompact && (
+            <div className="watch-bulk-actions">
+              <select className="watch-group-select" value={watchGroupMode} onChange={(e) => setWatchGroupMode(e.target.value as WatchGroupMode)}>
+                <option value="flat">{t.flat}</option>
+                <option value="prefix">{t.prefix}</option>
+              </select>
+              <button className="btn-sm btn-secondary" onClick={() => setAllVariablesVisible(true)} title={t.showAll}>{t.showAll}</button>
+              <button className="btn-sm btn-secondary" onClick={() => setAllVariablesVisible(false)} title={t.hideAll}>{t.hideAll}</button>
+              <button className="btn-sm btn-secondary" onClick={clearAllWatchValues} title={t.clearValues}>{t.clearValues}</button>
+            </div>
+          )}
+        </div>
+        <div className="watch-table-wrap">
+          {watchVars.length === 0 && <p className="watch-hint" style={{padding:"12px 16px"}}>{t.noWatchVariables}</p>}
+          {watchVars.length > 0 && (
+            <table className="watch-table">
+              <thead>
+                <tr>
+                  <th style={{width:32}}>Plot</th>
+                  <th>Expr</th>
+                  <th style={{width:40}}>Type</th>
+                  <th>Value</th>
+                  <th>Overwrite</th>
+                  <th style={{width:48}}>Status</th>
+                  {!isCompact && <th style={{width:40}}>N</th>}
+                  <th style={{width:60}}>Ops</th>
+                </tr>
+              </thead>
+              <tbody>
+                {watchVars
+                  .filter((v) => !watchFilter || v.expression.toLowerCase().includes(watchFilter.toLowerCase()))
+                  .map((v) => {
+                    const isPlotted = plotChannelConfig[v.id]?.visible ?? chartVisibleIds[v.id] === true;
+                    const owStatus = v.overwrite_status ?? "idle";
+                    const statusBadge = owStatus === "writing" ? "badge-neutral" : owStatus === "ok" ? "badge-ok" : owStatus === "mismatch" ? "badge-stale" : owStatus === "error" ? "badge-missing" : v.stale ? "badge-stale" : v.last_update_ms == null ? "badge-neutral" : v.error ? "badge-missing" : "badge-ok";
+                    const statusLabel = owStatus === "writing" ? "..." : owStatus === "ok" ? "OK" : owStatus === "mismatch" ? "≠" : owStatus === "error" ? "ERR" : v.stale ? "Stale" : v.last_update_ms == null ? "—" : v.error ? "ERR" : "OK";
+                    return (
+                      <tr key={v.id} className={selectedWatchId === v.id ? "active" : ""} onClick={() => setSelectedWatchId(v.id)}>
+                        <td><input type="checkbox" checked={isPlotted} onClick={(e) => e.stopPropagation()} onChange={(e) => { updatePlotChannelConfig(v.id, { visible: e.target.checked }); }} /></td>
+                        <td className="watch-expr">
+                          <ExpressionDragSource expression={v.expression} valueType={v.value_type} source="watch" label={v.expression} className="" onClick={() => setSelectedWatchId(v.id)} onBeginDrag={beginExpressionPointerDrag}>
+                            <span>{v.expression}</span>
+                          </ExpressionDragSource>
+                        </td>
+                        <td style={{fontSize:"0.72em",color:"var(--muted)"}}>{v.value_type}</td>
+                        <td className="watch-value">{v.value ?? "—"}</td>
+                        <td>
+                          <div style={{display:"flex",gap:2,alignItems:"center"}}>
+                            <input
+                              className="watch-overwrite-input"
+                              value={v.overwrite_input ?? ""}
+                              placeholder="set..."
+                              disabled={v.overwrite_busy || !gdbStatus.running}
+                              onClick={e => e.stopPropagation()}
+                              onChange={e => setWatchOverwriteInput(v.id, e.target.value)}
+                              onKeyDown={e => {
+                                if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); submitWatchOverwrite(v.id); }
+                                if (e.key === "Escape") { e.preventDefault(); setWatchOverwriteInput(v.id, ""); }
+                              }}
+                            />
+                            <button
+                              className="btn-sm btn-secondary watch-overwrite-button"
+                              disabled={v.overwrite_busy || !gdbStatus.running}
+                              onClick={(e) => { e.stopPropagation(); submitWatchOverwrite(v.id); }}
+                              title={v.overwrite_message ?? (language === "zh" ? "写入" : "Write")}
+                            >写</button>
+                          </div>
+                        </td>
+                        <td>
+                          <span className={`badge watch-write-status ${owStatus !== "idle" ? owStatus : statusBadge}`} style={{fontSize:"0.7em"}} title={v.overwrite_message ?? ""}>
+                            {statusLabel}
+                          </span>
+                        </td>
+                        {!isCompact && <td style={{fontSize:"0.7em",color:"var(--muted)",textAlign:"center"}}>{v.success_count}</td>}
+                        <td>
+                          <div style={{display:"flex",gap:2,alignItems:"center"}}>
+                            <button className="icon-action-button" onClick={(e) => { e.stopPropagation(); copyVariableName(v.expression); }} title={t.copy}>
+                              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+                            </button>
+                            <button className="icon-danger-button" style={{fontSize:14}} onClick={(e) => { e.stopPropagation(); removeWatch(v.id); }}>&times;</button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  function renderWatchPanelContent() {
+    return renderWatchTableContent({ compact: false });
+  }
+
+  function renderLogTerminal(kind: "gdb" | "openocd") {
+    const lines = kind === "gdb" ? gdbLogs : ocdLogs;
+    const endRef = kind === "gdb" ? gdbLogEndRef : ocdLogEndRef;
+    return (
+      <div className="console-terminal-body">
+        {lines.length === 0 && (
+          <div className="log-empty">No {kind.toUpperCase()} logs yet.</div>
+        )}
+        {lines.map((line, i) => (
+          <div key={i} className={`log-line ${line.includes("[octolink]") ? "log-octolink" : line.includes("[stderr]") ? "log-stderr" : "log-stdout"}`}>
+            {line}
+          </div>
+        ))}
+        <div ref={endRef} />
+      </div>
+    );
+  }
+
+  function renderConsolePanelContent(opts?: { floating?: boolean }) {
+    const isFloating = opts?.floating === true;
+    return (
+      <div className={`console-terminal-panel ${isFloating ? "floating-console-terminal" : ""}`}>
+        <div className="console-terminal-toolbar">
+          <div className="console-tabs">
+            {(["gdb","openocd","serial"] as LogTab[]).map(tab => (
+              <button key={tab} className={`log-tab ${logTab === tab ? " active" : ""}`} onClick={() => setLogTab(tab)}>{tab.toUpperCase()}</button>
+            ))}
+          </div>
+          <div style={{marginLeft:"auto",display:"flex",alignItems:"center",gap:8}}>
+            <label className="watch-interval-label" onClick={(e) => e.stopPropagation()}>
+              <input type="checkbox" checked={autoScrollLogs} onChange={(e) => setAutoScrollLogs(e.target.checked)} />
+              <span>{t.autoScroll}</span>
+            </label>
+            {logTab !== "serial" && (
+              <label className="watch-interval-label" onClick={(e) => e.stopPropagation()}>
+                <input type="checkbox" checked={showVerboseLogs} onChange={(e) => setShowVerboseLogs(e.target.checked)} />
+                <span>{t.verbose}</span>
+              </label>
+            )}
+            <button className="btn-sm btn-secondary" onClick={() => { if (logTab === "gdb") setGdbLogs([]); else if (logTab === "openocd") setOcdLogs([]); }}>{t.clear}</button>
+          </div>
+        </div>
+        {logTab === "gdb" && renderLogTerminal("gdb")}
+        {logTab === "openocd" && renderLogTerminal("openocd")}
+        {logTab === "serial" && (
+          <div className="console-terminal-body" style={{padding:0}}>
+            {renderSerialTerminalPanel()}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  function renderInspectorPanelContent() {
+    if (!selectedWidgetId) return <div style={{padding:12,fontSize:12,color:"var(--muted)"}}>{t.noWidgetSelected}</div>;
+    const widget = dashboardCanvas.widgets.find(w => w.id === selectedWidgetId);
+    if (!widget) return <div style={{padding:12,fontSize:12,color:"var(--muted)"}}>{t.noWidgetSelected}</div>;
+    return (
+      <div className="widget-inspector-panel" style={{height:"100%"}}>
+        <div className="widget-inspector-header">
+          <div style={{display:"flex",alignItems:"center",gap:8}}>
+            <strong style={{fontSize:13}}>{widget.title || widget.type}</strong>
+            <span className="dashboard-widget-type-badge">{widget.type}</span>
+          </div>
+        </div>
+        <div className="widget-inspector-scroll">
+          <div style={{padding:8,fontSize:12,color:"var(--muted)"}}>{language === "zh" ? "完整检查器请在停靠模式下使用" : "Full inspector available in docked mode"}</div>
+        </div>
+      </div>
+    );
+  }
+
+  function renderDataSourcesPanelContent() {
+    const items: { id:string; source:"gdb"|"stream"; expression:string; name:string; displayName:string; valueType:string; displayValue:string; status:string; sampleCount:number; shape?:number[] }[] = [];
+    if (dataSourceFilter !== "stream") {
+      watchVars.forEach(v => {
+        const s = v.stale ? "stale" : v.error ? "error" : v.value != null ? "ok" : "no_data";
+        items.push({ id:`gdb:${v.id}`, source:"gdb", expression:v.expression, name:v.expression, displayName:v.expression, valueType:v.value_type, displayValue:v.value ?? "—", status:s, sampleCount:v.success_count });
+      });
+    }
+    if (dataSourceFilter !== "gdb") {
+      Object.values(streamVariables).forEach(sv => {
+        items.push({ id:`stream:${sv.key}`, source:"stream", expression:sv.key, name:sv.name, displayName:sv.displayName ?? sv.name, valueType:sv.valueType, displayValue:sv.lastDisplayValue ?? "—", status:sv.lastUpdateMs ? "ok" : "no_data", sampleCount:sv.sampleCount, shape:sv.shape });
+      });
+    }
+    const filtered = dataSourceSearch ? items.filter(i => i.name.toLowerCase().includes(dataSourceSearch.toLowerCase()) || i.displayName.toLowerCase().includes(dataSourceSearch.toLowerCase())) : items;
+    return (
+      <div style={{display:"flex",flexDirection:"column",height:"100%",overflow:"hidden",padding:8}}>
+        <div style={{display:"flex",gap:4,marginBottom:6}}>
+          {(["all","gdb","stream"] as DataSourceFilter[]).map(f => (
+            <button key={f} className={`serial-small-button${dataSourceFilter===f?" btn-accent":""}`} onClick={()=>setDataSourceFilter(f)}>{f==="all"?t.allSources:f==="gdb"?t.gdbSource:t.streamSource}</button>
+          ))}
+        </div>
+        <input type="text" className="serial-control" style={{width:"100%",height:30,marginBottom:6,fontSize:12}} placeholder={`${t.sourceName}...`} value={dataSourceSearch} onChange={e=>setDataSourceSearch(e.target.value)} />
+        <div style={{flex:1,overflowY:"auto",display:"flex",flexDirection:"column",gap:4}}>
+          {filtered.length === 0 && <div style={{fontSize:12,color:"var(--muted)",padding:"8px 0"}}>{t.noDataSources}</div>}
+          {filtered.map(item => (
+            <div key={item.id} className="stream-variable-item" style={{padding:"6px 8px"}}>
+              <div style={{display:"flex",alignItems:"center",gap:6}}>
+                <span className={`serial-terminal-badge ${item.source==="stream"?"tx":"rx"}`} style={{fontSize:9,minWidth:28}}>{item.source==="stream"?"STR":"GDB"}</span>
+                <span className="stream-variable-name" style={{flex:1}} title={item.expression}>{item.displayName}</span>
+                <span className={`badge ${item.status==="ok"?"badge-ok":item.status==="stale"?"badge-stale":"badge-neutral"}`} style={{fontSize:10}}>{item.status==="ok"?"OK":item.status==="stale"?"STALE":item.status==="error"?"ERR":"—"}</span>
+              </div>
+              <div style={{fontSize:12,color:"var(--accent)",fontFamily:"monospace",marginTop:2}}>{item.displayValue}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
   function renderSerialTerminalPanel(opts?: { compact?: boolean }) {
     const isCompact = opts?.compact;
     const SERIAL_TERMINAL_RENDER_LIMIT = 300;
@@ -5856,6 +6545,404 @@ function App() {
             placeholder={t.txPlaceholder} />
           <button className="serial-send-button" onClick={sendSerial}>{t.send}</button>
         </div>
+      </div>
+    );
+  }
+
+  // ── Docked Panel Shell & Zone Renderer ────────────────────────────────────
+
+  function DockedPanelShell({ id, zone, title, children }: {
+    id: DockPanelId;
+    zone: Exclude<DockZone, "floating">;
+    title: string;
+    children: React.ReactNode;
+  }) {
+    return (
+      <section className={`docked-panel-shell docked-panel-${id} docked-zone-${zone}`}>
+        <div className="docked-panel-header dock-drag-handle"
+          onPointerDown={(e) => beginDockedPanelDrag(id, e)}>
+          <span className="docked-panel-title">{title}</span>
+          <div className="docked-panel-actions">
+            <button className="panel-float-button" title="Float"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => { e.preventDefault(); e.stopPropagation(); floatPanel(id); }}>⊡</button>
+            <button className="panel-float-button" title="Hide"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => { e.preventDefault(); e.stopPropagation(); hidePanel(id); }}>×</button>
+          </div>
+        </div>
+        <div className="docked-panel-body">
+          {children}
+        </div>
+      </section>
+    );
+  }
+
+  function renderActiveSideContent() {
+    return (
+      <div className="side-panel-body">
+        {activeLeftTab === "device" && (<>
+          <div className="panel device-card">
+            <h3 className="panel-title">{t.connectToDevice}</h3>
+            <label className="panel-label"><span>{t.elfPath}</span></label>
+            <div className="path-input-row">
+              <input type="text" className="serial-control" value={elfPath} onChange={e => setElfPath(e.target.value)} placeholder={t.elfPath} />
+              <button className="btn-sm btn-secondary" onClick={() => pickFile(setElfPath, [{ name: "ELF", extensions: ["elf", "axf", "out"] }])}>{t.browse}</button>
+            </div>
+            <label className="panel-label"><span>{t.gdbExecutablePath}</span></label>
+            <div className="path-input-row">
+              <input type="text" className="serial-control" value={gdbExePath} onChange={e => setGdbExePath(e.target.value)} placeholder="arm-none-eabi-gdb" />
+              <button className="btn-sm btn-secondary" onClick={() => pickFile(setGdbExePath, [{ name: "GDB", extensions: ["exe", ""] }])}>{t.browse}</button>
+            </div>
+            <label className="panel-label"><span>{t.openocdExecutablePath}</span></label>
+            <div className="path-input-row">
+              <input type="text" className="serial-control" value={ocdExePath} onChange={e => setOcdExePath(e.target.value)} placeholder="openocd" />
+              <button className="btn-sm btn-secondary" onClick={() => pickFile(setOcdExePath, [{ name: "OpenOCD", extensions: ["exe", ""] }])}>{t.browse}</button>
+            </div>
+            <div className="device-status-row">
+              <span className={`badge ${ocdStatus.running ? "badge-ok" : "badge-neutral"}`}>{ocdStatus.running ? "OpenOCD ✓" : "OpenOCD"}</span>
+              <span className={`badge ${gdbStatus.running ? "badge-ok" : "badge-neutral"}`}>{gdbStatus.running ? "GDB ✓" : "GDB"}</span>
+              <span className={`badge ${gdbStatus.connected_to_target ? "badge-ok" : "badge-neutral"}`}>{gdbStatus.connected_to_target ? t.connected : t.unknown}</span>
+            </div>
+            <div className="device-actions">
+              {!ocdStatus.running ? (
+                <button className="btn-sm btn-accent" onClick={startOpenOcd} disabled={ocdLoading}>{ocdLoading ? t.startingOcd : t.startOpenOcd}</button>
+              ) : (
+                <button className="btn-sm btn-danger" onClick={stopOpenOcd}>{t.stopOpenOcd}</button>
+              )}
+              {!gdbStatus.running ? (
+                <button className="btn-sm btn-accent" onClick={startGdb} disabled={gdbLoading}>{gdbLoading ? t.startingGdb : t.startGdb}</button>
+              ) : (
+                <button className="btn-sm btn-danger" onClick={stopGdb}>{t.stopGdb}</button>
+              )}
+              <button className={`btn-sm ${isDeviceConnected ? "btn-danger" : "btn-accent"}`} onClick={isDeviceConnected ? disconnectDevice : connectToDevice} disabled={connectLoading || disconnectLoading}>
+                {connectLoading ? connectStep || "..." : disconnectLoading ? t.disconnecting : isDeviceConnected ? t.disconnect : t.connectToDevice}
+              </button>
+            </div>
+          </div>
+        </>)}
+        {activeLeftTab === "watch" && (<>
+          <div className="panel">
+            <h3 className="panel-title">{t.addWatch}</h3>
+            <div className="watch-controls">
+              <input type="text" className="watch-input" value={watchInput} onChange={e => setWatchInput(e.target.value)} placeholder={t.expression || "Expression"} onKeyDown={e => { if (e.key === "Enter") addWatch(); }} />
+              <select className="watch-type-select" value={valueType} onChange={e => setValueType(e.target.value as WatchVariable["value_type"] | "auto")}>
+                <option value="auto">auto</option><option value="u32">u32</option><option value="i32">i32</option><option value="float">float</option><option value="u16">u16</option><option value="i16">i16</option><option value="u8">u8</option><option value="i8">i8</option><option value="raw">raw</option>
+              </select>
+              <button className="btn-sm btn-accent" onClick={addWatch}>{t.addWatch}</button>
+            </div>
+          </div>
+          <div className="panel">
+            <h3 className="panel-title">{t.watchMode}</h3>
+            <select className="watch-mode-select" value={watchMode} onChange={e => setWatchMode(e.target.value as WatchMode)}>
+              <option value="gdb_display_poll">GDB Display Poll</option>
+              <option value="halted_snapshot">Halted Snapshot</option>
+              <option value="sample_running">Sample Running</option>
+              <option value="halt_read_resume">Halt-Read-Resume</option>
+              <option value="running_read">Running Read</option>
+            </select>
+            <div className="watch-interval-row">
+              <label className="watch-interval-label"><span>{t.interval}</span>
+                <input type="number" className="watch-interval-input" value={watchInterval} onChange={e => setWatchInterval(Math.max(50, Number(e.target.value) || 500))} min={50} step={50} />
+                <span>ms</span>
+              </label>
+            </div>
+            <div className="watch-actions">
+              {!watchRunning ? (
+                <button className="btn-sm btn-accent" onClick={startWatchPolling}>{t.startWatch}</button>
+              ) : (
+                <button className="btn-sm btn-danger" onClick={stopWatchPolling}>{t.stopWatch}</button>
+              )}
+              <button className="btn-sm btn-secondary" onClick={clearAllWatchValues}>{t.clearValues}</button>
+            </div>
+            {watchError && <div className="watch-error">{watchError}</div>}
+          </div>
+          {selectedWatchId && (() => {
+            const v = watchVars.find(w => w.id === selectedWatchId);
+            if (!v) return null;
+            return (
+              <div className="panel selected-variable-panel">
+                <h3 className="panel-title">{t.selectedVariable}</h3>
+                <div className="inspector-row"><span className="label">Expr</span><span className="mono">{v.expression}</span></div>
+                <div className="inspector-row"><span className="label">Type</span><span>{v.value_type}</span></div>
+                <div className="inspector-row"><span className="label">Value</span><span className="mono">{v.value ?? "—"}</span></div>
+                <div className="inspector-row"><span className="label">Status</span><span className={`badge ${v.stale ? "badge-stale" : v.error ? "badge-missing" : "badge-ok"}`}>{v.stale ? "Stale" : v.error ? "ERR" : "OK"}</span></div>
+                <div className="inspector-row"><span className="label">Samples</span><span>{v.success_count}</span></div>
+              </div>
+            );
+          })()}
+        </>)}
+        {activeLeftTab === "variables" && (<>
+          <div className="panel">
+            <h3 className="panel-title">{t.variablePicker || "Variables"}</h3>
+            <div style={{display:"flex",gap:4,marginBottom:8}}>
+              <button className="btn-sm btn-accent" onClick={() => setVariablePickerOpen(true)}>{t.browseSymbols}</button>
+              <button className="btn-sm btn-secondary" onClick={() => loadVariablesWithCache(true)}>{t.reloadVariables}</button>
+            </div>
+            {symbolLoadSource !== "none" && <div style={{fontSize:"0.75em",color:"var(--muted)"}}>{symbolLoadMessage}</div>}
+          </div>
+        </>)}
+        {activeLeftTab === "widgets" && (<>
+          <div className="panel"><h3 className="panel-title">{t.widgetGallery || "Widgets"}</h3>
+            <p style={{fontSize:"0.75em",color:"var(--muted)",marginBottom:8}}>{t.widgetGalleryHint || "Drag a component to the canvas"}</p>
+            <div className="widget-catalog-grid">
+              {WIDGET_CATALOG.map(item => (
+                <div key={item.type} className="widget-catalog-card" draggable onDragStart={e => { e.dataTransfer.setData("application/octolink-widget-type", item.type); e.dataTransfer.effectAllowed = "copy"; }} onDoubleClick={() => addWidgetAt(item.type)}>
+                  <div className="widget-catalog-preview"><WidgetCatalogPreview type={item.type} /></div>
+                  <div className="widget-catalog-info">
+                    <div className="widget-catalog-title">{item.titleKey ? (t as Record<string,string>)[item.titleKey] || item.type : item.type}</div>
+                    <div className="widget-catalog-meta"><span className="widget-catalog-size">{item.defaultSize.w}×{item.defaultSize.h}</span></div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </>)}
+        {activeLeftTab === "stream" && (<>
+          <div className="panel">
+            <h3 className="panel-title">{t.serialConnection}</h3>
+            <div className="serial-controls">
+              <div className="serial-control-row">
+                <label>{t.serialPort}</label>
+                <select className="serial-control" value={serialPortName} onChange={e => setSerialPortName(e.target.value)}>
+                  <option value="">{t.noSerialData || "No port"}</option>
+                  {serialPorts.map(p => <option key={p.portName} value={p.portName}>{p.portName} ({p.product || p.manufacturer || p.portType})</option>)}
+                </select>
+                <button className="btn-sm btn-secondary" onClick={refreshSerialPorts}>{t.refreshPorts}</button>
+              </div>
+              <div className="serial-control-row">
+                <label>{t.baudRate}</label>
+                <select className="serial-control" value={String(serialBaudRate)} onChange={e => setSerialBaudRate(Number(e.target.value))}>
+                  {[9600,19200,38400,57600,115200,230400,460800,921600].map(b => <option key={b} value={b}>{b}</option>)}
+                </select>
+              </div>
+              <div className="serial-action-row">
+                {!serialStatus.open ? (
+                  <button className="btn-sm btn-accent" onClick={openSerial}>{t.openSerial}</button>
+                ) : (
+                  <button className="btn-sm btn-danger" onClick={closeSerial}>{t.closeSerial}</button>
+                )}
+                <span className="serial-status-text">{serialStatus.open ? `${t.serialOpen} · ${serialStatus.portName}` : t.serialClosed}</span>
+              </div>
+            </div>
+          </div>
+          <div className="panel">
+            <h3 className="panel-title">{t.decoder}</h3>
+            <select className="serial-control" value={serialDecoderMode} onChange={e => setSerialDecoderMode(e.target.value as StreamDecoderMode)}>
+              <option value="raw">{t.decoderRaw}</option>
+              <option value="line_kv">{t.decoderLineKv}</option>
+              <option value="json_lines">{t.decoderJsonLines}</option>
+              <option value="octolink_binary">{t.decoderOctolinkBinary}</option>
+            </select>
+          </div>
+          {Object.keys(streamVariables).length > 0 && (
+            <div className="panel">
+              <h3 className="panel-title">{t.streamVariables} ({Object.keys(streamVariables).length})</h3>
+              <div className="stream-variable-list" style={{maxHeight:200}}>
+                {Object.values(streamVariables).slice(0, 8).map(sv => (
+                  <div key={sv.key} className="stream-variable-item">
+                    <span className="stream-variable-name">{sv.displayName ?? sv.name}</span>
+                    <span className="stream-value-preview">{sv.lastDisplayValue ?? "—"}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </>)}
+      </div>
+    );
+  }
+
+  function renderWatchDockedContent() {
+    return (
+      <div style={{display:"flex",flexDirection:"column",height:"100%",overflow:"hidden"}}>
+        <div className="watch-sidebar-toolbar">
+          <input type="text" className="watch-filter-input" placeholder={t.searchVariables} value={watchFilter} onChange={(e) => setWatchFilter(e.target.value)} />
+          <div className="watch-bulk-actions">
+            <select className="watch-group-select" value={watchGroupMode} onChange={(e) => setWatchGroupMode(e.target.value as WatchGroupMode)}>
+              <option value="flat">{t.flat}</option>
+              <option value="prefix">{t.prefix}</option>
+            </select>
+            <button className="btn-sm btn-secondary" onClick={() => setAllVariablesVisible(true)} title={t.showAll}>{t.showAll}</button>
+            <button className="btn-sm btn-secondary" onClick={() => setAllVariablesVisible(false)} title={t.hideAll}>{t.hideAll}</button>
+            <button className="btn-sm btn-secondary" onClick={clearAllWatchValues} title={t.clearValues}>{t.clearValues}</button>
+          </div>
+        </div>
+        <div className="watch-sidebar-list">
+          {watchVars.length === 0 && <p className="watch-hint" style={{ padding: "12px 16px" }}>{t.noWatchVariables}</p>}
+          {watchGroupMode === "flat" ? (
+            <div className="watch-table-wrap">
+              <table className="watch-table">
+                <thead><tr>
+                  <th style={{width:32}}>Plot</th><th>Expr</th><th style={{width:40}}>Type</th><th>Value</th><th>Overwrite</th><th style={{width:48}}>Status</th><th style={{width:40}}>N</th><th style={{width:60}}>Ops</th>
+                </tr></thead>
+                <tbody>
+                  {watchVars.filter((v) => !watchFilter || v.expression.toLowerCase().includes(watchFilter.toLowerCase())).map((v) => {
+                    const isPlotted = plotChannelConfig[v.id]?.visible ?? chartVisibleIds[v.id] === true;
+                    const owStatus = v.overwrite_status ?? "idle";
+                    const statusBadge = owStatus === "writing" ? "badge-neutral" : owStatus === "ok" ? "badge-ok" : owStatus === "mismatch" ? "badge-stale" : owStatus === "error" ? "badge-missing" : v.stale ? "badge-stale" : v.last_update_ms == null ? "badge-neutral" : v.error ? "badge-missing" : "badge-ok";
+                    const statusLabel = owStatus === "writing" ? "..." : owStatus === "ok" ? "OK" : owStatus === "mismatch" ? "≠" : owStatus === "error" ? "ERR" : v.stale ? "Stale" : v.last_update_ms == null ? "—" : v.error ? "ERR" : "OK";
+                    return (
+                      <tr key={v.id} className={selectedWatchId === v.id ? "active" : ""} onClick={() => setSelectedWatchId(v.id)}>
+                        <td><input type="checkbox" checked={isPlotted} onClick={e => e.stopPropagation()} onChange={e => updatePlotChannelConfig(v.id, { visible: e.target.checked })} /></td>
+                        <td className="watch-expr"><span title={v.expression}>{v.expression}</span></td>
+                        <td style={{fontSize:"0.72em",color:"var(--muted)"}}>{v.value_type}</td>
+                        <td className="watch-value">{v.value ?? "—"}</td>
+                        <td><div style={{display:"flex",gap:2,alignItems:"center"}}>
+                          <input className="watch-overwrite-input" value={v.overwrite_input ?? ""} placeholder="set..." disabled={v.overwrite_busy || !gdbStatus.running} onClick={e => e.stopPropagation()} onChange={e => setWatchOverwriteInput(v.id, e.target.value)} onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); submitWatchOverwrite(v.id); } if (e.key === "Escape") { e.preventDefault(); setWatchOverwriteInput(v.id, ""); } }} />
+                          <button className="btn-sm btn-secondary watch-overwrite-button" disabled={v.overwrite_busy || !gdbStatus.running} onClick={e => { e.stopPropagation(); submitWatchOverwrite(v.id); }} title={v.overwrite_message ?? "Write"}>写</button>
+                        </div></td>
+                        <td><span className={`badge watch-write-status ${owStatus !== "idle" ? owStatus : statusBadge}`} style={{fontSize:"0.7em"}} title={v.overwrite_message ?? ""}>{statusLabel}</span></td>
+                        <td style={{fontSize:"0.7em",color:"var(--muted)",textAlign:"center"}}>{v.success_count}</td>
+                        <td><div style={{display:"flex",gap:2,alignItems:"center"}}>
+                          <button className="icon-action-button" onClick={e => { e.stopPropagation(); copyVariableName(v.expression); }} title={t.copy}>
+                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                          </button>
+                          <button className="icon-danger-button" style={{fontSize:14}} onClick={e => { e.stopPropagation(); removeWatch(v.id); }}>×</button>
+                        </div></td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            (() => {
+              const groups = getGroupedWatchVars();
+              if (!groups) return null;
+              return Object.entries(groups).map(([groupName, vars]) => {
+                const isCollapsed = collapsedWatchGroups[groupName] === true;
+                return (
+                  <div key={groupName} className="watch-group">
+                    <div className="watch-group-header" onClick={() => setCollapsedWatchGroups(prev => ({ ...prev, [groupName]: !prev[groupName] }))}>
+                      <span className="watch-group-toggle">{isCollapsed ? "▸" : "▾"}</span>
+                      <span className="watch-group-name">{groupName}</span>
+                      <span className="watch-group-count">{vars.length}</span>
+                      <div className="watch-group-actions" onClick={e => e.stopPropagation()}>
+                        <button className="watch-group-action-button" onClick={() => setGroupPlotVisible(vars, true)}>{t.showGroup}</button>
+                        <button className="watch-group-action-button" onClick={() => setGroupPlotVisible(vars, false)}>{t.hideGroup}</button>
+                      </div>
+                    </div>
+                    {!isCollapsed && vars.map(v => {
+                      const isPlotted = plotChannelConfig[v.id]?.visible ?? chartVisibleIds[v.id] === true;
+                      return (
+                        <div key={v.id} className={`watch-sidebar-item watch-sidebar-item-grouped${selectedWatchId === v.id ? " active" : ""}`} onClick={() => setSelectedWatchId(v.id)}>
+                          <input type="checkbox" checked={isPlotted} onClick={e => e.stopPropagation()} onChange={e => updatePlotChannelConfig(v.id, { visible: e.target.checked })} />
+                          <div className="watch-sidebar-main">
+                            <span className="watch-sidebar-expr">{v.expression.includes(".") ? v.expression.split(".").slice(1).join(".") : v.expression}</span>
+                            <div className="watch-sidebar-meta">{v.value_type} · {v.value ?? "—"}</div>
+                          </div>
+                          <button className="icon-danger-button" onClick={e => { e.stopPropagation(); removeWatch(v.id); }}>×</button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              });
+            })()
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  function renderConsoleDockedContent() {
+    return (
+      <div className="console-terminal-panel">
+        <div className="console-terminal-toolbar">
+          <div className="console-tabs">
+            {(["gdb","openocd","serial"] as LogTab[]).map(tab => (
+              <button key={tab} className={`log-tab ${logTab === tab ? " active" : ""}`} onClick={() => setLogTab(tab)}>{tab.toUpperCase()}</button>
+            ))}
+          </div>
+          <div style={{marginLeft:"auto",display:"flex",alignItems:"center",gap:8}}>
+            <label className="watch-interval-label" onClick={e => e.stopPropagation()}>
+              <input type="checkbox" checked={autoScrollLogs} onChange={e => setAutoScrollLogs(e.target.checked)} /><span>{t.autoScroll}</span>
+            </label>
+            {logTab !== "serial" && (
+              <label className="watch-interval-label" onClick={e => e.stopPropagation()}>
+                <input type="checkbox" checked={showVerboseLogs} onChange={e => setShowVerboseLogs(e.target.checked)} /><span>{t.verbose}</span>
+              </label>
+            )}
+            <button className="btn-sm btn-secondary" onClick={() => { if (logTab === "gdb") setGdbLogs([]); else if (logTab === "openocd") setOcdLogs([]); }}>{t.clear}</button>
+          </div>
+        </div>
+        {logTab === "gdb" && renderLogTerminal("gdb")}
+        {logTab === "openocd" && renderLogTerminal("openocd")}
+        {logTab === "serial" && (
+          <div className="console-terminal-body" style={{padding:0}}>
+            {renderSerialTerminalPanel()}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  function renderDockedPanel(id: DockPanelId, zone: Exclude<DockZone, "floating">) {
+    const titles: Record<DockPanelId, string> = {
+      activeSide: ({device:t.deviceTab,variables:language==="zh"?"变量":"Variables",watch:language==="zh"?"监视":"Watch",widgets:t.widgetsTab,stream:t.streamTab})[activeLeftTab] || t.deviceTab,
+      dataSources: t.dataSources,
+      watch: t.watchVariables,
+      inspector: language === "zh" ? "检查器" : "Inspector",
+      console: t.console,
+    };
+    const title = titles[id] || id;
+
+    switch (id) {
+      case "activeSide":
+        return <DockedPanelShell key={id} id={id} zone={zone} title={title}>{renderActiveSideContent()}</DockedPanelShell>;
+      case "dataSources":
+        return <DockedPanelShell key={id} id={id} zone={zone} title={title}>{renderDataSourcesPanelContent()}</DockedPanelShell>;
+      case "watch":
+        return <DockedPanelShell key={id} id={id} zone={zone} title={title}>{renderWatchDockedContent()}</DockedPanelShell>;
+      case "console":
+        return <DockedPanelShell key={id} id={id} zone={zone} title={title}>{renderConsoleDockedContent()}</DockedPanelShell>;
+      case "inspector":
+        if (dashboardMode !== "dashboard" || !selectedWidgetId) {
+          return <DockedPanelShell key={id} id={id} zone={zone} title={title}><div style={{padding:12,fontSize:12,color:"var(--muted)"}}>{t.noWidgetSelected}</div></DockedPanelShell>;
+        }
+        return <DockedPanelShell key={id} id={id} zone={zone} title={title}>{renderInspectorContent()}</DockedPanelShell>;
+      default:
+        return null;
+    }
+  }
+
+  function renderInspectorContent() {
+    const widget = dashboardCanvas.widgets.find(w => w.id === selectedWidgetId);
+    if (!widget) return <div style={{padding:12,fontSize:12,color:"var(--muted)"}}>{t.noWidgetSelected}</div>;
+    return (
+      <div className="widget-inspector-panel">
+        <div className="widget-inspector-header">
+          <div style={{display:"flex",alignItems:"center",gap:8}}>
+            <strong style={{fontSize:13}}>{widget.title || widget.type}</strong>
+            <span className="dashboard-widget-type-badge">{widget.type}</span>
+          </div>
+        </div>
+        <div className="widget-inspector-scroll">
+          <div className="inspector-section"><div className="inspector-section-title">{t.basic}</div>
+            <div className="widget-config-grid">
+              <div className="widget-config-field" style={{gridColumn:"1/-1"}}><label>Title</label><input type="text" value={widget.title} onChange={e => updateDashboardWidget(widget.id, { title: e.target.value })} /></div>
+            </div>
+          </div>
+          <div className="inspector-section"><div className="inspector-section-title">{t.layout_}</div>
+            <div className="widget-config-grid">
+              <div className="widget-config-field"><label>X</label><input type="number" value={widget.layout.x} onChange={e => { const v=parseInt(e.target.value); if(Number.isFinite(v))updateWidgetLayout(widget.id,{x:v}); }} /></div>
+              <div className="widget-config-field"><label>Y</label><input type="number" value={widget.layout.y} onChange={e => { const v=parseInt(e.target.value); if(Number.isFinite(v))updateWidgetLayout(widget.id,{y:v}); }} /></div>
+              <div className="widget-config-field"><label>W</label><input type="number" value={widget.layout.w} onChange={e => { const v=parseInt(e.target.value); if(Number.isFinite(v))updateWidgetLayout(widget.id,{w:v}); }} /></div>
+              <div className="widget-config-field"><label>H</label><input type="number" value={widget.layout.h} onChange={e => { const v=parseInt(e.target.value); if(Number.isFinite(v))updateWidgetLayout(widget.id,{h:v}); }} /></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  function renderDockZone(zone: Exclude<DockZone, "floating">) {
+    const ids = getPanelsInZone(zone);
+    if (ids.length === 0) return null;
+    return (
+      <div className={`dock-zone dock-zone-${zone}`}>
+        {ids.map(id => renderDockedPanel(id, zone))}
       </div>
     );
   }
@@ -6041,7 +7128,7 @@ function App() {
         </div>
       )}
 
-      <div className="workbench" style={{ gridTemplateColumns: `56px ${workspaceLayout.leftWidth}px 6px minmax(0, 1fr) 6px ${workspaceLayout.rightWidth}px` }}>
+      <div className="workbench" style={{ gridTemplateColumns: workbenchGridColumns }}>
 
         {/* ════════════ LEFT TAB RAIL ════════════ */}
         <div className="left-tab-rail">
@@ -6053,519 +7140,39 @@ function App() {
             { id: "stream" as LeftWorkbenchTab, icon: "⇄", label: language === "zh" ? "串口" : "Stream", shortcut: "Ctrl+5" },
           ]).map(tab => (
             <button key={tab.id} className={`left-tab-button${activeLeftTab === tab.id ? " active" : ""}`}
-              onClick={() => setActiveLeftTab(tab.id)} title={`${tab.label} (${formatShortcut(tab.shortcut)})`}>
+              onClick={() => { setActiveLeftTab(tab.id); if (!dockPanels.activeSide.visible) showPanel("activeSide"); }}
+              title={`${tab.label} (${formatShortcut(tab.shortcut)})`}>
               <span className="left-tab-icon">{tab.icon}</span>
             </button>
           ))}
+          <div style={{flex:1}} />
+          {/* Panel recovery buttons */}
+          {(["activeSide","watch","console","inspector","dataSources"] as DockPanelId[]).map(pid => {
+            const p = dockPanels[pid];
+            if (p.visible) return null;
+            const icons: Record<DockPanelId, string> = { activeSide: "◧", watch: "👁", console: "⌨", inspector: "🔍", dataSources: "📊" };
+            return (
+              <button key={pid} className="left-tab-button" onClick={() => showPanel(pid)}
+                title={`${language === "zh" ? "恢复" : "Restore"} ${p.title}`}>
+                <span className="left-tab-icon" style={{fontSize:"0.9em",opacity:0.6}}>{icons[pid]}</span>
+              </button>
+            );
+          })}
         </div>
 
-        {/* ════════════ ACTIVE SIDE PANEL ════════════ */}
-        <aside className="active-side-panel">
-          <div className="side-panel-header">
-            <span className="side-panel-title">{({device:t.deviceTab,variables:language==="zh"?"变量":"Variables",watch:language==="zh"?"监视":"Watch",widgets:t.widgetsTab,stream:t.streamTab})[activeLeftTab]}</span>
-            <span className="side-panel-subtitle">{({device:language==="zh"?"连接、路径、状态":"Connect, Paths, Status",variables:language==="zh"?"ELF 变量树与符号":"ELF Variable Tree & Symbols",watch:language==="zh"?"监视表达式与采样":"Watch Expressions & Sampling",widgets:language==="zh"?"仪表盘组件配置":"Dashboard Widget Config",stream:language==="zh"?"串口数据流":"Serial Data Stream"})[activeLeftTab]}</span>
-          </div>
-          <div className="side-panel-body">
+        {/* ════════════ LEFT DOCK ZONE ════════════ */}
+        {hasLeftDock && (
+        <aside className="left-dock-rail">
+          {renderDockZone("left")}
+        </aside>
+        )}
 
-          {activeLeftTab === "device" && (<>
-
-          {/* ── Connect to Device ──────────────────────────────── */}
-          <div className="panel device-card">
-            <h3 className="panel-title">{t.connectToDevice}</h3>
-
-            {/* ELF File */}
-            <label className="panel-label"><span>{t.elfPath}</span></label>
-            <div className="path-input-row">
-              <input type="text" value={elfPath} onChange={(e) => setElfPath(e.target.value)} placeholder="path/to/file.elf" />
-              <button className="browse-button" onClick={() => pickFile(setElfPath, [{ name: "ELF", extensions: ["elf", "axf", "out"] }])}>{t.browse}</button>
-            </div>
-
-            {/* Device Profile */}
-            <label className="panel-label"><span>{t.deviceProfile}</span></label>
-            <select value={deviceProfile} onChange={(e) => {
-              setDeviceProfile(e.target.value);
-              const p = DEVICE_PROFILES[e.target.value];
-              if (p) { setOcdMode(p.ocdMode); if (p.interfaceCfg) setInterfaceCfg(p.interfaceCfg); if (p.targetCfg) setTargetCfg(p.targetCfg); if (p.adapterSpeed) setAdapterSpeed(p.adapterSpeed); if (p.cfgFile) setOcdCfgFile(p.cfgFile); }
-            }}>
-              {Object.entries(DEVICE_PROFILES).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
-            </select>
-
-            {/* Status chips */}
-            <div className="status-chips">
-              <span className={ocdStatus.running ? (ocdStatus.gdb_server_ready ? "badge badge-ok" : "badge badge-stale") : "badge badge-neutral"}>
-                OCD: {ocdStatus.running ? (ocdStatus.gdb_server_ready ? t.ready : t.starting) : t.stopped}
-              </span>
-              <span className={gdbStatus.running ? (gdbStatus.connected_to_target ? "badge badge-ok" : "badge badge-stale") : "badge badge-neutral"}>
-                GDB: {gdbStatus.running ? (gdbStatus.connected_to_target ? t.connected : t.running) : t.stopped}
-              </span>
-              <span className={gdbStatus.target_state === "running" ? "badge badge-accent" : gdbStatus.target_state === "stopped" ? "badge badge-ok" : "badge badge-neutral"}>
-                {gdbStatus.target_state === "running" ? t.running : gdbStatus.target_state === "stopped" ? t.stopped : "—"}
-              </span>
-            </div>
-
-            {/* Connect / Disconnect */}
-            <button
-              className={isDeviceConnected ? "disconnect-device-button" : "connect-button"}
-              disabled={connectLoading || disconnectLoading}
-              onClick={isDeviceConnected ? disconnectDevice : connectToDevice}
-            >
-              {connectLoading ? connectStep || "..." : disconnectLoading ? t.disconnecting : isDeviceConnected ? t.disconnect : t.connectToDevice}
-            </button>
-            {connectError && <p className="error">{connectError}</p>}
-
-            {/* Advanced: OpenOCD config + Manual Controls */}
-            <div className="panel-divider" />
-            <div className="collapsible-header" onClick={() => setShowManualControls(!showManualControls)}>
-              <span className="arrow">{showManualControls ? "▼" : "▶"}</span> {language === "zh" ? "高级配置与手动控制" : "Advanced Config & Manual Controls"}
-            </div>
-            {showManualControls && (<>
-              {ocdMode === "custom" ? (
-                <>
-                  <label className="panel-label"><span>{t.ocdCfgFile}</span></label>
-                  <div className="path-input-row compact">
-                    <input type="text" value={ocdCfgFile} onChange={(e) => setOcdCfgFile(e.target.value)} className="path-preview" />
-                    <button className="browse-button" onClick={() => pickFile(setOcdCfgFile, [{ name: "OpenOCD Config", extensions: ["cfg"] }])}>{t.browse}</button>
-                  </div>
-                </>
-              ) : (
-                <div className="split-summary">
-                  <span className="mono" style={{ fontSize: "0.72em", color: "var(--muted)" }}>{interfaceCfg} · {targetCfg} · {adapterSpeed}</span>
-                </div>
-              )}
-              <div className="preview-box">{previewCommand()}</div>
-              <div className="button-row" style={{ marginTop: 6 }}>
-                <button onClick={startOpenOcd} disabled={ocdLoading || ocdStatus.running} className="btn-sm">{t.startOpenOcd}</button>
-                <button onClick={stopOpenOcd} disabled={ocdLoading || !ocdStatus.running} className="btn-sm btn-secondary">{t.stopOpenOcd}</button>
-                <button onClick={killAllOpenOcd} className="btn-sm btn-danger">{t.killAll}</button>
-              </div>
-              <div className="button-row">
-                <button onClick={startGdb} disabled={gdbLoading || gdbStatus.running} className="btn-sm">{t.startGdb}</button>
-                <button onClick={stopGdb} disabled={gdbLoading || !gdbStatus.running} className="btn-sm btn-secondary">{t.stopGdb}</button>
-                <button onClick={connectToOpenOcd} disabled={!gdbStatus.running} className="btn-sm btn-accent">{t.connect}</button>
-              </div>
-              <div className="button-row">
-                <button onClick={continueTarget} disabled={!gdbStatus.running} className="btn-sm">{t.continue_}</button>
-                <button onClick={interruptTarget} disabled={!gdbStatus.running} className="btn-sm">{t.interrupt}</button>
-                <button onClick={resetHaltTarget} disabled={!gdbStatus.running} className="btn-sm">{t.resetHalt}</button>
-                <button onClick={resetRunTarget} disabled={!gdbStatus.running} className="btn-sm">{t.resetRun}</button>
-              </div>
-              {ocdError && <p className="error" style={{ fontSize: "0.75em" }}>{ocdError}</p>}
-              {gdbError && <p className="error" style={{ fontSize: "0.75em" }}>{gdbError}</p>}
-            </>)}
-          </div>
-          </>)}
-          {activeLeftTab === "watch" && (<>
-
-          {/* ── Add Watch ───────────────────────────────────── */}
-          <div className="panel">
-            <h3 className="panel-title">{t.addWatch}</h3>
-            <div className="panel-row">
-              <input
-                type="text" value={watchInput}
-                onChange={(e) => setWatchInput(e.target.value)}
-                placeholder="uwTick or ins_data.yaw"
-                className="watch-input"
-                onKeyDown={(e) => { if (e.key === "Enter") addWatch(); }}
-              />
-            </div>
-            <div className="panel-row" style={{ gap: "6px" }}>
-              <select value={valueType} onChange={(e) => setValueType(e.target.value as WatchVariable["value_type"] | "auto")} className="watch-mode-select" style={{ flex: 1 }}>
-                <option value="auto">Auto</option>
-                <option value="u32">u32</option>
-                <option value="i32">i32</option>
-                <option value="float">float</option>
-                <option value="u16">u16</option>
-                <option value="i16">i16</option>
-                <option value="u8">u8</option>
-                <option value="i8">i8</option>
-                <option value="raw">raw</option>
-              </select>
-              <button onClick={addWatch} disabled={!watchInput.trim()} className="btn-sm">Add</button>
-            </div>
-
-            {/* Browse Symbols button */}
-            <div className="panel-row" style={{ marginTop: "4px" }}>
-              <button className="btn-sm btn-secondary" style={{ flex: 1 }} onClick={() => {
-                setSymbolBrowserOpen(true);
-                if (symbols.length === 0) loadElfSymbols();
-              }}>{t.browseSymbols}</button>
-            </div>
-
-            {/* Quick Templates */}
-            {watchVars.length === 0 && (
-              <>
-                <div className="panel-divider" />
-                <div className="panel-label"><span>{t.quickTemplates}</span></div>
-                <div className="template-chips">
-                  {["uwTick", "ins_data.yaw", "ins_data.roll", "ins_data.pitch"].map((tpl) => { const autoType = (tpl.includes("yaw") || tpl.includes("roll") || tpl.includes("pitch") ? "float" : "u32") as WatchVariable["value_type"]; return (
-                    <ExpressionDragSource key={tpl} expression={tpl} valueType={autoType} source="quickTemplate" className="template-chip" onClick={()=>{setWatchInput(tpl);setValueType(autoType);}} onBeginDrag={beginExpressionPointerDrag}>{tpl}</ExpressionDragSource>
-                  );})}
-                </div>
-              </>
-            )}
-
-            {/* Recent Expressions */}
-            {recentWatchExpressions.length > 0 && (
-              <>
-                <div className="panel-divider" />
-                <div className="panel-label"><span>{t.recentExpressions}</span></div>
-                <div className="recent-expressions">
-                  {recentWatchExpressions.slice(0, 5).map((expr) => (
-                    <span key={expr} className="recent-expr-chip expression-draggable" draggable onDragStart={(ev)=>{const p=makeExpressionDragPayload({expression:expr,valueType:inferValueTypeFromExpression(expr),source:"recent",label:expr});ev.dataTransfer.setData("application/octolink-expression",p);ev.dataTransfer.setData("text/plain",expr);ev.dataTransfer.effectAllowed="copy";}} onClick={() => setWatchInput(expr)}>{expr}</span>
-                  ))}
-                </div>
-              </>
-            )}
-
-            {/* Watch Mode */}
-            <div className="panel-divider" />
-            <label className="panel-label">
-              <span>{t.watchMode}</span>
-              <select value={watchMode} onChange={(e) => setWatchMode(e.target.value as WatchMode)} className="watch-mode-select">
-                <option value="gdb_display_poll">GDB Display Poll (recommended)</option>
-                <option value="openocd_memory_sample">OpenOCD Memory Sample</option>
-                <option value="halted_snapshot">Halted Snapshot</option>
-                <option value="sample_running">GDB Sample Running</option>
-                <option value="halt_read_resume">Halt → Read → Resume</option>
-                <option value="running_read">Running Read (Exp.)</option>
-              </select>
-            </label>
-            {(watchMode === "sample_running" || watchMode === "openocd_memory_sample") && (
-              <label className="panel-label">
-                <span>{t.runBeforeHalt} (ms)</span>
-                <input type="number" value={runBeforeHaltMs} min={50} max={1000}
-                  onChange={(e) => setRunBeforeHaltMs(Math.max(50, Math.min(1000, Number(e.target.value) || 100)))}
-                  className="watch-interval-input" />
-              </label>
-            )}
-
-            {/* Watch controls */}
-            <div className="panel-divider" />
-            <div className="panel-row">
-              {!watchRunning ? (
-                <button onClick={startWatchPolling} disabled={watchVars.length === 0 || !gdbStatus.connected_to_target} className="btn-sm btn-accent">
-                  {t.startWatch}
-                </button>
-              ) : (
-                <button onClick={stopWatchPolling} className="btn-sm btn-danger">{t.stopWatch}</button>
-              )}
-              <button onClick={clearWatch} disabled={watchVars.length === 0} className="btn-sm btn-secondary">{t.clear}</button>
-            </div>
-            <label className="watch-interval-label">
-              <span>{t.interval}</span>
-              <input type="number" value={watchInterval} min={100} max={10000}
-                onChange={(e) => setWatchInterval(Math.max(100, Math.min(10000, Number(e.target.value) || 500)))}
-                className="watch-interval-input" />
-              <span>ms</span>
-            </label>
-            {watchPollInfo && (
-              <div className="watch-poll-info" style={{ marginTop: "0.3em" }}>
-                <span>Target: <strong>{watchPollInfo.targetBefore}</strong>→<strong>{watchPollInfo.targetAfter}</strong></span>
-                {lastPollStatus && <span className={lastPollStatus === "ok" ? "status-ok" : lastPollStatus === "error" ? "status-error" : "status-warn"}>{lastPollStatus}</span>}
-                {lastPollElapsed != null && <span>{lastPollElapsed}ms</span>}
-                {skippedPolls > 0 && <span className="badge badge-neutral">Skip:{skippedPolls}</span>}
-              </div>
-            )}
-            {watchPollInfo?.error && <p className="error" style={{ fontSize: "0.75em" }}>{watchPollInfo.error}</p>}
-            {watchPollInfo?.warning && <p className="watch-warning" style={{ fontSize: "0.72em" }}>{watchPollInfo.warning}</p>}
-            {watchPollInfo?.steps && watchPollInfo.steps.length > 0 && (
-              <span className="watch-steps">{watchPollInfo.steps.join(" → ")}</span>
-            )}
-            {watchError && <p className="error">{watchError}</p>}
-          </div>
-
-          {/* ── Selected Variable ─────────────────────────────── */}
-          <div className="panel selected-variable-panel">
-            <h3 className="panel-title">{t.selectedVariable}</h3>
-            {selectedWatchId && watchVars.find((v) => v.id === selectedWatchId) ? (() => {
-              const v = watchVars.find((w) => w.id === selectedWatchId)!;
-              const varIndex = watchVars.indexOf(v);
-              const cfg = getPlotConfigForVar(v, varIndex);
-              return (
-                <>
-                  <div className="inspector-row"><span className="label">Expr</span><ExpressionDragSource expression={v.expression} valueType={v.value_type} source="watch" label={v.expression} className="mono" onBeginDrag={beginExpressionPointerDrag}><span style={{fontSize:"0.82em"}}>{v.expression}</span></ExpressionDragSource></div>
-                  <div className="inspector-row"><span className="label">Type</span><span>{v.value_type}</span></div>
-                  <div className="inspector-row"><span className="label">Value</span><span className="watch-value">{v.value ?? "—"}</span></div>
-                  <div className="inspector-row"><span className="label">Status</span>
-                    {v.stale ? <span className="badge badge-stale">Stale</span>
-                      : v.last_update_ms == null ? <span className="badge badge-neutral">—</span>
-                      : v.error ? <span className="badge badge-missing">Error</span>
-                      : <span className="badge badge-ok">OK</span>}
-                  </div>
-                  {v.resolved && <div className="inspector-row"><span className="label">{t.address}</span><span className="mono">{v.resolved.addressRaw}</span></div>}
-                  <div className="inspector-row"><span className="label">{t.success}</span><span>{v.success_count}</span></div>
-                  <div className="inspector-row"><span className="label">{t.errors}</span><span>{v.error_count}</span></div>
-                  {v.last_error && <div className="inspector-row"><span className="label">{t.lastError}</span><span className="eval-error-text">{v.last_error}</span></div>}
-                  {v.raw_response && <div className="inspector-row full-width"><span className="label">{t.raw}</span><span className="mono eval-raw selected-variable-raw">{v.raw_response}</span></div>}
-                  {watchHistoryRef.current[v.id] && (() => {
-                    const stats = computeWatchStats(watchHistoryRef.current[v.id], chartWindowSec * 1000);
-                    return (
-                      <>
-                        <div className="inspector-row"><span className="label">{t.history}</span><span>{stats.count} pts</span></div>
-                        {stats.min !== null && <div className="inspector-row"><span className="label">{t.min_}</span><span className="mono" style={{fontSize:"0.78em"}}>{Number.isFinite(stats.min) ? stats.min.toFixed(4) : '—'}</span></div>}
-                        {stats.max !== null && <div className="inspector-row"><span className="label">{t.max_}</span><span className="mono" style={{fontSize:"0.78em"}}>{Number.isFinite(stats.max) ? stats.max.toFixed(4) : '—'}</span></div>}
-                        {stats.mean !== null && <div className="inspector-row"><span className="label">{t.mean}</span><span className="mono" style={{fontSize:"0.78em"}}>{stats.mean.toFixed(4)}</span></div>}
-                        {stats.delta !== null && <div className="inspector-row"><span className="label">{t.delta}</span><span className={`mono ${(stats.delta ?? 0) > 0 ? 'trend-up' : (stats.delta ?? 0) < 0 ? 'trend-down' : ''}`} style={{fontSize:"0.78em"}}>{(stats.delta >= 0 ? '+' : '')}{stats.delta.toFixed(4)}</span></div>}
-                        {stats.slopePerSec !== null && <div className="inspector-row"><span className="label">{t.slope}</span><span className="mono" style={{fontSize:"0.78em"}}>{stats.slopePerSec.toFixed(4)}/s</span></div>}
-                      </>
-                    );
-                  })()}
-
-                  {/* ── Plot Settings ────────────────────────────── */}
-                  <div className="panel-divider" />
-                  <h4 className="plot-settings-title">{t.plotSettings}</h4>
-                  <div className="plot-settings">
-                    <label className="plot-settings-row">
-                      <span className="plot-settings-label">{t.visibleInPlot}</span>
-                      <input type="checkbox" checked={cfg.visible}
-                        onChange={(e) => updatePlotChannelConfig(v.id, { visible: e.target.checked })} />
-                    </label>
-                    <div className="plot-settings-row">
-                      <span className="plot-settings-label">{t.color}</span>
-                      <input type="color" className="color-input" value={cfg.color}
-                        onChange={(e) => updatePlotChannelConfig(v.id, { color: e.target.value })} />
-                    </div>
-                    <div className="plot-settings-row">
-                      <span className="plot-settings-label">{t.lineWidth}</span>
-                      <div className="range-row">
-                        <input type="range" min={0.5} max={5} step={0.5} value={cfg.lineWidth}
-                          onChange={(e) => updatePlotChannelConfig(v.id, { lineWidth: Number(e.target.value) })} />
-                        <span className="plot-settings-value">{cfg.lineWidth}</span>
-                      </div>
-                    </div>
-                    <div className="plot-settings-row">
-                      <span className="plot-settings-label">{t.yMode}</span>
-                      <select value={cfg.yMode}
-                        onChange={(e) => updatePlotChannelConfig(v.id, { yMode: e.target.value as "auto" | "manual" })}>
-                        <option value="auto">{t.auto}</option>
-                        <option value="manual">{t.manual}</option>
-                      </select>
-                    </div>
-                    {cfg.yMode === "manual" && (
-                      <>
-                        <div className="plot-settings-row">
-                          <span className="plot-settings-label">{t.yMin}</span>
-                          <input type="number" value={cfg.yMin ?? ""} placeholder="auto"
-                            onChange={(e) => updatePlotChannelConfig(v.id, { yMin: e.target.value ? Number(e.target.value) : undefined })} />
-                        </div>
-                        <div className="plot-settings-row">
-                          <span className="plot-settings-label">{t.yMax}</span>
-                          <input type="number" value={cfg.yMax ?? ""} placeholder="auto"
-                            onChange={(e) => updatePlotChannelConfig(v.id, { yMax: e.target.value ? Number(e.target.value) : undefined })} />
-                        </div>
-                        <div className="mini-hint">{t.manualYHint}</div>
-                      </>
-                    )}
-                    <div className="plot-settings-row">
-                      <span className="plot-settings-label">{t.yScale}</span>
-                      <div className="range-row">
-                        <input type="range" min={0.25} max={8} step={0.25} value={cfg.yScale}
-                          onChange={(e) => updatePlotChannelConfig(v.id, { yScale: Number(e.target.value) })} />
-                        <span className="plot-settings-value">{cfg.yScale}x</span>
-                      </div>
-                    </div>
-                    <button className="btn-sm btn-secondary style-reset-button" onClick={() => resetPlotChannelConfig(v.id, varIndex)}>
-                      {t.resetStyle}
-                    </button>
-                  </div>
-                </>
-              );
-            })() : (
-              <p className="watch-hint">{t.selectFromRight}</p>
-            )}
-          </div>
-
-          {/* ── Watch Summary ─────────────────────────────────── */}
-          <div className="panel" style={{ flexShrink: 0 }}>
-            <h3 className="panel-title">{t.watchSummary}</h3>
-            <div className="inspector-row"><span className="label">{t.variables}</span><span>{watchVars.length}</span></div>
-            <div className="inspector-row"><span className="label">{t.enabled}</span><span>{watchVars.filter((v) => v.enabled).length}</span></div>
-            <div className="inspector-row"><span className="label">{t.mode}</span><span style={{ fontSize: "0.78em" }}>{watchMode}</span></div>
-            <div className="inspector-row"><span className="label">{t.pollStatus}</span><span>{lastPollStatus || "—"}</span></div>
-            {lastPollElapsed != null && <div className="inspector-row"><span className="label">{t.elapsed}</span><span>{lastPollElapsed}ms</span></div>}
-          </div>
-          </>)}
-          {activeLeftTab === "variables" && (<>
-            <div className="panel"><h3 className="panel-title">{t.variablesTab}</h3>
-              <div className="panel-row"><button className="btn-sm btn-accent" style={{flex:1}} onClick={() => { setVariablePickerOpen(true); if (variableTree.length === 0 && gdbStatus.running) loadGlobalVariables(); }}>{t.variablePicker}</button></div>
-              <div className="panel-row"><button className="btn-sm btn-secondary" style={{flex:1}} onClick={() => { setSymbolBrowserOpen(true); if (symbols.length === 0) loadElfSymbols(); }}>{t.symbolBrowser}</button></div>
-              {recentAddedExpressions.length > 0 && <div className="panel"><div className="panel-label"><span>{t.recentAdded}</span></div><div style={{display:"flex",gap:4,flexWrap:"wrap"}}>{recentAddedExpressions.slice(0,8).map(e=><span key={e} className="recent-expression-chip expression-draggable" title={e} draggable onDragStart={(ev)=>{const p=makeExpressionDragPayload({expression:e,valueType:inferValueTypeFromExpression(e),source:"recent",label:e});ev.dataTransfer.setData("application/octolink-expression",p);ev.dataTransfer.setData("text/plain",e);ev.dataTransfer.effectAllowed="copy";}}>{e}</span>)}</div></div>}
-              <div className="panel"><div className="panel-label"><span>{t.quickTemplates}</span></div><div className="template-chips">{["uwTick","ins_data.yaw","ins_data.roll","ins_data.pitch"].map(tpl=>{const vt=(tpl.includes("yaw")||tpl.includes("roll")||tpl.includes("pitch")?"float":"u32") as WatchVariable["value_type"];return <span key={tpl} className="template-chip expression-draggable" draggable onDragStart={(ev)=>{const p=makeExpressionDragPayload({expression:tpl,valueType:vt,source:"quickTemplate",label:tpl});ev.dataTransfer.setData("application/octolink-expression",p);ev.dataTransfer.setData("text/plain",tpl);ev.dataTransfer.effectAllowed="copy";}} onClick={()=>{setWatchInput(tpl);setValueType(vt);addWatch();}}>{tpl}</span>})}</div></div>
-            </div>
-          </>)}
-          {activeLeftTab === "widgets" && (<>
-            <div className="panel"><h3 className="panel-title">{t.widgetGallery || "Widgets"}</h3>
-              <p style={{fontSize:"0.75em",color:"var(--muted)",marginBottom:8}}>{t.widgetGalleryHint || (language==="zh"?"拖拽组件到画布":"Drag a component to the canvas")}</p>
-              <div className="widget-catalog-grid">
-                {WIDGET_CATALOG.map(item => {
-                  const tk = t as Record<string,string>;
-                  return (
-                    <div key={item.type} className={`widget-catalog-card${paletteDrag?.type === item.type && paletteDrag.active ? " dragging" : ""}`}
-                      draggable
-                      onDragStart={e => { e.dataTransfer.setData("application/octolink-widget-type", item.type); e.dataTransfer.setData("text/plain", item.type); e.dataTransfer.effectAllowed = "copy"; }}
-                      onPointerDown={(e) => beginPalettePointerDrag(e, item.type)}
-                      onDoubleClick={() => addWidgetAt(item.type)}
-                    >
-                      <div className="widget-catalog-preview">
-                        <WidgetCatalogPreview type={item.type} />
-                      </div>
-                      <div className="widget-catalog-info">
-                        <div className="widget-catalog-title">{tk[item.titleKey] || item.type}</div>
-                        <div className="widget-catalog-desc">{tk[item.descKey] || ""}</div>
-                        <div className="widget-catalog-meta">
-                          <span className="widget-catalog-size">{item.defaultSize.w}×{item.defaultSize.h}</span>
-                          {item.tags.map(tag => <span key={tag} className="widget-catalog-tag">{tag}</span>)}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </>)}
-          {activeLeftTab === "widgets" && (<>
-            <div className="panel"><h3 className="panel-title">{t.canvasTab}</h3>
-              <div style={{marginBottom:8}}>
-                <button className="btn-sm btn-secondary" onClick={()=>setDashboardMode(dashboardMode==="dashboard"?"classic":"dashboard")}>{dashboardMode==="dashboard"?(language==="zh"?"经典":"Classic"):(language==="zh"?"仪表盘":"Dashboard")}</button>
-              </div>
-              <div style={{fontSize:"0.72em",color:"var(--muted)",marginBottom:4}}>{currentDashboardPath ? (currentDashboardPath.split(/[\\/]/).pop() || currentDashboardPath) : (language==="zh"?"未保存":"Unsaved")}{dashboardDirty ? " *" : ""}</div>
-              <div style={{fontSize:"0.72em",color:"var(--muted)",marginBottom:8}}>{dashboardCanvas.widgets.length} widgets · {dashboardCanvas.layout.cols}×{dashboardCanvas.layout.rowHeight}px</div>
-              {selectedWidgetId && (()=>{const w=dashboardCanvas.widgets.find(x=>x.id===selectedWidgetId);if(!w)return null;return <div><h4 style={{fontSize:"0.82em",margin:"0 0 4px"}}>{w.title} <span className="dashboard-widget-type-badge">{w.type}</span></h4><div style={{fontSize:"0.72em",color:"var(--muted)"}}>Layout: x={w.layout.x} y={w.layout.y} w={w.layout.w} h={w.layout.h}</div></div>;})()}
-              {!selectedWidgetId && <div style={{color:"var(--muted)",fontSize:"0.82em"}}>{t.selectWidgetHint}</div>}
-            </div>
-          </>)}
-          {activeLeftTab === "stream" && (<>
-            <div className="panel">
-              <h3 className="panel-title">{t.streamTab}</h3>
-              <div style={{fontSize:12,color:"var(--muted)",marginBottom:8}}>{t.streamSubtitle}</div>
-            </div>
-            <div className="panel"><h3 className="panel-title">{t.serialConnection}</h3>
-              <div className="panel-row" style={{display:"flex",gap:6}}>
-                <div className="serial-field-label" style={{flex:1}}>
-                  <span>{t.serialPort}</span>
-                  <select className="serial-control" value={serialPortName} onChange={e => setSerialPortName(e.target.value)}>
-                    {serialPorts.length === 0 && <option value="">—</option>}
-                    {serialPorts.map(p => <option key={p.portName} value={p.portName}>{p.portName}{p.product ? ` (${p.product})` : ""}</option>)}
-                  </select>
-                </div>
-                <button className="serial-small-button" onClick={refreshSerialPorts} title={t.refreshPorts} style={{alignSelf:"flex-end",width:44}}>{t.refreshPorts}</button>
-              </div>
-              <div className="panel-row">
-                <div className="serial-field-label">
-                  <span>{t.baudRate}</span>
-                  <select className="serial-control" value={serialBaudRate} onChange={e => setSerialBaudRate(Number(e.target.value))}>
-                    {[115200,460800,921600,1000000,2000000].map(b => <option key={b} value={b}>{b}</option>)}
-                  </select>
-                </div>
-              </div>
-              <div className="panel-row" style={{display:"flex",gap:6}}>
-                <div className="serial-field-label"><span>{t.dataBits}</span><select className="serial-control" value={serialDataBits} onChange={e=>setSerialDataBits(Number(e.target.value))}>{[5,6,7,8].map(d=><option key={d} value={d}>{d}</option>)}</select></div>
-                <div className="serial-field-label"><span>{t.parity}</span><select className="serial-control" value={serialParity} onChange={e=>setSerialParity(e.target.value)}>{["none","even","odd"].map(p=><option key={p} value={p}>{p}</option>)}</select></div>
-                <div className="serial-field-label"><span>{t.stopBits}</span><select className="serial-control" value={serialStopBits} onChange={e=>setSerialStopBits(Number(e.target.value))}>{[1,2].map(s=><option key={s} value={s}>{s}</option>)}</select></div>
-                <div className="serial-field-label"><span>{t.flowControl}</span><select className="serial-control" value={serialFlowControl} onChange={e=>setSerialFlowControl(e.target.value)}>{["none","software","hardware"].map(f=><option key={f} value={f}>{f}</option>)}</select></div>
-              </div>
-              <div className="panel-row" style={{display:"flex",gap:8,alignItems:"center"}}>
-                {serialStatus.open ? (
-                  <button className="serial-primary-button btn-danger" onClick={closeSerial}>{t.closeSerial}</button>
-                ) : (
-                  <button className="serial-primary-button btn-accent" onClick={openSerial}>{t.openSerial}</button>
-                )}
-                <span className={`serial-status-badge ${serialStatus.open?"badge-ok":"badge-neutral"}`}>{serialStatus.open ? t.serialOpen : t.serialClosed}</span>
-              </div>
-              {serialStatus.lastError && <p className="error" style={{fontSize:12,marginTop:4}}>{serialStatus.lastError}</p>}
-              <div className="serial-status-row">
-                <span className="serial-stat">{t.rxBytes}: {serialStatus.rxBytes}</span>
-                <span className="serial-stat">{t.txBytes}: {serialStatus.txBytes}</span>
-              </div>
-            </div>
-            <div className="panel serial-decoder-panel"><h3 className="panel-title">{t.decoder}</h3>
-              <label className="serial-field-label full">
-                <span>{t.decoder}</span>
-                <select className="serial-control full" value={serialDecoderMode} onChange={e => { const m = e.target.value as StreamDecoderMode; setSerialDecoderMode(m); if (m === "raw") { setLogTab("serial"); setShowLogs(true); }}}>
-                  <option value="raw">{t.decoderRaw}（{t.decoderRawHint}）</option>
-                  <option value="line_kv">{t.decoderLineKv}（key=value）</option>
-                  <option value="json_lines">{t.decoderJsonLines}</option>
-                  <option value="octolink_binary">{t.decoderOctolinkBinary}</option>
-                </select>
-              </label>
-              <div className="serial-action-grid">
-                <button className="btn-sm btn-secondary" onClick={injectDemoSerialData}>{t.injectDemoData}</button>
-                <button className="btn-sm btn-secondary" onClick={() => confirmAndClearStreamData(false)}>{t.clearStreamVariables}</button>
-                <button className="btn-sm btn-secondary" onClick={() => confirmAndClearStreamData(true)}>{t.clearStreamAndTerminal}</button>
-              </div>
-              <div className="serial-console-hint">
-                <span>{language === "zh" ? "原始终端也显示在下方，可打开底部完整控制台。" : "Raw terminal is shown below. You can also open the full bottom console."}</span>
-                <button className="btn-link-inline" onClick={()=>{setLogTab("serial");setShowLogs(true);}}>{t.openFullConsole}</button>
-              </div>
-            </div>
-            <div className="panel serial-terminal-hint-panel">
-              <h3 className="panel-title">{t.rawTerminal}</h3>
-              <p className="panel-hint" style={{fontSize:12,color:"var(--muted)",margin:"4px 0 8px"}}>
-                {language === "zh"
-                  ? "原始串口数据仅在底部控制台显示，避免重复渲染导致卡顿。"
-                  : "Raw serial data is shown only in the bottom console to avoid duplicate rendering."}
-              </p>
-              <div className="panel-status-row" style={{fontSize:12,color:"var(--muted)",display:"flex",gap:12,marginBottom:8,flexWrap:"wrap"}}>
-                <span>{t.rxBytes}: {serialStatus.rxBytes}</span>
-                <span>{t.txBytes}: {serialStatus.txBytes}</span>
-                <span>{t.decoder}: {serialDecoderMode}</span>
-                {serialDecoderMode === "octolink_binary" && (() => {
-                  const m = decoderMetricsRef.current;
-                  return <span title={`framesOk=${m.framesOk} crcError=${m.crcError} invalidHeader=${m.invalidHeader} invalidLength=${m.invalidLength} resyncDropBytes=${m.resyncDropBytes} decodeBufferLen=${m.decodeBufferLen}`}>OK:{m.framesOk} CRC:{m.crcError} Buf:{m.decodeBufferLen}</span>;
-                })()}
-              </div>
-              <button className="serial-primary-button" onClick={() => { setLogTab("serial"); setShowLogs(true); }}>{t.openFullConsole}</button>
-            </div>
-            <div className="panel">
-              {Object.keys(streamVariables).length === 0 ? (
-                <><h3 className="panel-title">{t.streamVariables}</h3><div style={{fontSize:12,color:"var(--muted)",padding:"8px 0"}}>{t.noStreamVars}</div></>
-              ) : (
-                <><h3 className="panel-title">{t.streamVariables} ({Object.keys(streamVariables).length})</h3>
-                <div style={{fontSize:12,color:"var(--muted)",padding:"4px 0"}}>
-                  {Object.keys(streamVariables).length} {t.streamVarsSummary}
-                </div>
-                <div className="stream-variable-list" style={{maxHeight:160}}>
-                  {Object.values(streamVariables).slice(0, 8).map(sv => (
-                    <div key={sv.key} className="stream-variable-item" style={{padding:"4px 8px"}}>
-                      <div style={{display:"flex",alignItems:"center",gap:6}}>
-                        <span className="stream-variable-name" title={sv.key} style={{flex:1}}>{sv.displayName ?? sv.name}</span>
-                        <span className="stream-value-preview" style={{fontSize:12}}>{sv.lastDisplayValue ?? sv.lastRaw ?? "—"}</span>
-                        {sv.hz !== undefined && sv.hz > 0 && <span style={{fontSize:10,color:"var(--muted)",minWidth:36,textAlign:"right"}}>{sv.hz}Hz</span>}
-                      </div>
-                    </div>
-                  ))}
-                  {Object.keys(streamVariables).length > 8 && <div style={{fontSize:11,color:"var(--muted)",padding:"4px 0"}}>+{Object.keys(streamVariables).length - 8} more...</div>}
-                </div></>
-              )}
-            </div>
-            <div className="panel">
-              <div style={{fontSize:12,color:"var(--muted)",display:"flex",alignItems:"center",gap:8}}>
-                <span>{t.decoder}: {serialDecoderMode} · {t.streamVarCount}: {Object.keys(streamVariables).length}</span>
-                {Object.keys(streamVariables).length > 0 && (
-                  <button className="serial-small-button btn-secondary" onClick={() => confirmAndClearStreamData(false)}>{t.clearStreamVariables}</button>
-                )}
-              </div>
-            </div>
-          </>)}
-          {activeLeftTab === "device" && (<>
-            <div className="panel"><h3 className="panel-title">{t.toolsTab}</h3>
-              <div style={{display:"flex",flexDirection:"column",gap:4}}>
-                <button className="btn-sm btn-secondary" onClick={()=>setDebugSnapshotOpen(true)}>{t.debugSnapshot}</button>
-                <button className="btn-sm btn-secondary" onClick={()=>setAgentBridgeOpen(true)}>{t.agentBridge}</button>
-                <button className="btn-sm btn-secondary" onClick={()=>setDevToolsOpen(true)}>{t.developerTools}</button>
-                <button className="btn-sm btn-secondary" onClick={()=>setCommandPaletteOpen(true)}>{t.commandPalette}</button>
-                <button className="btn-sm btn-secondary" onClick={() => exportWatchDataCsv()}>{t.exportWatchDataCsv}</button>
-              </div>
-            </div>
-          </>)}
-          </div>{/* side-panel-body */}
-        </aside>{/* active-side-panel */}
 
         {/* Resizer: side panel | main */}
-        <div className="workspace-resizer vertical" onPointerDown={handleWsResizerDown("left")} />
+        {hasLeftDock && <div className="workspace-resizer vertical" onPointerDown={handleWsResizerDown("left")} />}
 
         {/* ═══════════════════ CENTER STAGE ═══════════════════ */}
-        <main className="center-stage" style={{ gridTemplateRows: `minmax(0, 1fr) 6px ${showLogs ? Math.max(120, workspaceLayout.consoleHeight) : 38}px` }}>
+        <main className="center-stage" style={{ gridTemplateRows: centerStageGridRows }}>
 
           {dashboardMode === "dashboard" ? (<>
             <div className="dashboard-canvas">
@@ -6602,7 +7209,7 @@ function App() {
                       {renderDashboardWidget(widget, dashboardRuntimeVars, dashboardRuntimeHistoryRef, dashboardRuntimeVisibleIds, dashboardRuntimePlotConfig, chartWindowSec, chartVersion + _streamDataVersion, autoScaleY, chartYZoom, plotYScaleMode, plotXMode, plotXZoom, selectedWatchId, language, sessionMarkers, (wid, patch) => {
                         setDashboardCanvas(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: prev.widgets.map(w => w.id === wid ? { ...w, config: { ...w.config, ...patch } } : w) }));
                         setWorkspaceDirty(true);
-                      })}
+                      }, selectedWidgetId === widget.id || selectedWidgetIds.includes(widget.id))}
                     </div>
                     <div className="dashboard-widget-resize-handle" onPointerDown={(e) => beginWidgetResize(e, widget)} />
                   </div>
@@ -6614,50 +7221,6 @@ function App() {
                 {marqueeSelection?.active && (() => { const r = { left: Math.min(marqueeSelection.startX, marqueeSelection.currentX), top: Math.min(marqueeSelection.startY, marqueeSelection.currentY), width: Math.abs(marqueeSelection.currentX - marqueeSelection.startX), height: Math.abs(marqueeSelection.currentY - marqueeSelection.startY) }; return <div className="dashboard-marquee" style={{ left: r.left, top: r.top, width: r.width, height: r.height }} />; })()}
               </div>
             </div>
-          {/* Resizer: plot | console */}
-          <div className="workspace-resizer horizontal" onPointerDown={handleWsResizerDown("console")} />
-          {/* ── Console (Logs) ─────────────────────────────────── */}
-          <section className="console-panel">
-            <div className="console-header" onClick={() => setShowLogs(!showLogs)}>
-              <span className="arrow">{showLogs ? "▼" : "▶"}</span>
-              <span>{t.console}</span>
-              <div className="console-tabs">
-                <button className={`log-tab ${logTab === "gdb" ? "active" : ""}`} onClick={(e) => { e.stopPropagation(); setLogTab("gdb"); }}>GDB</button>
-                <button className={`log-tab ${logTab === "openocd" ? "active" : ""}`} onClick={(e) => { e.stopPropagation(); setLogTab("openocd"); }}>OpenOCD</button>
-                <button className={`log-tab ${logTab === "serial" ? "active" : ""}`} onClick={(e) => { e.stopPropagation(); setLogTab("serial"); }}>Serial</button>
-              </div>
-              {showLogs && logTab !== "serial" && (
-                <div className="console-controls" onClick={(e) => e.stopPropagation()}>
-                  <label className="watch-interval-label" onClick={(e) => e.stopPropagation()}>
-                    <input type="checkbox" checked={autoScrollLogs} onChange={(e) => setAutoScrollLogs(e.target.checked)} />
-                    <span>{t.autoScroll}</span>
-                  </label>
-                  <label className="watch-interval-label" onClick={(e) => e.stopPropagation()}>
-                    <input type="checkbox" checked={showVerboseLogs} onChange={(e) => setShowVerboseLogs(e.target.checked)} />
-                    <span>{t.verbose}</span>
-                  </label>
-                </div>
-              )}
-            </div>
-            {showLogs && logTab !== "serial" && (
-              <div className="console-body">
-                {(logTab === "gdb" ? gdbLogs : ocdLogs).length === 0 && (
-                  <div className="log-empty">No {logTab.toUpperCase()} logs yet.</div>
-                )}
-                {(logTab === "gdb" ? gdbLogs : ocdLogs).map((line, i) => (
-                  <div key={i} className={`log-line ${line.includes("[octolink]") ? "log-octolink" : line.includes("[stderr]") ? "log-stderr" : "log-stdout"}`}>
-                    {line}
-                  </div>
-                ))}
-                <div ref={logTab === "gdb" ? gdbLogEndRef : ocdLogEndRef} />
-              </div>
-            )}
-            {showLogs && logTab === "serial" && (
-              <div className="console-body console-body-serial">
-                {renderSerialTerminalPanel()}
-              </div>
-            )}
-          </section>
           </>) : (<>
           {/* ── Live Plot ──────────────────────────────────────── */}
           <section className="plot-panel">
@@ -6850,6 +7413,7 @@ function App() {
                   if (patch.autoScale !== undefined) setAutoScaleY(patch.autoScale);
                   setChartVersion((v) => v + 1);
                 }}
+                wheelZoomActive={true}
                 emptyMessage={
                   classicPlotVars.filter((v) => {
                     const cfg = classicPlotPlotConfig[v.id];
@@ -6884,62 +7448,26 @@ function App() {
               </label>
             </div>
           </section>
-
-          {/* Resizer: plot | console */}
-          <div className="workspace-resizer horizontal" onPointerDown={handleWsResizerDown("console")} />
-
-          {/* ── Console (Logs) ─────────────────────────────────── */}
-          <section className="console-panel">
-            <div className="console-header" onClick={() => setShowLogs(!showLogs)}>
-              <span className="arrow">{showLogs ? "▼" : "▶"}</span>
-              <span>{t.console}</span>
-              <div className="console-tabs">
-                <button className={`log-tab ${logTab === "gdb" ? "active" : ""}`} onClick={(e) => { e.stopPropagation(); setLogTab("gdb"); }}>GDB</button>
-                <button className={`log-tab ${logTab === "openocd" ? "active" : ""}`} onClick={(e) => { e.stopPropagation(); setLogTab("openocd"); }}>OpenOCD</button>
-                <button className={`log-tab ${logTab === "serial" ? "active" : ""}`} onClick={(e) => { e.stopPropagation(); setLogTab("serial"); }}>Serial</button>
-              </div>
-              {showLogs && logTab !== "serial" && (
-                <div className="console-controls" onClick={(e) => e.stopPropagation()}>
-                  <label className="watch-interval-label" onClick={(e) => e.stopPropagation()}>
-                    <input type="checkbox" checked={autoScrollLogs} onChange={(e) => setAutoScrollLogs(e.target.checked)} />
-                    <span>{t.autoScroll}</span>
-                  </label>
-                  <label className="watch-interval-label" onClick={(e) => e.stopPropagation()}>
-                    <input type="checkbox" checked={showVerboseLogs} onChange={(e) => setShowVerboseLogs(e.target.checked)} />
-                    <span>{t.verbose}</span>
-                  </label>
-                </div>
-              )}
-            </div>
-            {showLogs && logTab !== "serial" && (
-              <div className="console-body">
-                {(logTab === "gdb" ? gdbLogs : ocdLogs).length === 0 && (
-                  <div className="log-empty">No {logTab.toUpperCase()} logs yet.</div>
-                )}
-                {(logTab === "gdb" ? gdbLogs : ocdLogs).map((line, i) => (
-                  <div key={i} className={`log-line ${line.includes("[octolink]") ? "log-octolink" : line.includes("[stderr]") ? "log-stderr" : "log-stdout"}`}>
-                    {line}
-                  </div>
-                ))}
-                <div ref={logTab === "gdb" ? gdbLogEndRef : ocdLogEndRef} />
-              </div>
-            )}
-            {showLogs && logTab === "serial" && (
-              <div className="console-body console-body-serial">
-                {renderSerialTerminalPanel()}
-              </div>
-            )}
-          </section>
             </>)}
         </main>
 
+        {/* ════════════ BOTTOM DOCK ZONE ════════════ */}
+        {hasBottomDock && (
+          <div className="workspace-resizer horizontal" onPointerDown={handleWsResizerDown("console")} />
+        )}
+        {hasBottomDock && (
+          <div className="bottom-dock-zone">
+            {renderDockZone("bottom")}
+          </div>
+        )}
+
         {/* Resizer: center | right */}
-        <div className="workspace-resizer vertical" onPointerDown={handleWsResizerDown("right")} />
+        {hasRightDock && <div className="workspace-resizer vertical" onPointerDown={handleWsResizerDown("right")} />}
 
         {/* ═══════════════════ RIGHT RAIL ═══════════════════ */}
-        <aside className="right-rail">
+        {hasRightDock && <aside className="right-rail">
 
-          {/* ── Multi-Selection Inspector ──────────────────────────── */}
+          {/* ── Multi-Selection Inspector (not dockable, stays in right rail) ── */}
           {dashboardMode === "dashboard" && selectedWidgetIds.length > 1 && (
             <div className="panel multi-selection-inspector">
               <h3 className="panel-title">{selectedWidgetIds.length} widgets selected</h3>
@@ -6968,300 +7496,10 @@ function App() {
             </div>
           )}
 
-          {/* ── Data Sources Panel ──────────────────────────────────── */}
-          <div className="panel" style={{marginBottom:4}}>
-            <h3 className="panel-title">{t.dataSources}</h3>
-            <div style={{display:"flex",gap:4,marginBottom:6}}>
-              {(["all","gdb","stream"] as DataSourceFilter[]).map(f => (
-                <button key={f} className={`serial-small-button${dataSourceFilter===f?" btn-accent":""}`} onClick={()=>setDataSourceFilter(f)}>{f==="all"?t.allSources:f==="gdb"?t.gdbSource:t.streamSource}</button>
-              ))}
-            </div>
-            <input type="text" className="serial-control" style={{width:"100%",height:30,marginBottom:6,fontSize:12}} placeholder={`${t.sourceName}...`} value={dataSourceSearch} onChange={e=>setDataSourceSearch(e.target.value)} />
-            <div style={{maxHeight:260,overflowY:"auto",display:"flex",flexDirection:"column",gap:4}}>
-              {(() => {
-                const items: { id:string; source:"gdb"|"stream"; expression:string; name:string; displayName:string; valueType:string; displayValue:string; status:string; sampleCount:number; shape?:number[] }[] = [];
-                if (dataSourceFilter !== "stream") {
-                  watchVars.forEach(v => {
-                    const s = v.stale ? "stale" : v.error ? "error" : v.value != null ? "ok" : "no_data";
-                    items.push({ id:`gdb:${v.id}`, source:"gdb", expression:v.expression, name:v.expression, displayName:v.expression, valueType:v.value_type, displayValue:v.value ?? "—", status:s, sampleCount:v.success_count });
-                  });
-                }
-                if (dataSourceFilter !== "gdb") {
-                  Object.values(streamVariables).forEach(sv => {
-                    items.push({ id:`stream:${sv.key}`, source:"stream", expression:sv.key, name:sv.name, displayName:sv.displayName ?? sv.name, valueType:sv.valueType, displayValue:sv.lastDisplayValue ?? "—", status:sv.lastUpdateMs ? "ok" : "no_data", sampleCount:sv.sampleCount, shape:sv.shape });
-                  });
-                }
-                const filtered = dataSourceSearch ? items.filter(i => i.name.toLowerCase().includes(dataSourceSearch.toLowerCase()) || i.displayName.toLowerCase().includes(dataSourceSearch.toLowerCase())) : items;
-                if (filtered.length === 0) return <div style={{fontSize:12,color:"var(--muted)",padding:"8px 0"}}>{t.noDataSources}</div>;
-                return filtered.map(item => (
-                  <div key={item.id} className="stream-variable-item" style={{padding:"6px 8px"}}>
-                    <div style={{display:"flex",alignItems:"center",gap:6}}>
-                      <span className={`serial-terminal-badge ${item.source==="stream"?"tx":"rx"}`} style={{fontSize:9,minWidth:28}}>{item.source==="stream"?"STR":"GDB"}</span>
-                      {item.source === "stream" && editingStreamNameKey === item.expression ? (
-                        <input type="text" className="serial-control" style={{height:22,fontSize:12,flex:1}} defaultValue={item.displayName} autoFocus onBlur={e => { renameStreamVariable(item.expression, e.target.value); setEditingStreamNameKey(null); }} onKeyDown={e => { if (e.key === "Enter") { renameStreamVariable(item.expression, (e.target as HTMLInputElement).value); setEditingStreamNameKey(null); } }} />
-                      ) : (
-                        <span className="stream-variable-name" style={{flex:1,cursor:item.source==="stream"?"pointer":"default"}} onClick={() => item.source==="stream" && setEditingStreamNameKey(item.expression)} title={item.source==="stream" ? t.rename : item.expression}>{item.displayName}</span>
-                      )}
-                      <span className={`badge ${item.status==="ok"?"badge-ok":item.status==="stale"?"badge-stale":"badge-neutral"}`} style={{fontSize:10}}>{item.status==="ok"?"OK":item.status==="stale"?"STALE":item.status==="error"?"ERR":"—"}</span>
-                    </div>
-                    <div style={{fontSize:12,color:"var(--accent)",fontFamily:"monospace",marginTop:2}}>{item.displayValue}</div>
-                    <div style={{display:"flex",gap:4,marginTop:4}}>
-                      <ExpressionDragSource expression={item.expression} valueType={item.valueType as WatchVariable["value_type"]} source={item.source==="stream"?"stream":"watch"} label={item.displayName} shape={item.shape} className="" onClick={() => { if (selectedWidgetId) bindExpressionToWidget(selectedWidgetId, item.expression, { valueType: item.valueType as WatchVariable["value_type"], label: item.displayName, source: item.source }); else setProfileMessage({ type: "info", text: t.selectWidgetFirst }); }} onBeginDrag={beginExpressionPointerDrag}>
-                        <button className="serial-small-button" style={{height:22,fontSize:10,padding:"0 6px"}}>{t.bind}</button>
-                      </ExpressionDragSource>
-                      <button className="serial-small-button" style={{height:22,fontSize:10,padding:"0 6px",background:"var(--accent)",color:"#fff",borderColor:"var(--accent)"}} onClick={() => { const w={id:`nc-${Date.now()}`,type:"numeric_card" as DashboardWidgetType,title:item.displayName,layout:{x:0,y:0,w:3,h:3},bindings:[makeWidgetBinding(item.expression, item.valueType as WatchVariable["value_type"], {source:item.source==="stream"?"stream":"watch",label:item.displayName,shape:item.shape})],config:{}}; commitCanvasChange(prev=>({...prev,updatedAt:new Date().toISOString(),widgets:[...prev.widgets,w]})); setSelectedWidgetId(w.id); setDashboardMode("dashboard"); }}>{t.createCard}</button>
-                      <button className="serial-small-button" style={{height:22,fontSize:10,padding:"0 6px",background:"var(--accent)",color:"#fff",borderColor:"var(--accent)"}} onClick={() => { const w={id:`lp-${Date.now()}`,type:"live_plot" as DashboardWidgetType,title:item.displayName,layout:{x:0,y:0,w:8,h:8},bindings:[makeWidgetBinding(item.expression, item.valueType as WatchVariable["value_type"], {source:item.source==="stream"?"stream":"watch",label:item.displayName,shape:item.shape})],config:{}}; commitCanvasChange(prev=>({...prev,updatedAt:new Date().toISOString(),widgets:[...prev.widgets,w]})); setSelectedWidgetId(w.id); setDashboardMode("dashboard"); }}>{t.createPlot}</button>
-                    </div>
-                  </div>
-                ));
-              })()}
-            </div>
-          </div>
+          {/* ── Zone-based docked panels ── */}
+          {renderDockZone("right")}
 
-          {/* ── Watch Variables ──────────────────────────────────── */}
-          <div className="watch-sidebar-panel">
-            <div className="panel-header">
-              <h2>{t.watchVariables}</h2>
-              <span style={{ fontSize: "0.75em", color: "var(--muted)" }}>
-                {watchVars.filter((v) => chartVisibleIds[v.id] === true).length} {t.plotted}
-              </span>
-            </div>
-
-            {/* Search, group mode, and bulk actions */}
-            <div className="watch-sidebar-toolbar">
-              <input
-                type="text"
-                className="watch-filter-input"
-                placeholder={t.searchVariables}
-                value={watchFilter}
-                onChange={(e) => setWatchFilter(e.target.value)}
-              />
-              <div className="watch-bulk-actions">
-                <select className="watch-group-select" value={watchGroupMode} onChange={(e) => setWatchGroupMode(e.target.value as WatchGroupMode)}>
-                  <option value="flat">{t.flat}</option>
-                  <option value="prefix">{t.prefix}</option>
-                </select>
-                <button className="btn-sm btn-secondary" onClick={() => setAllVariablesVisible(true)} title={t.showAll}>{t.showAll}</button>
-                <button className="btn-sm btn-secondary" onClick={() => setAllVariablesVisible(false)} title={t.hideAll}>{t.hideAll}</button>
-                <button className="btn-sm btn-secondary" onClick={clearAllWatchValues} title={t.clearValues}>{t.clearValues}</button>
-              </div>
-            </div>
-
-            <div className="watch-sidebar-list">
-              {watchVars.length === 0 && <p className="watch-hint" style={{ padding: "12px 16px" }}>{t.noWatchVariables}</p>}
-              {watchGroupMode === "flat" ? (
-                /* Flat mode */
-                watchVars
-                  .filter((v) => !watchFilter || v.expression.toLowerCase().includes(watchFilter.toLowerCase()))
-                  .map((v) => {
-                    const isPlotted = plotChannelConfig[v.id]?.visible ?? chartVisibleIds[v.id] === true;
-                    const statusBadge = v.stale ? "badge-stale" : v.last_update_ms == null ? "badge-neutral" : v.error ? "badge-missing" : "badge-ok";
-                    const statusLabel = v.stale ? "Stale" : v.last_update_ms == null ? "—" : v.error ? "ERR" : "OK";
-                    return (
-                      <div key={v.id} className={`watch-sidebar-item${selectedWatchId === v.id ? " active" : ""}`} onClick={() => setSelectedWatchId(v.id)}>
-                        <input type="checkbox" checked={isPlotted} onClick={(e) => e.stopPropagation()} onChange={(e) => { updatePlotChannelConfig(v.id, { visible: e.target.checked }); }} />
-                        <div className="watch-sidebar-main">
-                          <ExpressionDragSource expression={v.expression} valueType={v.value_type} source="watch" label={v.expression} className="watch-sidebar-expression-drag" onClick={() => setSelectedWatchId(v.id)} onBeginDrag={beginExpressionPointerDrag}>
-                            <span className="watch-sidebar-expr">{v.expression}</span>
-                          </ExpressionDragSource>
-                          <div className="watch-sidebar-meta">{v.value_type} · <span className={`badge ${statusBadge}`} style={{ fontSize: "0.85em" }}>{statusLabel}</span> · {v.success_count} {t.samples}{(() => { const usage = getWatchExpressionUsage(v.expression); return usage.length > 0 ? <span className="watch-usage-badge" title={usage.map(w => w.title).join("\n")} onClick={(e) => { e.stopPropagation(); setMultiWidgetSelection(usage.map(w => w.id)); setDashboardMode("dashboard"); }}>{usage.length} widgets</span> : null; })()}</div>
-                        </div>
-                        <div className="watch-sidebar-value">{v.value ?? "—"}</div>
-                        <button className="icon-action-button" onClick={(e) => { e.stopPropagation(); copyVariableName(v.expression); }} title={t.copy}>
-                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
-                        </button>
-                        <button className="icon-danger-button" onClick={(e) => { e.stopPropagation(); removeWatch(v.id); }}>&times;</button>
-                        <button className="btn-sm btn-secondary" style={{ fontSize: "0.6em", height: 18, padding: "0 4px", marginLeft: 2 }} onClick={(e) => { e.stopPropagation(); if (!selectedWidgetId) { setProfileMessage({ type: "info", text: language === "zh" ? "请先选择一个组件" : "Select a widget first" }); setDashboardMode("dashboard"); return; } bindExpressionToWidget(selectedWidgetId, v.expression, { valueType: v.value_type }); }} title={t.bindToSelectedWidget || "Bind"}>Bind</button>
-                      </div>
-                    );
-                  })
-              ) : (
-                /* Prefix group mode */
-                (() => {
-                  const groups = getGroupedWatchVars();
-                  if (!groups) return null;
-                  return Object.entries(groups).map(([groupName, vars]) => {
-                    const isCollapsed = collapsedWatchGroups[groupName] === true;
-                    return (
-                      <div key={groupName} className="watch-group">
-                        <div className="watch-group-header" onClick={() => setCollapsedWatchGroups((prev) => ({ ...prev, [groupName]: !prev[groupName] }))}>
-                          <span className="watch-group-toggle">{isCollapsed ? "▸" : "▾"}</span>
-                          <span className="watch-group-name">{groupName}</span>
-                          <span className="watch-group-count">{vars.length}</span>
-                          <div className="watch-group-actions" onClick={(e) => e.stopPropagation()}>
-                            <button className="watch-group-action-button" onClick={(e) => { e.stopPropagation(); setGroupPlotVisible(vars, true); }}>{t.showGroup}</button>
-                            <button className="watch-group-action-button" onClick={(e) => { e.stopPropagation(); setGroupPlotVisible(vars, false); }}>{t.hideGroup}</button>
-                          </div>
-                        </div>
-                        {!isCollapsed && vars.map((v) => {
-                          const isPlotted = plotChannelConfig[v.id]?.visible ?? chartVisibleIds[v.id] === true;
-                          const statusBadge = v.stale ? "badge-stale" : v.last_update_ms == null ? "badge-neutral" : v.error ? "badge-missing" : "badge-ok";
-                          const statusLabel = v.stale ? "Stale" : v.last_update_ms == null ? "—" : v.error ? "ERR" : "OK";
-                          return (
-                            <div key={v.id} className={`watch-sidebar-item watch-sidebar-item-grouped${selectedWatchId === v.id ? " active" : ""}`} onClick={() => setSelectedWatchId(v.id)}>
-                              <input type="checkbox" checked={isPlotted} onClick={(e) => e.stopPropagation()} onChange={(e) => { updatePlotChannelConfig(v.id, { visible: e.target.checked }); }} />
-                              <div className="watch-sidebar-main">
-                                <ExpressionDragSource expression={v.expression} valueType={v.value_type} source="watch" label={v.expression} className="watch-sidebar-expression-drag" onClick={() => setSelectedWatchId(v.id)} onBeginDrag={beginExpressionPointerDrag}>
-                                  <span className="watch-sidebar-expr">{v.expression.includes(".") ? v.expression.split(".").slice(1).join(".") : v.expression}</span>
-                                </ExpressionDragSource>
-                                <div className="watch-sidebar-meta">{v.value_type} · <span className={`badge ${statusBadge}`} style={{ fontSize: "0.85em" }}>{statusLabel}</span>{(() => { const usage = getWatchExpressionUsage(v.expression); return usage.length > 0 ? <span className="watch-usage-badge" title={usage.map(w => w.title).join("\n")} onClick={(e) => { e.stopPropagation(); setMultiWidgetSelection(usage.map(w => w.id)); setDashboardMode("dashboard"); }}>{usage.length} widgets</span> : null; })()}</div>
-                              </div>
-                              <div className="watch-sidebar-value">{v.value ?? "—"}</div>
-                              <button className="icon-action-button" onClick={(e) => { e.stopPropagation(); copyVariableName(v.expression); }} title={t.copy}>
-                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
-                              </button>
-                              <button className="icon-danger-button" onClick={(e) => { e.stopPropagation(); removeWatch(v.id); }}>&times;</button>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    );
-                  });
-                })()
-              )}
-            </div>
-          </div>
-
-          {/* ── Widget Config Panel (dashboard mode) ───────────── */}
-          {dashboardMode === "dashboard" && selectedWidgetId && (() => {
-            const widget = dashboardCanvas.widgets.find(w => w.id === selectedWidgetId);
-            if (!widget) return null;
-            const _gcn = (k: string, f: number) => getWidgetConfigNumber(widget, k, f);
-            const _gcs = (k: string, f: string) => getWidgetConfigString(widget, k, f);
-            const _gcb = (k: string, f: boolean) => getWidgetConfigBoolean(widget, k, f);
-            const _uc = (patch: Record<string, unknown>) => updateWidgetConfig(widget.id, patch);
-            return (
-              <div className="widget-inspector-panel">
-                <div className="widget-inspector-header">
-                  <div style={{display:"flex",alignItems:"center",gap:8}}>
-                    <strong style={{fontSize:13}}>{widget.title || widget.type}</strong>
-                    <span className="dashboard-widget-type-badge">{widget.type}</span>
-                  </div>
-                </div>
-                <div className="widget-inspector-scroll">
-                  {/* Basic */}
-                  <div className="inspector-section"><div className="inspector-section-title">{t.basic}</div>
-                    <div className="widget-config-grid">
-                      <div className="widget-config-field" style={{gridColumn:"1/-1"}}><label>Title</label><input type="text" value={widget.title} onChange={e => updateDashboardWidget(widget.id, { title: e.target.value })} /></div>
-                    </div>
-                  </div>
-                  {/* Layout */}
-                  <div className="inspector-section"><div className="inspector-section-title">{t.layout_}</div>
-                    <div className="widget-config-grid">
-                      <div className="widget-config-field"><label>X</label><input type="number" value={widget.layout.x} onChange={e => { const v = parseFiniteNumberInput(e.target.value); if (v !== null) updateWidgetLayout(widget.id, { x: v }); }} /></div>
-                      <div className="widget-config-field"><label>Y</label><input type="number" value={widget.layout.y} onChange={e => { const v = parseFiniteNumberInput(e.target.value); if (v !== null) updateWidgetLayout(widget.id, { y: v }); }} /></div>
-                      <div className="widget-config-field"><label>W</label><input type="number" value={widget.layout.w} onChange={e => { const v = parseFiniteNumberInput(e.target.value); if (v !== null) updateWidgetLayout(widget.id, { w: v }); }} /></div>
-                      <div className="widget-config-field"><label>H</label><input type="number" value={widget.layout.h} onChange={e => { const v = parseFiniteNumberInput(e.target.value); if (v !== null) updateWidgetLayout(widget.id, { h: v }); }} /></div>
-                    </div>
-                  </div>
-                  {/* Bindings */}
-                  <div className="inspector-section"><div className="inspector-section-title">{t.bindings} ({widget.bindings.length})</div>
-                    <div style={{padding:"4px 10px 8px"}}>
-                      <select className="plot-mode-select" value="" onChange={e => { const v = e.target.value; if (v) { const sv = Object.values(streamLatestRef.current).find(s => s.key === v); bindExpressionToWidget(widget.id, v, sv ? { source: "stream", label: sv.displayName || sv.name } : undefined); } e.target.value = ""; }} style={{ fontSize: "0.7em", width: "100%", marginBottom: 4 }}>
-                        <option value="">+ {t.addWatch || "Add binding"}</option>
-                        {watchVars.length > 0 && <optgroup label={language === "zh" ? "GDB 监视" : "GDB Watch"}>{watchVars.map(v => <option key={v.expression} value={v.expression}>{v.expression}</option>)}</optgroup>}
-                        {Object.values(streamLatestRef.current).length > 0 && <optgroup label={language === "zh" ? "串口数据流" : "Stream"}>{Object.values(streamLatestRef.current).map(sv => <option key={sv.key} value={sv.key}>{sv.displayName || sv.name} ({sv.key})</option>)}</optgroup>}
-                      </select>
-                      {widget.bindings.map((b, i) => {
-                        const stat = getLatestWatchValue(b.expression);
-                        return (<div key={i} style={{ display: "flex", gap: 4, alignItems: "center", marginBottom: 3, fontSize: "0.72em" }}><input type="text" value={b.expression} onChange={e => { const next = [...widget.bindings]; next[i] = { ...next[i], expression: e.target.value }; updateDashboardWidget(widget.id, { bindings: normalizeWidgetBindings(next) }); }} style={{ flex: 1, fontSize: "0.85em", minWidth: 0 }} /><span className={`badge ${stat.status === "ok" ? "badge-ok" : stat.status === "error" ? "badge-missing" : stat.status === "stale" ? "badge-stale" : "badge-neutral"}`} style={{ fontSize: "0.6em", flexShrink: 0 }}>{stat.status}</span><button style={{ fontSize: "0.6em", height: 18, padding: "0 3px", flexShrink: 0, border: "none", background: "var(--surface-3)", borderRadius: 4, cursor: "pointer" }} onClick={() => { const next = widget.bindings.filter((_, j) => j !== i); updateDashboardWidget(widget.id, { bindings: next }); }}>×</button></div>);
-                      })}
-                      <div style={{ display: "flex", gap: 4 }}><input type="text" placeholder="expression" style={{ flex: 1, fontSize: "0.75em", height: 24 }} onKeyDown={e => { if (e.key === "Enter") { bindExpressionToWidget(widget.id, (e.target as HTMLInputElement).value); (e.target as HTMLInputElement).value = ""; } }} /><button className="btn-sm btn-accent" style={{ fontSize: "0.7em", height: 24 }} onClick={() => { const inp = document.querySelector(".widget-inspector-panel input[placeholder]") as HTMLInputElement; if (inp) { bindExpressionToWidget(widget.id, inp.value); inp.value = ""; } }}>+Bind</button></div>
-                    </div>
-                  </div>
-                  {/* ── Live Plot Settings ── */}
-                  {widget.type === "live_plot" && (<div className="inspector-section"><div className="inspector-section-title">{t.livePlotSettings}</div>
-                    <div className="widget-config-grid">
-                      <div className="widget-config-field"><label>{t.windowSec}</label><input type="number" value={_gcn("windowSec", chartWindowSec)} onChange={e=>{const v=parseFiniteNumberInput(e.target.value);if(v!==null&&v>0)_uc({windowSec:v});}} min={1} max={300} /></div>
-                      <div className="widget-config-field"><label>{t.xMode}</label><select value={_gcs("xMode", plotXMode)} onChange={e=>_uc({xMode:e.target.value})}><option value="auto_fit">{t.autoFit}</option><option value="rolling">{t.rollingWindow}</option><option value="full_history">{t.fullHistory}</option></select></div>
-                      <div className="widget-config-field"><label>X Zoom</label><input type="number" value={_gcn("xZoom", plotXZoom)} onChange={e=>{const v=parseFiniteNumberInput(e.target.value);if(v!==null&&v>0)_uc({xZoom:Math.max(0.2,Math.min(50,v))});}} min={0.2} max={50} step={0.1} /></div>
-                      <div className="widget-config-field"><label>{t.yZoom}</label><input type="number" value={_gcn("yZoom", chartYZoom)} onChange={e=>{const v=parseFiniteNumberInput(e.target.value);if(v!==null&&v>0)_uc({yZoom:v});}} min={0.1} max={100} step={0.1} /></div>
-                      <div className="widget-config-field"><label>{t.yScaleMode}</label><select value={_gcs("yScaleMode", plotYScaleMode)} onChange={e=>_uc({yScaleMode:e.target.value})}><option value="global">{t.globalScale}</option><option value="per_channel">{t.perChannelScale}</option><option value="stacked">{t.stackedScale}</option></select></div>
-                      <label className="widget-config-check"><input type="checkbox" checked={_gcb("autoScale", autoScaleY)} onChange={e=>_uc({autoScale:e.target.checked})} /><span>{t.autoScale}</span></label>
-                      <label className="widget-config-check"><input type="checkbox" checked={_gcb("showGrid", true)} onChange={e=>_uc({showGrid:e.target.checked})} /><span>{t.showGrid}</span></label>
-                      <label className="widget-config-check"><input type="checkbox" checked={_gcb("showLegend", true)} onChange={e=>_uc({showLegend:e.target.checked})} /><span>{t.showLegend}</span></label>
-                      <label className="widget-config-check"><input type="checkbox" checked={_gcb("showCrosshair", true)} onChange={e=>_uc({showCrosshair:e.target.checked})} /><span>{t.showCrosshair}</span></label>
-                    </div>
-                  </div>)}
-                  {/* ── Numeric Card Settings ── */}
-                  {widget.type === "numeric_card" && (<div className="inspector-section"><div className="inspector-section-title">{t.numericSettings}</div>
-                    <div className="widget-config-grid">
-                      <div className="widget-config-field"><label>{t.precision}</label><input type="number" value={_gcn("precision",3)} onChange={e=>{const v=parseInt(e.target.value);if(Number.isFinite(v))_uc({precision:Math.max(0,Math.min(8,v))});}} min={0} max={8} /></div>
-                      <div className="widget-config-field"><label>{t.unit}</label><input type="text" value={_gcs("unit","")} onChange={e=>_uc({unit:e.target.value})} /></div>
-                      <div className="widget-config-field"><label>{t.warnBelow}</label><input type="number" value={_gcn("warnBelow",0)} onChange={e=>{const v=parseFloat(e.target.value);if(Number.isFinite(v))_uc({warnBelow:v});}} /></div>
-                      <div className="widget-config-field"><label>{t.warnAbove}</label><input type="number" value={_gcn("warnAbove",0)} onChange={e=>{const v=parseFloat(e.target.value);if(Number.isFinite(v))_uc({warnAbove:v});}} /></div>
-                      <div className="widget-config-field"><label>{t.minimum}</label><input type="number" value={_gcn("min",0)} onChange={e=>{const v=parseFloat(e.target.value);if(Number.isFinite(v))_uc({min:v});}} /></div>
-                      <div className="widget-config-field"><label>{t.maximum}</label><input type="number" value={_gcn("max",100)} onChange={e=>{const v=parseFloat(e.target.value);if(Number.isFinite(v))_uc({max:v});}} /></div>
-                    </div>
-                  </div>)}
-                  {/* ── Bitfield Settings ── */}
-                  {widget.type === "bitfield" && (<div className="inspector-section"><div className="inspector-section-title">{t.bitfieldSettings}</div>
-                    <div className="widget-config-grid">
-                      <div className="widget-config-field"><label>Bits</label><select value={String(_gcn("bits",32))} onChange={e=>_uc({bits:parseInt(e.target.value)})}><option value="8">8</option><option value="16">16</option><option value="32">32</option></select></div>
-                      <div className="widget-config-field"><label>Layout</label><select value={_gcs("layout","row")} onChange={e=>_uc({layout:e.target.value})}><option value="row">Row</option><option value="grid">Grid</option></select></div>
-                      <div className="widget-config-field"><label>Cols</label><input type="number" value={_gcn("cols",8)} onChange={e=>{const v=parseInt(e.target.value);if(Number.isFinite(v))_uc({cols:v});}} /></div>
-                      <div className="widget-config-field"><label>MSB First</label><input type="checkbox" checked={_gcb("msbFirst",true)} onChange={e=>_uc({msbFirst:e.target.checked})} /></div>
-                      <div className="widget-config-field"><label>{t.activeColor}</label><input type="color" value={_gcs("activeColor","#d97706")} onChange={e=>_uc({activeColor:e.target.value})} /></div>
-                      <div className="widget-config-field"><label>{t.inactiveColor}</label><input type="color" value={_gcs("inactiveColor","#eee7da")} onChange={e=>_uc({inactiveColor:e.target.value})} /></div>
-                    </div>
-                  </div>)}
-                  {/* ── Bar Array Settings ── */}
-                  {widget.type === "bar_array" && (<div className="inspector-section"><div className="inspector-section-title">{t.barArraySettings}</div>
-                    <div className="widget-config-grid">
-                      <div className="widget-config-field"><label>{t.minimum}</label><input type="number" value={_gcn("min",0)} onChange={e=>{const v=parseFloat(e.target.value);if(Number.isFinite(v))_uc({min:v});}} /></div>
-                      <div className="widget-config-field"><label>{t.maximum}</label><input type="number" value={_gcn("max",4095)} onChange={e=>{const v=parseFloat(e.target.value);if(Number.isFinite(v))_uc({max:v});}} /></div>
-                      <div className="widget-config-field"><label>{t.showValues}</label><input type="checkbox" checked={_gcb("showValues",true)} onChange={e=>_uc({showValues:e.target.checked})} /></div>
-                      <div className="widget-config-field"><label>{t.precision}</label><input type="number" value={_gcn("valuePrecision",0)} onChange={e=>{const v=parseInt(e.target.value);if(Number.isFinite(v))_uc({valuePrecision:Math.max(0,Math.min(8,v))});}} min={0} max={8} /></div>
-                      <div className="widget-config-field"><label>Bar Color</label><input type="color" value={_gcs("barColor","#d97706")} onChange={e=>_uc({barColor:e.target.value})} /></div>
-                    </div>
-                  </div>)}
-                  {/* ── Matrix Settings ── */}
-                  {widget.type === "matrix" && (<div className="inspector-section"><div className="inspector-section-title">{t.matrixSettings}</div>
-                    <div className="widget-config-grid">
-                      <div className="widget-config-field"><label>{t.rows}</label><input type="number" value={_gcn("rows",8)} onChange={e=>{const v=parseInt(e.target.value);if(Number.isFinite(v))_uc({rows:v});}} /></div>
-                      <div className="widget-config-field"><label>{t.columns}</label><input type="number" value={_gcn("cols",8)} onChange={e=>{const v=parseInt(e.target.value);if(Number.isFinite(v))_uc({cols:v});}} /></div>
-                      <div className="widget-config-field"><label>{t.minimum}</label><input type="number" value={_gcn("min",0)} onChange={e=>{const v=parseFloat(e.target.value);if(Number.isFinite(v))_uc({min:v});}} /></div>
-                      <div className="widget-config-field"><label>{t.maximum}</label><input type="number" value={_gcn("max",255)} onChange={e=>{const v=parseFloat(e.target.value);if(Number.isFinite(v))_uc({max:v});}} /></div>
-                      <div className="widget-config-field"><label>{t.colorMode}</label><select value={_gcs("colorMode","grayscale")} onChange={e=>_uc({colorMode:e.target.value})}><option value="grayscale">Grayscale</option><option value="threshold">Threshold</option><option value="heatmap">Heatmap</option></select></div>
-                      <div className="widget-config-field"><label>{t.showValues}</label><input type="checkbox" checked={_gcb("showValues",false)} onChange={e=>_uc({showValues:e.target.checked})} /></div>
-                      <div className="widget-config-field"><label>Threshold</label><input type="number" value={_gcn("threshold",128)} onChange={e=>{const v=parseFloat(e.target.value);if(Number.isFinite(v))_uc({threshold:v});}} /></div>
-                    </div>
-                  </div>)}
-                  {/* ── Status LED Settings ── */}
-                  {widget.type === "status_led" && (<div className="inspector-section"><div className="inspector-section-title">{t.statusLedSettings}</div>
-                    <div className="widget-config-grid">
-                      <div className="widget-config-field"><label>{t.onThreshold}</label><input type="number" value={_gcn("onThreshold",1)} onChange={e=>{const v=parseFloat(e.target.value);if(Number.isFinite(v))_uc({onThreshold:v});}} /></div>
-                      <div className="widget-config-field"><label>{t.invert}</label><input type="checkbox" checked={_gcb("invert",false)} onChange={e=>_uc({invert:e.target.checked})} /></div>
-                      <div className="widget-config-field"><label>{t.onLabel}</label><input type="text" value={_gcs("onLabel","ON")} onChange={e=>_uc({onLabel:e.target.value})} /></div>
-                      <div className="widget-config-field"><label>{t.offLabel}</label><input type="text" value={_gcs("offLabel","OFF")} onChange={e=>_uc({offLabel:e.target.value})} /></div>
-                      <div className="widget-config-field"><label>{t.activeColor}</label><input type="color" value={_gcs("onColor","#16a34a")} onChange={e=>_uc({onColor:e.target.value})} /></div>
-                      <div className="widget-config-field"><label>{t.inactiveColor}</label><input type="color" value={_gcs("offColor","#6b7280")} onChange={e=>_uc({offColor:e.target.value})} /></div>
-                      <div className="widget-config-field"><label>{t.blinkOnStale}</label><input type="checkbox" checked={_gcb("blinkOnStale",true)} onChange={e=>_uc({blinkOnStale:e.target.checked})} /></div>
-                    </div>
-                  </div>)}
-                  {/* ── Raw Text Settings ── */}
-                  {widget.type === "raw_text" && (<div className="inspector-section"><div className="inspector-section-title">{t.rawTextSettings}</div>
-                    <div className="widget-config-grid">
-                      <div className="widget-config-field"><label>{t.monospace}</label><input type="checkbox" checked={_gcb("monospace",true)} onChange={e=>_uc({monospace:e.target.checked})} /></div>
-                      <div className="widget-config-field"><label>{t.timestamp || "Timestamp"}</label><input type="checkbox" checked={_gcb("showTimestamp",false)} onChange={e=>_uc({showTimestamp:e.target.checked})} /></div>
-                      <div className="widget-config-field"><label>{t.maxLines}</label><input type="number" value={_gcn("maxLines",100)} onChange={e=>{const v=parseInt(e.target.value);if(Number.isFinite(v))_uc({maxLines:Math.max(1,Math.min(10000,v))});}} min={1} max={10000} /></div>
-                      <div className="widget-config-field"><label>{t.wrap}</label><input type="checkbox" checked={_gcb("wrap",true)} onChange={e=>_uc({wrap:e.target.checked})} /></div>
-                    </div>
-                  </div>)}
-                  {/* Advanced JSON */}
-                  <details className="inspector-section" style={{marginTop:6}}><summary className="inspector-section-title" style={{cursor:"pointer"}}>{t.advanced} JSON</summary>
-                    <textarea className="widget-config-textarea" rows={3} value={JSON.stringify(widget.config, null, 2)} onChange={e => { try { updateDashboardWidget(widget.id, { config: JSON.parse(e.target.value) }); } catch(e) { /* show error */ } }} style={{marginTop:4}} />
-                  </details>
-                  {/* Actions */}
-                  <div style={{ display: "flex", gap: 6, padding: "8px 10px" }}>
-                    <button className="btn-sm btn-secondary" onClick={() => duplicateDashboardWidget(widget.id)}>{t.duplicateWidget}</button>
-                    <button className="btn-sm btn-danger" onClick={() => deleteDashboardWidget(widget.id)}>{t.deleteWidget}</button>
-                  </div>
-                </div>
-              </div>
-            );
-          })()}
-        </aside>
+        </aside>}
       </div>
 
       {/* ── Developer Tools Modal ───────────────────────────────── */}
@@ -8066,6 +8304,54 @@ function App() {
           ))}
         </div>
       )}
+
+      {/* ── Dock Drop Preview ──────────────────────────────────────── */}
+      {dockPreview && (
+        <div
+          className="dock-drop-preview"
+          style={{ left: dockPreview.rect.x, top: dockPreview.rect.y, width: dockPreview.rect.w, height: dockPreview.rect.h }}
+        >
+          <span>{dockPreview.zone.toUpperCase()}</span>
+        </div>
+      )}
+
+      {/* ── Floating Panel Layer ──────────────────────────────────────── */}
+      {Object.values(dockPanels).filter(p => p.zone === "floating" && p.visible && p.floating).map(p => {
+        const f = p.floating!;
+        return (
+          <div
+            key={p.id}
+            className={`floating-panel${floatingDragRef.current?.id === p.id ? " dragging" : ""}`}
+            style={{ left: f.x, top: f.y, width: f.w, height: f.h }}
+          >
+            <div className="floating-panel-header dockable-panel-header" onPointerDown={(e) => handleFloatingPanelPointerDown(p.id, e)}>
+              <span className="floating-panel-title">{p.title}</span>
+              <div className="floating-panel-actions">
+                <button
+                  className="floating-panel-action"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => { e.preventDefault(); e.stopPropagation(); dockPanelTo(p.id); }}
+                  title={language === "zh" ? "停靠回去" : "Dock back"}
+                >⇲</button>
+                <button
+                  className="floating-panel-action"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => { e.preventDefault(); e.stopPropagation(); hidePanel(p.id); }}
+                  title={language === "zh" ? "关闭" : "Close"}
+                >×</button>
+              </div>
+            </div>
+            <div className="floating-panel-body">
+              {p.id === "activeSide" && renderActiveSidePanelContent()}
+              {p.id === "watch" && renderWatchPanelContent()}
+              {p.id === "console" && renderConsolePanelContent({ floating: true })}
+              {p.id === "inspector" && renderInspectorPanelContent()}
+              {p.id === "dataSources" && renderDataSourcesPanelContent()}
+            </div>
+            <div className="dock-panel-resize-handle" onPointerDown={(e) => handleFloatingResizePointerDown(p.id, e)} />
+          </div>
+        );
+      })}
     </div>
   );
 }
