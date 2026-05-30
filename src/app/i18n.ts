@@ -746,4 +746,4 @@ export const i18n = {
 } as const;
 
 export type AppLanguage = "zh" | "en";
-export type I18nDict = typeof i18n["zh"];
+export type I18nDict = typeof i18n["zh"] | typeof i18n["en"];
