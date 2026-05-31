@@ -90,6 +90,7 @@ import { useAgentBridge } from "./app/useAgentBridge";
 import { buildWorkspaceFromParams, applyWorkspaceToState, type SymbolLoadSource } from "./app/workspaceHelpers";
 import { useSession } from "./app/useSession";
 import { useWatchGroupMode } from "./app/useWatchGroupMode";
+import { usePlotDisplayConfig } from "./app/usePlotDisplayConfig";
 import { readSymbolCache, writeSymbolCache, getValidSymbolCache, updateSymbolCache } from "./app/symbolCacheHelpers";
 import {
   readTextFile, writeTextFile, getFileFingerprint,
@@ -134,10 +135,7 @@ import type {
 import type {
   WatchHistoryMap,
   CsvExportMode,
-  PlotYScaleMode,
-  PlotXMode,
   PlotChannelConfig,
-  ClassicPlotSourceMode,
 } from "./types/plot";
 import type {
   DashboardWidgetType,
@@ -449,35 +447,22 @@ function App() {
     }
   }
 
-  // ── Chart zoom ───────────────────────────────────────────────────────────
-  const [chartYZoom, setChartYZoom] = useState(1);
-  const [plotYScaleMode, setPlotYScaleMode] = useState<PlotYScaleMode>(() => {
-    return (localStorage.getItem("octolink.plotYScaleMode") as PlotYScaleMode) || "stacked";
-  });
-  useEffect(() => { localStorage.setItem("octolink.plotYScaleMode", plotYScaleMode); }, [plotYScaleMode]);
-  const [plotXMode, setPlotXMode] = useState<PlotXMode>(() => {
-    return (localStorage.getItem("octolink.plotXMode") as PlotXMode) || "auto_fit";
-  });
-  useEffect(() => { localStorage.setItem("octolink.plotXMode", plotXMode); }, [plotXMode]);
-  const [plotXZoom, setPlotXZoom] = useState(() => {
-    const saved = localStorage.getItem("octolink.plotXZoom");
-    return saved ? Math.max(0.2, Math.min(10, Number(saved) || 1)) : 1;
-  });
-  useEffect(() => { localStorage.setItem("octolink.plotXZoom", String(plotXZoom)); }, [plotXZoom]);
-  const [plotXPan, setPlotXPan] = useState(1); // kept for compat, not used in UI
-
-  // ── Classic Plot Source Mode ─────────────────────────────────────────────
-  const [classicPlotSourceMode, setClassicPlotSourceMode] = useState<ClassicPlotSourceMode>(() => {
-    const saved = localStorage.getItem("octolink.classicPlotSourceMode");
-    return saved === "stream" || saved === "mixed" ? saved : "gdb";
-  });
-  useEffect(() => { localStorage.setItem("octolink.classicPlotSourceMode", classicPlotSourceMode); }, [classicPlotSourceMode]);
-
-  // ── Cursor measurement (PID tuning) ─────────────────────────────────────
-  const [cursorA, setCursorA] = useState<{ t: number; y: number } | null>(null);
-  const [cursorB, setCursorB] = useState<{ t: number; y: number } | null>(null);
-  const [cursorPhase, setCursorPhase] = useState<"none" | "a" | "b">("none");
-  const [freezeViewport, setFreezeViewport] = useState(false);
+  // ── Plot display config (extracted to src/app/usePlotDisplayConfig.ts) ──
+  const {
+    chartYZoom, setChartYZoom,
+    plotYScaleMode, setPlotYScaleMode,
+    plotXMode, setPlotXMode,
+    plotXZoom, setPlotXZoom,
+    plotXPan, setPlotXPan,
+    classicPlotSourceMode, setClassicPlotSourceMode,
+    cursorA, setCursorA,
+    cursorB, setCursorB,
+    cursorPhase, setCursorPhase,
+    freezeViewport, setFreezeViewport,
+    chartWindowSec, setChartWindowSec,
+    autoScaleY, setAutoScaleY,
+    chartMaxPoints, setChartMaxPoints,
+  } = usePlotDisplayConfig();
 
   // ── Toast notification system ────────────────────────────────────────────
   const { toasts, pushToast, dismissToast } = useToastStack();
@@ -1521,12 +1506,6 @@ function App() {
     setStreamVariables(streamLatestRef.current);
     setWorkspaceDirty(true);
   }
-  const DEFAULT_MAX_RETAINED_PLOT_POINTS = 50000;
-  const [chartMaxPoints, setChartMaxPoints] = useState(() => {
-    const saved = Number(localStorage.getItem("octolink.chartMaxPoints"));
-    return Number.isFinite(saved) && saved >= 1000 ? saved : DEFAULT_MAX_RETAINED_PLOT_POINTS;
-  });
-  useEffect(() => { localStorage.setItem("octolink.chartMaxPoints", String(chartMaxPoints)); }, [chartMaxPoints]);
   const MAX_STREAM_HISTORY = chartMaxPoints;
 
   // ── Chart / History state ─────────────────────────────────────────────
@@ -1535,7 +1514,6 @@ function App() {
   const [plotChannelConfig, setPlotChannelConfig] = useState<Record<string, PlotChannelConfig>>({});
   const chartVisibleIdsRef=useRef<Record<string,boolean>>({});useEffect(()=>{chartVisibleIdsRef.current=chartVisibleIds;},[chartVisibleIds]);
   const plotChannelConfigRef=useRef<Record<string,PlotChannelConfig>>({});useEffect(()=>{plotChannelConfigRef.current=plotChannelConfig;},[plotChannelConfig]);
-  const [chartWindowSec, setChartWindowSec] = useState(10);
   const [chartVersion, setChartVersion] = useState(0);
   useEffect(() => { setChartVersion((v) => v + 1); }, [appTheme]);
   const { getPlotConfigForVar, updatePlotChannelConfig, resetPlotChannelConfig, setGroupPlotVisible, setAllVariablesVisible } = usePlotChannelConfig({
@@ -1554,7 +1532,6 @@ function App() {
     language, setProfileMessage, t,
   });
 
-  const [autoScaleY, setAutoScaleY] = useState(true);
   const lastChartUpdateRef = useRef(0);
   const chartPendingRef = useRef(false);
 
