@@ -270,8 +270,7 @@ pub fn stop_openocd(state: tauri::State<'_, OpenOcdProcessState>) -> Result<Open
     }
 }
 
-#[tauri::command]
-pub fn get_openocd_status(state: tauri::State<'_, OpenOcdProcessState>) -> OpenOcdStatus {
+pub fn get_openocd_status_inner(state: &OpenOcdProcessState) -> OpenOcdStatus {
     let mut guard = state.child.lock().unwrap_or_else(|e| e.into_inner());
 
     if let Some(child) = guard.as_mut() {
@@ -324,6 +323,11 @@ pub fn get_openocd_status(state: tauri::State<'_, OpenOcdProcessState>) -> OpenO
         let ec = state.last_exit_code.lock().unwrap_or_else(|e| e.into_inner());
         make_stopped_status(*ec)
     }
+}
+
+#[tauri::command]
+pub fn get_openocd_status(state: tauri::State<'_, OpenOcdProcessState>) -> OpenOcdStatus {
+    get_openocd_status_inner(&state)
 }
 
 #[tauri::command]

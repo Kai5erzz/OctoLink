@@ -1,5 +1,6 @@
 pub mod commands;
 pub mod gdb;
+pub mod mcp;
 pub mod openocd;
 pub mod serial;
 pub mod state;
@@ -75,7 +76,10 @@ pub fn run() {
             commands::serial::clear_serial_counters,
             commands::window::octolink_window_minimize,
             commands::window::octolink_window_toggle_maximize,
-            commands::window::octolink_window_close
+            commands::window::octolink_window_close,
+            mcp::start_mcp_server,
+            mcp::stop_mcp_server,
+            mcp::get_mcp_status
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

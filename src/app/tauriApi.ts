@@ -9,7 +9,7 @@ import type {
   GdbStatus, GdbCommandResult, ConnectGdbResult,
   DisplayWatchConfigResult, DisplayPollResult, WatchPollResult,
   EvaluateExpressionResult, WriteGdbVariableResult,
-  ReadMemoryBytesResult, OpenOcdMonitorResult,
+  ReadMemoryBytesResult, OpenOcdMonitorResult, McpServerStatus,
 } from "../types/gdb";
 import type {
   ListElfSymbolsResult, GdbTypeInfo, GdbListVariablesResult,
@@ -231,6 +231,20 @@ export async function getSerialStatus(): Promise<SerialStatus> {
 
 export async function writeSerial(request: { data: number[] }): Promise<SerialStatus> {
   return invoke<SerialStatus>("write_serial", { request });
+}
+
+// ── MCP Server ───────────────────────────────────────────────────────────
+
+export async function startMcpServer(port?: number): Promise<McpServerStatus> {
+  return invoke<McpServerStatus>("start_mcp_server", { port: port ?? null });
+}
+
+export async function stopMcpServer(): Promise<McpServerStatus> {
+  return invoke<McpServerStatus>("stop_mcp_server");
+}
+
+export async function getMcpStatus(): Promise<McpServerStatus> {
+  return invoke<McpServerStatus>("get_mcp_status");
 }
 
 // ── Backend ───────────────────────────────────────────────────────────────

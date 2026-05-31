@@ -216,3 +216,11 @@ export interface WatchPollResult {
 }
 
 export type WatchMode = "gdb_display_poll" | "halted_snapshot" | "sample_running" | "halt_read_resume" | "running_read" | "openocd_memory_sample";
+
+// ── MCP Server ─────────────────────────────────────────────────────────────
+
+export interface McpServerStatus {
+  running: boolean;
+  message: string;
+  port?: number | null;
+}

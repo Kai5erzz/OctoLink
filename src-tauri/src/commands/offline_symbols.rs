@@ -121,13 +121,17 @@ pub fn stop_offline_symbol_indexer(
     Ok(state.status.lock().map_err(|e| e.to_string())?.clone())
 }
 
+pub fn get_offline_symbol_status_inner(state: &OfflineSymbolIndexerState) -> OfflineSymbolIndexerStatus {
+    state.status.lock().map(|s| s.clone()).unwrap_or(OfflineSymbolIndexerStatus {
+        running: false, ready: false, elf_path: None, source_count: 0, variable_count: 0, last_error: None, message: "Unknown".to_string(),
+    })
+}
+
 #[tauri::command]
 pub fn get_offline_symbol_status(
     state: tauri::State<'_, OfflineSymbolIndexerState>,
 ) -> OfflineSymbolIndexerStatus {
-    state.status.lock().map(|s| s.clone()).unwrap_or(OfflineSymbolIndexerStatus {
-        running: false, ready: false, elf_path: None, source_count: 0, variable_count: 0, last_error: None, message: "Unknown".to_string(),
-    })
+    get_offline_symbol_status_inner(&state)
 }
 
 #[tauri::command]

@@ -400,6 +400,32 @@ body.octolink-widget-dragging * { cursor: grabbing !important; }
 .widget-drag-ghost-preview { width: 100%; height: 60px; display: flex; align-items: center; justify-content: center; overflow: hidden; background: var(--surface-2); border-radius: 8px; margin-bottom: 4px; }
 .widget-drag-ghost-title { font-size: 0.72em; font-weight: 600; color: var(--text); text-align: center; }
 
+/* ── Expression Drag Source ─────────────────────────────────────────── */
+.expression-drag-source { display: inline-flex; align-items: center; gap: 4px; }
+.expression-drag-handle { cursor: grab; color: var(--muted); font-size: 0.75em; letter-spacing: -2px; opacity: 0.5; transition: opacity 0.15s; }
+.expression-drag-source:hover .expression-drag-handle { opacity: 1; color: var(--accent); }
+.expression-drag-source:active .expression-drag-handle { cursor: grabbing; }
+
+/* ── Expression Drag Ghost ──────────────────────────────────────────── */
+.expression-drag-ghost {
+  position: fixed;
+  pointer-events: none;
+  z-index: 9999;
+  padding: 4px 10px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 0.75em;
+  font-weight: 600;
+  font-family: "Cascadia Code", "Fira Code", Consolas, monospace;
+  border-radius: 6px;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+  white-space: nowrap;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0.92;
+}
+
 /* ── Palette Dragging ──────────────────────────────────────────────── */
 body.octolink-palette-dragging { user-select: none !important; cursor: grabbing !important; }
 body.octolink-palette-dragging * { cursor: grabbing !important; }

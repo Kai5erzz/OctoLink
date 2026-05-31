@@ -544,6 +544,16 @@ pub struct StartOfflineSymbolIndexerRequest {
     pub gdb_path: Option<String>,
 }
 
+// ── MCP Server ───────────────────────────────────────────────────────────
+
+#[derive(Clone, Serialize)]
+pub struct McpServerStatus {
+    pub running: bool,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+}
+
 // ── Serial Port ───────────────────────────────────────────────────────────
 
 #[derive(Clone, Serialize)]

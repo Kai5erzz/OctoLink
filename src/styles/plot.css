@@ -175,12 +175,12 @@
 }
 .plot-crosshair-tooltip {
   position: absolute;
-  background: rgba(255,250,242,0.95);
+  background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 6px 10px;
   font-size: 0.75em;
-  box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+  box-shadow: 0 2px 8px rgba(0,0,0,0.18);
   min-width: 140px;
   max-width: 240px;
   z-index: 11;

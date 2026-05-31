@@ -1,5 +1,6 @@
 import { save } from "@tauri-apps/plugin-dialog";
 import type { I18nDict } from "../../app/i18n";
+import type { McpServerStatus } from "../../types/gdb";
 
 export function AgentBridgeModal({
   enabled,
@@ -15,6 +16,12 @@ export function AgentBridgeModal({
   onWriteOnce,
   onCopyJson,
   onCopyAgentPrompt,
+  mcpStatus,
+  mcpPort,
+  onMcpPortChange,
+  onMcpStart,
+  onMcpStop,
+  onMcpRefresh,
 }: {
   enabled: boolean;
   onEnabledChange: (v: boolean) => void;
@@ -29,6 +36,12 @@ export function AgentBridgeModal({
   onWriteOnce: () => void;
   onCopyJson: () => void;
   onCopyAgentPrompt: () => void;
+  mcpStatus: McpServerStatus | null;
+  mcpPort: number;
+  onMcpPortChange: (v: number) => void;
+  onMcpStart: () => void;
+  onMcpStop: () => void;
+  onMcpRefresh: () => void;
 }) {
   return (
     <div className="settings-backdrop" onClick={onClose}>
