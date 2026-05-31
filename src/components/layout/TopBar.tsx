@@ -28,6 +28,7 @@ interface TopBarProps {
   onOpenRenameWorkspaceDialog: () => void;
   onNewWorkspace: () => void;
   onOpenWorkspace: () => void;
+  onOpenRecentWorkspace: (path: string) => void;
   onSaveWorkspace: () => void;
   onSaveWorkspaceAs: () => void;
   onOpenDashboard: () => void;
@@ -77,6 +78,7 @@ export function TopBar({
   onOpenRenameWorkspaceDialog,
   onNewWorkspace,
   onOpenWorkspace,
+  onOpenRecentWorkspace,
   onSaveWorkspace,
   onSaveWorkspaceAs,
   onOpenDashboard,
@@ -134,7 +136,7 @@ export function TopBar({
               {recentWorkspaces.length > 0 && <div className="menu-dropdown-divider" />}
               {recentWorkspaces.length > 0 && <div className="menu-dropdown-label">{t.recentWorkspaces||"Recent Workspaces"}</div>}
               {recentWorkspaces.slice(0,5).map((rw) => (
-                <button key={rw.path} className="menu-dropdown-item" onClick={() => { onSetActiveMenu(null); onOpenWorkspace(); }} title={rw.path}>{rw.name}</button>
+                <button key={rw.path} className="menu-dropdown-item" onClick={() => { onSetActiveMenu(null); onOpenRecentWorkspace(rw.path); }} title={rw.path}>{rw.name}</button>
               ))}
               <div className="menu-dropdown-divider" />
               <div className="menu-dropdown-hint" style={{fontSize:11,color:"var(--muted)",padding:"4px 12px"}}>{t.workspacePrimaryHint}</div>

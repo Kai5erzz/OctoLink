@@ -20,24 +20,11 @@ import { WatchTabPanel } from "./components/watch/WatchTabPanel";
 import { CHART_COLORS, DEFAULT_ELF_PATH, MAX_LOG_LINES, OCD_NOISE_PATTERNS, DEVICE_PROFILES } from "./app/constants";
 import { i18n } from "./app/i18n";
 import type { I18nDict } from "./app/i18n";
+import { useSerialHandlers, type BindingResult } from "./app/useSerialHandlers";
 import {
-  formatSerialRxForTerminal,
-  decodeOctolinkFrames, throttleCrcLog, decodeLineKVPairs, decodeJsonLinesPairs,
-  DEFAULT_DECODER_METRICS, type DecoderMetrics,
-} from "./app/serialDecoders";
-import {
-  buildSerialTxBytes, createTerminalLine,
-  copySerialTerminalText, saveSerialTerminalText,
-  buildDemoSerialEvents, getStreamValueByExpression as getStreamValueByExpr,
-  computeStreamLastValue, buildStreamHistoryPatches, estimateStreamHz,
-  buildNextStreamVariable, buildClearedStreamMetadata,
-} from "./app/serialHandlers";
-import {
-  getDefaultWidgetSize, clampWidgetLayout,
-  createDefaultDashboard, cloneCanvas, getWidgetTitle,
-  computeAlignPatches, computeEqualizePatches,
-  computeDistributePatches, computeTidyPatches,
-  buildCopiedWidgets, buildNewWidget,
+  getDefaultWidgetSize,
+  createDefaultDashboard, getWidgetTitle,
+  buildNewWidget, cloneCanvas,
 } from "./app/dashboardUtils";
 import {
   inferValueTypeFromExpression as inferValueTypeFromExprPure,
@@ -46,7 +33,6 @@ import {
   getLatestWatchValue as getLatestWatchValuePure,
   makeExpressionDragPayload as makeExpressionDragPayloadPure,
   parseExpressionDragPayload as parseExpressionDragPayloadPure,
-  rectsIntersect,
   getWidgetBindingSummary as getWidgetBindingSummaryPure,
   type ExpressionDragPayload,
 } from "./app/dashboardBindingHelpers";
@@ -91,6 +77,10 @@ import { buildWorkspaceFromParams, applyWorkspaceToState, type SymbolLoadSource 
 import { useSession } from "./app/useSession";
 import { useWatchGroupMode } from "./app/useWatchGroupMode";
 import { usePlotDisplayConfig } from "./app/usePlotDisplayConfig";
+import { useDashboardEditor } from "./app/useDashboardEditor";
+import { useRecentAddedExpressions } from "./app/useRecentAddedExpressions";
+import { useProfileUI } from "./app/useProfileUI";
+import { useWorkspaceRename } from "./app/useWorkspaceRename";
 import { readSymbolCache, writeSymbolCache, getValidSymbolCache, updateSymbolCache } from "./app/symbolCacheHelpers";
 import {
   readTextFile, writeTextFile, getFileFingerprint,
@@ -103,8 +93,6 @@ import {
   resetHaltTarget as resetHaltTargetApi, resetRunTarget as resetRunTargetApi,
   configureGdbDisplayWatch, pollGdbDisplay, watchPoll,
   writeGdbVariable,
-  listSerialPorts, openSerial as openSerialApi, closeSerial as closeSerialApi,
-  getSerialStatus, writeSerial,
   safeListen,
 } from "./app/tauriApi";
 
@@ -127,10 +115,7 @@ import type {
   LogTab,
   SerialPortInfo,
   SerialStatus,
-  SerialRxEvent,
-  SerialTerminalLine,
   StreamVariable,
-  StreamSamplePoint,
 } from "./types/serial";
 import type {
   WatchHistoryMap,
@@ -146,7 +131,6 @@ import type {
 import type {
   OctoLinkWorkspace,
   OctoLinkProfile,
-  RecentProfile,
 } from "./types/workspace";
 import type {
   ElfSymbol,
@@ -216,32 +200,20 @@ function App() {
   const [connectError, setConnectError] = useState("");
   const [deviceProfile, setDeviceProfile] = useState(() => localStorage.getItem("octolink.deviceProfile") || "horco_cmsis_dap_wireless");
 
-  // ── Profile state ─────────────────────────────────────────────────────────
-  const [currentProfilePath, setCurrentProfilePath] = useState<string | null>(() => localStorage.getItem("octolink.currentProfilePath"));
-  const [currentProfileName, setCurrentProfileName] = useState<string>(() => localStorage.getItem("octolink.currentProfileName") ?? "Untitled Profile");
-  const [profileDirty, setProfileDirty] = useState(false);
-  const [recentProfiles, setRecentProfiles] = useState<RecentProfile[]>(() => {
-    try { return JSON.parse(localStorage.getItem("octolink.recentProfiles") || "[]"); } catch { return []; }
-  });
-  const [profileMessage, setProfileMessage] = useState<{ type: "info" | "error" | "success"; text: string } | null>(null);
+  // ── Profile state (extracted to src/app/useProfileUI.ts) ────────────────
+  const {
+    currentProfilePath, setCurrentProfilePath,
+    currentProfileName, setCurrentProfileName,
+    profileDirty, setProfileDirty,
+    profileMessage, setProfileMessage,
+    addRecentProfile,
+  } = useProfileUI();
   const [disconnectLoading, setDisconnectLoading] = useState(false);
   const applyingProfileRef = useRef(false);
   const applyingWorkspaceRef = useRef(false);
   const workspaceLoadedRef = useRef(false);
   const elfPathRef = useRef("");
   const profileInitializedRef = useRef(false);
-
-  // Auto-dismiss profile messages
-  useEffect(() => {
-    if (!profileMessage) return;
-    const timer = setTimeout(() => setProfileMessage(null), 4000);
-    return () => clearTimeout(timer);
-  }, [profileMessage]);
-
-  // Persist recent profiles
-  useEffect(() => { localStorage.setItem("octolink.recentProfiles", JSON.stringify(recentProfiles)); }, [recentProfiles]);
-  useEffect(() => { localStorage.setItem("octolink.currentProfilePath", currentProfilePath ?? ""); }, [currentProfilePath]);
-  useEffect(() => { localStorage.setItem("octolink.currentProfileName", currentProfileName); }, [currentProfileName]);
 
   // ── Profile helpers ─────────────────────────────────────────────────────
 
@@ -335,13 +307,6 @@ function App() {
   }
 
   // ── File menu actions ──────────────────────────────────────────────────
-
-  function addRecentProfile(path: string, name: string) {
-    setRecentProfiles((prev) => {
-      const filtered = prev.filter((r) => r.path !== path);
-      return [{ path, name, updatedAt: new Date().toISOString() }, ...filtered].slice(0, 5);
-    });
-  }
 
   async function newProfile() {
     setWatchVars([]);
@@ -568,17 +533,7 @@ function App() {
   });
   useEffect(() => { localStorage.setItem("octolink.recentWatchExpressions", JSON.stringify(recentWatchExpressions)); }, [recentWatchExpressions]);
 
-  const [recentAddedExpressions, setRecentAddedExpressions] = useState<string[]>(() => {
-    try { return JSON.parse(localStorage.getItem("octolink.recentAddedExpressions") || "[]"); } catch { return []; }
-  });
-  useEffect(() => { localStorage.setItem("octolink.recentAddedExpressions", JSON.stringify(recentAddedExpressions)); }, [recentAddedExpressions]);
-
-  function addToRecentAdded(expr: string) {
-    setRecentAddedExpressions((prev) => {
-      const filtered = prev.filter((e) => e !== expr);
-      return [expr, ...filtered].slice(0, 20);
-    });
-  }
+  const { recentAddedExpressions, setRecentAddedExpressions, addToRecentAdded } = useRecentAddedExpressions();
 
   // ── Dashboard Canvas state ─────────────────────────────────────────────
   const [dashboardMode, setDashboardMode] = useState<"classic" | "dashboard">(() => {
@@ -590,6 +545,25 @@ function App() {
   const [selectedWidgetId, setSelectedWidgetId] = useState<string | null>(null);
   const [currentDashboardPath, setCurrentDashboardPath] = useState<string | null>(null);
   const [dashboardDirty, setDashboardDirty] = useState(false);
+
+  // ── Dashboard editor (undo/redo, selection, arrange, clipboard) ──
+  const {
+    dashboardCanvasRef, dashboardUndoStack, setDashboardUndoStack, dashboardRedoStack, setDashboardRedoStack,
+    commitCanvasChange, undoCanvasChange, redoCanvasChange, commitUpdateWidgetLayout,
+    updateDashboardWidget, deleteDashboardWidget, updateWidgetLayout, duplicateDashboardWidget,
+    widgetClipboard, copySelectedWidgets, pasteWidgets,
+    selectedWidgetIds, setSelectedWidgetIds,
+    clearWidgetSelection, setSingleWidgetSelection, setMultiWidgetSelection, toggleWidgetSelection,
+    isWidgetSelected, isPrimaryWidget, selectAllWidgets,
+    marqueeSelection, beginCanvasMarquee,
+    dashboardContextMenu, closeContextMenu,
+    onDashboardWidgetContext, onCanvasContext,
+    alignSelected, equalizeSelected, distributeSelected, tidyArrangeSelected,
+    deleteSelectedWidgets, duplicateSelectedWidgets,
+  } = useDashboardEditor({
+    dashboardCanvas, setDashboardCanvas, selectedWidgetId, setSelectedWidgetId,
+    setDashboardDirty, setProfileMessage, language,
+  });
 
   // ── Workspace state ────────────────────────────────────────────────────
   const [workspaceName, setWorkspaceName] = useState(() => localStorage.getItem("octolink.workspaceName") || "Untitled Workspace");
@@ -675,29 +649,76 @@ function App() {
       }
     } catch (e) { setProfileMessage({ type: "error", text: String(e) }); }
   }
+  async function openRecentWorkspace(sp: string) {
+    try {
+      const text = await readTextFile(sp);
+      const parsed = JSON.parse(text);
+      if (parsed?.kind === "octolink.workspace") {
+        applyingWorkspaceRef.current = true;
+        const ws = parsed as OctoLinkWorkspace;
+        applyWorkspaceToState(ws, {
+          setWorkspaceName, setElfPath, setGdbExePath, setToolchainBinDir,
+          setOcdExePath, setOcdScriptsDir, setOcdMode, setOcdCfgFile,
+          setInterfaceCfg, setTargetCfg, setAdapterSpeed, setOcdExtraCommands,
+          setDisableTelnetTcl, setDeviceProfile,
+          setWatchMode, setWatchInterval, setWatchVars, setChartVisibleIds, setPlotChannelConfig,
+          setChartWindowSec, setChartYZoom, setAutoScaleY, setPlotYScaleMode,
+          setPlotXMode, setPlotXZoom, setPlotXPan, setChartVersion,
+          setDashboardCanvas,
+          setSerialPortName, setSerialBaudRate, setSerialDataBits, setSerialStopBits,
+          setSerialParity, setSerialFlowControl, setSerialDecoderMode,
+          setSerialTerminalViewMode, setSerialAppendNewline,
+          setStreamVariables, setStreamLatestRef: (v) => { streamLatestRef.current = v; },
+          setSymbolLoadSource, setSymbolLoadMessage, setSymbolCacheStats,
+          setSymbolCacheRef: (v) => { symbolCacheRef.current = v; },
+          setSymbolTypeCache,
+          resetVariablePickerViewState, setExpandedVariableIds, setSelectedVariableNodeId,
+          setSymbolSearch, setIncludeFunctions, setSymbolTypeFilter,
+          setRecentWatchExpressions, setRecentAddedExpressions,
+          setLanguage, setShowLogs, setLogTab, setActiveLeftTab, setDashboardMode, setWorkspaceLayout,
+        });
+        setDashboardUndoStack([]); setDashboardRedoStack([]);
+        setCurrentWorkspacePath(sp);
+        localStorage.setItem("octolink.currentWorkspacePath", sp);
+        setWorkspaceDirty(false);
+        setSelectedWidgetId(null); setSelectedWidgetIds([]);
+        addRecentWorkspace(sp, ws.name || "Imported");
+        workspaceLoadedRef.current = true;
+        applyingWorkspaceRef.current = false;
+        setProfileMessage({ type: "success", text: language === "zh" ? "工作区已加载" : "Workspace loaded" });
+        pushToast("success", language === "zh" ? "工作区已加载" : "Workspace loaded", ws.name || "");
+      } else if (parsed?.kind === "octolink.dashboard") {
+        setDashboardCanvas(parsed as DashboardCanvas);
+        setWorkspaceDirty(true);
+        setProfileMessage({ type: "info", text: language === "zh" ? "已导入旧仪表盘，请另存为工作区" : "Legacy dashboard imported. Save as Workspace." });
+      } else {
+        setProfileMessage({ type: "error", text: "Unknown file format" });
+      }
+    } catch (e) {
+      setProfileMessage({ type: "error", text: language === "zh" ? `无法打开工作区: ${sp}` : `Cannot open workspace: ${sp}` });
+      setRecentWorkspaces(prev => { const next = prev.filter(r => r.path !== sp); localStorage.setItem("octolink.recentWorkspaces", JSON.stringify(next)); return next; });
+    }
+  }
   function newWorkspace(){const ws=createDefaultWorkspace();setWorkspaceName(ws.name);setCurrentWorkspacePath(null);localStorage.removeItem("octolink.currentWorkspacePath");localStorage.removeItem("octolink.lastWorkspaceSnapshot");workspaceLoadedRef.current=false;setWorkspaceDirty(false);setElfPath("");setGdbExePath("");setToolchainBinDir("");setOcdExePath("");setOcdScriptsDir("");setOcdMode("split");setWatchVars([]);watchHistoryRef.current={};setChartVersion(v=>v+1);setDashboardCanvas(createDefaultDashboard());setDashboardUndoStack([]);setDashboardRedoStack([]);setSelectedWidgetId(null);setSelectedWidgetIds([]);}
   function addRecentWorkspace(path:string,name:string){const rw={path,name,updatedAt:new Date().toISOString()};setRecentWorkspaces(prev=>{const filtered=prev.filter(r=>r.path!==path);const next=[rw,...filtered].slice(0,10);localStorage.setItem("octolink.recentWorkspaces",JSON.stringify(next));return next;});}
 
-  // ── Workspace rename ────────────────────────────────────────────────
-  const [workspaceRenameOpen, setWorkspaceRenameOpen] = useState(false);
-  const [workspaceRenameDraft, setWorkspaceRenameDraft] = useState("");
-  function openRenameWorkspaceDialog() { setWorkspaceRenameDraft(workspaceName || ""); setWorkspaceRenameOpen(true); }
-  useEffect(() => {
-    if (!workspaceRenameOpen) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setWorkspaceRenameOpen(false); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [workspaceRenameOpen]);
-  function applyWorkspaceRename() {
-    const name = workspaceRenameDraft.trim();
-    if (!name) { setProfileMessage({ type: "error", text: language === "zh" ? "工作区名称不能为空" : "Workspace name cannot be empty" }); return; }
-    setWorkspaceName(name);
-    localStorage.setItem("octolink.workspaceName", name);
-    setWorkspaceDirty(true);
-    if (currentWorkspacePath) addRecentWorkspace(currentWorkspacePath, name);
-    setWorkspaceRenameOpen(false);
-    setProfileMessage({ type: "success", text: language === "zh" ? "工作区已重命名" : "Workspace renamed" });
-  }
+  // ── Workspace rename (extracted to src/app/useWorkspaceRename.ts) ──────
+  const {
+    workspaceRenameOpen, setWorkspaceRenameOpen,
+    workspaceRenameDraft, setWorkspaceRenameDraft,
+    openRenameWorkspaceDialog, applyWorkspaceRename,
+  } = useWorkspaceRename({
+    workspaceName,
+    language,
+    setProfileMessage,
+    onRename(name) {
+      setWorkspaceName(name);
+      localStorage.setItem("octolink.workspaceName", name);
+      setWorkspaceDirty(true);
+      if (currentWorkspacePath) addRecentWorkspace(currentWorkspacePath, name);
+      setProfileMessage({ type: "success", text: language === "zh" ? "工作区已重命名" : "Workspace renamed" });
+    },
+  });
 
   const watchVarsRef=useRef(watchVars);useEffect(()=>{watchVarsRef.current=watchVars;},[watchVars]);
 
@@ -770,106 +791,10 @@ function App() {
   const [activeLeftTab, setActiveLeftTab] = useState<LeftWorkbenchTab>(() => coerceLeftTab(localStorage.getItem("octolink.activeLeftTab")));
   useEffect(() => { localStorage.setItem("octolink.activeLeftTab", activeLeftTab); }, [activeLeftTab]);
 
-  function updateDashboardWidget(id: string, patch: Partial<DashboardWidget>) {
-    setDashboardCanvas((prev) => ({
-      ...prev, updatedAt: new Date().toISOString(),
-      widgets: prev.widgets.map((w) => (w.id === id ? { ...w, ...patch } : w)),
-    }));
-  }
-
-  function deleteDashboardWidget(id: string) {
-    setDashboardCanvas((prev) => ({ ...prev, updatedAt: new Date().toISOString(), widgets: prev.widgets.filter((w) => w.id !== id) }));
-    if (selectedWidgetId === id) setSelectedWidgetId(null);
-  }
-
-  // ── Undo/Redo ─────────────────────────────────────────────────────────
-  const dashboardCanvasRef = useRef(dashboardCanvas);
-  useEffect(() => { dashboardCanvasRef.current = dashboardCanvas; }, [dashboardCanvas]);
-  const [dashboardUndoStack, setDashboardUndoStack] = useState<DashboardCanvas[]>([]);
-  const [dashboardRedoStack, setDashboardRedoStack] = useState<DashboardCanvas[]>([]);
-  function commitCanvasChange(updater: (prev: DashboardCanvas) => DashboardCanvas, opts?: { replaceHistory?: boolean }) {
-    setDashboardCanvas(prev => {
-      const before = cloneCanvas(prev); const next = updater(prev);
-      if (!opts?.replaceHistory) { setDashboardUndoStack(s => [...s, before].slice(-80)); setDashboardRedoStack([]); }
-      setDashboardDirty(true);
-      return next;
-    });
-  }
-  function undoCanvasChange() {
-    setDashboardUndoStack(stack => { if (stack.length === 0) return stack;
-      const prev = stack[stack.length - 1]; const rest = stack.slice(0, -1);
-      setDashboardCanvas(current => { setDashboardRedoStack(r => [...r, cloneCanvas(current)].slice(-80)); return cloneCanvas(prev); });
-      setSelectedWidgetIds(ids => ids.filter(id => prev.widgets.some(w => w.id === id)));
-      setSelectedWidgetId(id => id && prev.widgets.some(w => w.id === id) ? id : null);
-      return rest;
-    });
-  }
-  function redoCanvasChange() {
-    setDashboardRedoStack(stack => { if (stack.length === 0) return stack;
-      const next = stack[stack.length - 1]; const rest = stack.slice(0, -1);
-      setDashboardCanvas(current => { setDashboardUndoStack(u => [...u, cloneCanvas(current)].slice(-80)); return cloneCanvas(next); });
-      return rest;
-    });
-  }
-  function commitUpdateWidgetLayout(id: string, patch: Partial<{x:number;y:number;w:number;h:number}>) { const cols = dashboardCanvasRef.current?.layout.cols || 12; commitCanvasChange(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: prev.widgets.map(w => w.id !== id ? w : { ...w, layout: clampWidgetLayout({ ...w.layout, ...patch }, w.type, cols) }) })); }
-
-  // ── Widget Clipboard ───────────────────────────────────────────────────
-  const [widgetClipboard, setWidgetClipboard] = useState<DashboardWidget[]>([]);
-  function copySelectedWidgets() { const ws = dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id)); if (ws.length === 0) return; setWidgetClipboard(ws.map(w => cloneCanvas(w as unknown as DashboardCanvas) as unknown as DashboardWidget)); try { navigator.clipboard.writeText(JSON.stringify({ kind: "octolink.widgets", schemaVersion: 1, widgets: ws }, null, 2)); } catch {} setProfileMessage({ type: "success", text: language === "zh" ? `已复制 ${ws.length} 个组件` : `Copied ${ws.length} widgets` }); }
-  function pasteWidgets() { const src = widgetClipboard; if (src.length === 0) return; const { canvas, newIds } = buildCopiedWidgets(src, "", { dx: 1, dy: 1 }); commitCanvasChange(canvas); setMultiWidgetSelection(newIds); }
-
   // ── Widget drag/resize ─────────────────────────────────────────────────
   const dashboardGridRef = useRef<HTMLDivElement>(null);
-  const widgetDragRef = useRef<{ mode: "move" | "resize"; widgetId: string; startClientX: number; startClientY: number; startLayout: { x: number; y: number; w: number; h: number } } | null>(null);
+  const widgetDragRef = useRef<{ mode: "move" | "resize"; widgetId: string; startClientX: number; startClientY: number; startLayout: { x: number; y: number; w: number; h: number }; groupStartLayouts?: { id: string; x: number; y: number; w: number; h: number }[]; canvasBeforeDrag?: DashboardCanvas } | null>(null);
   const [draggingWidgetId, setDraggingWidgetId] = useState<string | null>(null);
-
-  // ── Multi-select & marquee ────────────────────────────────────────────
-  const [selectedWidgetIds, setSelectedWidgetIds] = useState<string[]>([]);
-  const [marqueeSelection, setMarqueeSelection] = useState<{ startX: number; startY: number; currentX: number; currentY: number; active: boolean } | null>(null);
-  const marqueeRef = useRef<{ startX: number; startY: number; currentX: number; currentY: number; active: boolean } | null>(null);
-  function clearWidgetSelection() { setSelectedWidgetIds([]); setSelectedWidgetId(null); }
-  function setSingleWidgetSelection(id: string) { setSelectedWidgetIds([id]); setSelectedWidgetId(id); }
-  function setMultiWidgetSelection(ids: string[]) { setSelectedWidgetIds(ids); setSelectedWidgetId(ids[0] ?? null); }
-  function toggleWidgetSelection(id: string) { setSelectedWidgetIds(prev => { if (prev.includes(id)) { const next = prev.filter(x => x !== id); setSelectedWidgetId(next[0] ?? null); return next; } setSelectedWidgetId(id); return [...prev, id]; }); }
-  function isWidgetSelected(id: string) { return selectedWidgetIds.includes(id); }
-  function isPrimaryWidget(id: string) { return selectedWidgetId === id; }
-  function getWidgetDomRect(id: string): DOMRect | null { const el = document.querySelector(`[data-dashboard-widget-id="${id}"]`); return el ? el.getBoundingClientRect() : null; }
-  function getWidgetIdsInRect(r: { left: number; top: number; right: number; bottom: number }): string[] { return dashboardCanvas.widgets.filter(w => { const d = getWidgetDomRect(w.id); return d ? rectsIntersect(r, d) : false; }).map(w => w.id); }
-  function beginCanvasMarquee(e: React.PointerEvent) { if (e.button !== 0) return; const t = e.target as HTMLElement; if (t.closest("[data-dashboard-widget-id],button,input,select,textarea,.dashboard-widget-resize-handle,.widget-drag-ghost,.dashboard-context-menu")) return; e.preventDefault(); const m = { startX: e.clientX, startY: e.clientY, currentX: e.clientX, currentY: e.clientY, active: false }; marqueeRef.current = m; setMarqueeSelection(m); window.addEventListener("pointermove", handleMarqueeMove); window.addEventListener("pointerup", endMarquee, { once: true }); }
-  function handleMarqueeMove(ev: PointerEvent) { const m = marqueeRef.current; if (!m) return; const dx = ev.clientX - m.startX; const dy = ev.clientY - m.startY; const active = m.active || Math.hypot(dx, dy) > 4; const next = { ...m, currentX: ev.clientX, currentY: ev.clientY, active }; marqueeRef.current = next; setMarqueeSelection(next); if (active) { const r = { left: Math.min(m.startX, ev.clientX), top: Math.min(m.startY, ev.clientY), right: Math.max(m.startX, ev.clientX), bottom: Math.max(m.startY, ev.clientY) }; const ids = getWidgetIdsInRect(r); setMultiWidgetSelection(ids); } }
-  function endMarquee() { const m = marqueeRef.current; marqueeRef.current = null; setMarqueeSelection(null); window.removeEventListener("pointermove", handleMarqueeMove); if (!m?.active) clearWidgetSelection(); }
-  function selectAllWidgets() { const ids = dashboardCanvas.widgets.map(w => w.id); setMultiWidgetSelection(ids); }
-
-  // ── Context menu ─────────────────────────────────────────────────────
-  type DashboardContextMenuKind = "canvas" | "widget" | "selection";
-  const [dashboardContextMenu, setDashboardContextMenu] = useState<{ kind: DashboardContextMenuKind; x: number; y: number; widgetId?: string } | null>(null);
-  function openContextMenu(e: React.MouseEvent, _kind: DashboardContextMenuKind, widgetId?: string) { e.preventDefault(); e.stopPropagation(); if (widgetId && !selectedWidgetIds.includes(widgetId)) setSingleWidgetSelection(widgetId); setDashboardContextMenu({ kind: widgetId ? (selectedWidgetIds.length > 1 ? "selection" : "widget") : (selectedWidgetIds.length > 1 ? "selection" : "canvas"), x: e.clientX, y: e.clientY, widgetId }); }
-  function closeContextMenu() { setDashboardContextMenu(null); }
-  function onDashboardWidgetContext(e: React.MouseEvent, widgetId: string) { openContextMenu(e, "widget", widgetId); }
-  function onCanvasContext(e: React.MouseEvent) { openContextMenu(e, "canvas"); }
-  useEffect(() => { const h = () => closeContextMenu(); window.addEventListener("scroll", h, true); window.addEventListener("keydown", (ev) => { if (ev.key === "Escape") { closeContextMenu(); if (!dashboardContextMenu) clearWidgetSelection(); } }); return () => { window.removeEventListener("scroll", h, true); }; }, [dashboardContextMenu]);
-
-  // ── Arrange helpers (computation in src/app/dashboardUtils.ts) ────────
-  function alignSelected(mode: string) {
-    const ws = dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id));
-    for (const { id, patch } of computeAlignPatches(ws, mode as "left"|"top"|"right"|"bottom")) updateWidgetLayout(id, patch);
-  }
-  function equalizeSelected(mode: string) {
-    if (!selectedWidgetId) return;
-    const ws = dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id));
-    for (const { id, patch } of computeEqualizePatches(ws, selectedWidgetId, mode as "width"|"height"|"both")) updateWidgetLayout(id, patch);
-  }
-  function distributeSelected(axis: string) {
-    const ws = dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id));
-    for (const { id, patch } of computeDistributePatches(ws, axis as "horizontal"|"vertical")) updateWidgetLayout(id, patch);
-  }
-  function tidyArrangeSelected() {
-    const ws = dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id));
-    const cols = dashboardCanvas.layout.cols || 12;
-    for (const { id, patch } of computeTidyPatches(ws, cols)) updateWidgetLayout(id, patch);
-  }
-  function deleteSelectedWidgets() { selectedWidgetIds.forEach(id => deleteDashboardWidget(id)); clearWidgetSelection(); }
-  function duplicateSelectedWidgets() { const ws = dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id)); const { canvas, newIds } = buildCopiedWidgets(ws, " (copy)", { dx: 1, dy: 1 }); setDashboardCanvas(canvas); setMultiWidgetSelection(newIds); }
 
   // ── Palette pointer drag ──────────────────────────────────────────────
   const [paletteDrag, setPaletteDrag] = useState<{ type: DashboardWidgetType; startX: number; startY: number; x: number; y: number; active: boolean } | null>(null);
@@ -936,16 +861,16 @@ function App() {
   }
   useEffect(() => { const bh = (e: Event) => { const { expression, valueType, label } = (e as CustomEvent).detail; if (!selectedWidgetId) { setProfileMessage({ type: "info", text: language === "zh" ? "请先选择一个组件" : "Select a widget first" }); setDashboardMode("dashboard"); return; } bindExpressionToWidget(selectedWidgetId, expression, { valueType: valueType || "u32", label: label || expression, addMissingToWatch: true }); }; window.addEventListener("octolink-bind-expression", bh); return () => window.removeEventListener("octolink-bind-expression", bh); }, [selectedWidgetId]);
 
-  function updateWidgetLayout(id: string, patch: Partial<{ x: number; y: number; w: number; h: number }>) {
-    const cols = dashboardCanvasRef.current?.layout.cols || 12;
-    setDashboardCanvas(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: prev.widgets.map(w => w.id !== id ? w : { ...w, layout: clampWidgetLayout({ ...w.layout, ...patch }, w.type, cols) }) }));
-  }
   function beginWidgetMove(e: React.PointerEvent, widget: DashboardWidget) {
     if ((e.target as HTMLElement).closest("button,input,select,textarea,.dashboard-widget-resize-handle")) return;
     e.preventDefault(); e.stopPropagation();
     window.getSelection()?.removeAllRanges();
     document.documentElement.classList.add("octolink-no-select");
-    widgetDragRef.current = { mode: "move", widgetId: widget.id, startClientX: e.clientX, startClientY: e.clientY, startLayout: { ...widget.layout } };
+    const isGroupMove = selectedWidgetIds.length > 1 && selectedWidgetIds.includes(widget.id);
+    const groupStartLayouts = isGroupMove
+      ? selectedWidgetIds.map(id => dashboardCanvas.widgets.find(w => w.id === id)).filter((w): w is DashboardWidget => !!w).map(w => ({ id: w.id, x: w.layout.x, y: w.layout.y, w: w.layout.w, h: w.layout.h }))
+      : undefined;
+    widgetDragRef.current = { mode: "move", widgetId: widget.id, startClientX: e.clientX, startClientY: e.clientY, startLayout: { ...widget.layout }, groupStartLayouts, canvasBeforeDrag: isGroupMove ? cloneCanvas(dashboardCanvas) : undefined };
     setDraggingWidgetId(widget.id); setSelectedWidgetId(widget.id);
     document.body.classList.add("octolink-widget-dragging");
     window.addEventListener("pointermove", handleDragMove); window.addEventListener("pointerup", endDrag, { once: true });
@@ -959,8 +884,8 @@ function App() {
     document.body.classList.add("octolink-widget-dragging");
     window.addEventListener("pointermove", handleDragMove); window.addEventListener("pointerup", endDrag, { once: true });
   }
-  function handleDragMove(ev: PointerEvent) { const drag = widgetDragRef.current; const grid = dashboardGridRef.current; if (!drag || !grid) return; const rect = grid.getBoundingClientRect(); const cols = dashboardCanvasRef.current.layout.cols || 12; const rowH = dashboardCanvasRef.current.layout.rowHeight || 32; const gap = 10; const colW = (rect.width - gap * (cols - 1)) / cols; const dx = ev.clientX - drag.startClientX; const dy = ev.clientY - drag.startClientY; const dCol = Math.round(dx / (colW + gap)); const dRow = Math.round(dy / (rowH + gap)); if (drag.mode === "move") updateWidgetLayout(drag.widgetId, { x: drag.startLayout.x + dCol, y: drag.startLayout.y + dRow }); else updateWidgetLayout(drag.widgetId, { w: drag.startLayout.w + dCol, h: drag.startLayout.h + dRow }); }
-  function endDrag() { widgetDragRef.current = null; setDraggingWidgetId(null); document.body.classList.remove("octolink-widget-dragging"); document.documentElement.classList.remove("octolink-no-select"); window.getSelection()?.removeAllRanges(); window.removeEventListener("pointermove", handleDragMove); }
+  function handleDragMove(ev: PointerEvent) { const drag = widgetDragRef.current; const grid = dashboardGridRef.current; if (!drag || !grid) return; const rect = grid.getBoundingClientRect(); const cols = dashboardCanvasRef.current.layout.cols || 12; const rowH = dashboardCanvasRef.current.layout.rowHeight || 32; const gap = 10; const colW = (rect.width - gap * (cols - 1)) / cols; const dx = ev.clientX - drag.startClientX; const dy = ev.clientY - drag.startClientY; const dCol = Math.round(dx / (colW + gap)); const dRow = Math.round(dy / (rowH + gap)); if (drag.mode === "move") { if (drag.groupStartLayouts) { for (const g of drag.groupStartLayouts) updateWidgetLayout(g.id, { x: g.x + dCol, y: g.y + dRow }); } else { updateWidgetLayout(drag.widgetId, { x: drag.startLayout.x + dCol, y: drag.startLayout.y + dRow }); } } else { updateWidgetLayout(drag.widgetId, { w: drag.startLayout.w + dCol, h: drag.startLayout.h + dRow }); } }
+  function endDrag() { const drag = widgetDragRef.current; if (drag?.mode === "move" && drag.groupStartLayouts && drag.canvasBeforeDrag) { setDashboardUndoStack(s => [...s, drag.canvasBeforeDrag!].slice(-80)); setDashboardRedoStack([]); setDashboardDirty(true); } widgetDragRef.current = null; setDraggingWidgetId(null); document.body.classList.remove("octolink-widget-dragging"); document.documentElement.classList.remove("octolink-no-select"); window.getSelection()?.removeAllRanges(); window.removeEventListener("pointermove", handleDragMove); }
 
   // ── Palette pointer drag ──────────────────────────────────────────────
   function beginPalettePointerDrag(e: React.PointerEvent, type: DashboardWidgetType) {
@@ -1024,15 +949,6 @@ function App() {
     const widget = buildNewWidget(type, at ?? { x: 0, y: 0 });
     commitCanvasChange(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: [...prev.widgets, widget] }));
     setSelectedWidgetId(widget.id); setDashboardMode("dashboard");
-  }
-
-  function duplicateDashboardWidget(id: string) {
-    setDashboardCanvas((prev) => {
-      const src = prev.widgets.find((w) => w.id === id);
-      if (!src) return prev;
-      const { canvas } = buildCopiedWidgets([src], " (copy)", { dx: 0, dy: src.layout.h });
-      return canvas(prev);
-    });
   }
 
   // ── Binding helpers (pure logic extracted to src/app/dashboardBindingHelpers.ts) ──
@@ -1453,7 +1369,6 @@ function App() {
   const [serialParity, setSerialParity] = useState("none");
   const [serialFlowControl, setSerialFlowControl] = useState("none");
   const [serialDecoderMode, setSerialDecoderMode] = useState<StreamDecoderMode>("raw");
-  const [serialTerminalLines, setSerialTerminalLines] = useState<SerialTerminalLine[]>([]);
   const [serialTerminalPaused, setSerialTerminalPaused] = useState(false);
   const [serialTerminalAutoScroll, setSerialTerminalAutoScroll] = useState(true);
   const [serialTerminalViewMode, setSerialTerminalViewMode] = useState<"text"|"hex"|"mixed">("text");
@@ -1461,9 +1376,25 @@ function App() {
   const [serialTxInput, setSerialTxInput] = useState("");
   const [serialTxMode, setSerialTxMode] = useState<"text"|"hex">("text");
   const [serialAppendNewline, setSerialAppendNewline] = useState<"none"|"lf"|"crlf">("crlf");
-  const [streamVariables, setStreamVariables] = useState<Record<string, StreamVariable>>({});
-  const streamLatestRef = useRef<Record<string, StreamVariable>>({});
-  const [_streamDataVersion, setStreamDataVersion] = useState(0);
+  // ── Serial / Stream handlers (extracted to src/app/useSerialHandlers.ts) ──
+  const {
+    streamHistoryRef, streamLatestRef, decoderMetricsRef,
+    serialTerminalLines, setSerialTerminalLines,
+    streamVariables, setStreamVariables,
+    _streamDataVersion,
+    refreshSerialPorts, openSerial, closeSerial,
+    handleTerminalSend, copySerialTerminal, saveSerialTerminal,
+    confirmAndClearStreamData, injectDemoSerialData,
+    getStreamValueByExpression,
+  } = useSerialHandlers({
+    serialPortName, serialBaudRate, serialDataBits, serialStopBits,
+    serialParity, serialFlowControl, serialDecoderMode,
+    showLogs, logTab, serialTerminalPaused,
+    language, maxStreamHistory: chartMaxPoints,
+    setSerialStatus, pushToast, setLogTab, setShowLogs,
+    setWorkspaceDirty, setProfileMessage,
+  });
+
   // Auto-save workspace snapshot to localStorage
   const cacheSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
@@ -1477,26 +1408,14 @@ function App() {
     }, 500);
     return () => { if (cacheSaveTimerRef.current) clearTimeout(cacheSaveTimerRef.current); };
   }, [workspaceDirty, dashboardCanvas, watchVars, streamVariables, _streamDataVersion, symbolLoadSource, symbolLoadMessage, symbolCacheStats, symbolTypeCache, selectedSourceFile, variableSearch, expandedVariableIds, selectedVariableNodeId, collapsedVariableFileGroups, collapsedSourceDirs, symbolSearch, includeFunctions, symbolTypeFilter, recentWatchExpressions, recentAddedExpressions, plotXZoom]);
-  const serialDecodeBufferRef = useRef<number[]>([]);
-  const serialLineBufferRef = useRef<string>("");
-  const decoderMetricsRef = useRef<DecoderMetrics>({ ...DEFAULT_DECODER_METRICS });
-  const streamHzTimestampsRef = useRef<Record<string, number[]>>({});
-  const serialAutoOpenedRef = useRef(false);
-  const serialDecoderModeRef = useRef<StreamDecoderMode>("raw");
-  serialDecoderModeRef.current = serialDecoderMode;
-  const serialTerminalPausedRef = useRef(false);
-  serialTerminalPausedRef.current = serialTerminalPaused;
-  const streamHistoryRef = useRef<Record<string, StreamSamplePoint[]>>({});
-  const MAX_TERMINAL_LINES = 2000;
-  // Serial RX UI batching refs (v0.9 performance patch)
-  const serialTerminalQueueRef = useRef<SerialTerminalLine[]>([]);
-  const serialRxBytesPendingRef = useRef(0);
-  const streamDirtyRef = useRef(false);
-  const serialUiFlushTimerRef = useRef<number | null>(null);
-  const lastSerialUiFlushRef = useRef(0);
-  const SERIAL_UI_FLUSH_MS = 50; // 20 FPS
-  const MAX_TERMINAL_APPEND_PER_FLUSH = 60;
+
   // Data Sources panel
+  function handleDeviceProfileSelect(key: string) {
+    setDeviceProfile(key);
+    const p = DEVICE_PROFILES[key];
+    if (p) { setOcdMode(p.ocdMode); if (p.interfaceCfg) setInterfaceCfg(p.interfaceCfg); if (p.targetCfg) setTargetCfg(p.targetCfg); if (p.adapterSpeed) setAdapterSpeed(p.adapterSpeed); if (p.cfgFile) setOcdCfgFile(p.cfgFile); }
+  }
+
   function renameStreamVariable(key: string, displayName: string) {
     const name = displayName.trim();
     if (!name) return;
@@ -1506,7 +1425,6 @@ function App() {
     setStreamVariables(streamLatestRef.current);
     setWorkspaceDirty(true);
   }
-  const MAX_STREAM_HISTORY = chartMaxPoints;
 
   // ── Chart / History state ─────────────────────────────────────────────
   const watchHistoryRef = useRef<WatchHistoryMap>({});
@@ -2658,228 +2576,7 @@ function App() {
   const gdbOk = gdbStatus.running && gdbStatus.connected_to_target;
   const isDeviceConnected = ocdStatus.running && gdbStatus.running && gdbStatus.connected_to_target;
 
-  // ── Serial Commands ───────────────────────────────────────────────────
-  async function refreshSerialPorts() {
-    try { const ports = await listSerialPorts(); setSerialPorts(ports); if (ports.length > 0 && !serialPortName) setSerialPortName(ports[0].portName); } catch (e) { setProfileMessage({ type: "error", text: String(e) }); }
-  }
-  async function openSerial() {
-    if (!serialPortName) { pushToast("error", language === "zh" ? "未选择串口" : "No port selected"); return; }
-    try {
-      const status = await openSerialApi({ portName: serialPortName, baudRate: Number(serialBaudRate), dataBits: Number(serialDataBits), stopBits: Number(serialStopBits), parity: serialParity, flowControl: serialFlowControl, timeoutMs: 50 });
-      setSerialStatus(status);
-      if (status.lastError) { pushToast("error", language === "zh" ? "串口打开失败" : "Serial open failed", status.lastError); return; }
-      pushToast("success", language === "zh" ? "串口已打开" : "Serial opened", `${serialPortName} @ ${serialBaudRate}`);
-      setLogTab("serial");
-      setShowLogs(true);
-    } catch (e) { pushToast("error", language === "zh" ? "串口打开失败" : "Serial open failed", String(e)); }
-  }
-  async function closeSerial() {
-    try { const status = await closeSerialApi(); setSerialStatus(status); serialAutoOpenedRef.current = false; pushToast("info", language === "zh" ? "串口已关闭" : "Serial closed"); } catch (e) { pushToast("error", language === "zh" ? "串口关闭失败" : "Serial close failed", String(e)); }
-  }
-  async function refreshSerialStatus() {
-    try { const status = await getSerialStatus(); setSerialStatus(status); } catch {}
-  }
-  async function handleTerminalSend(data: { text: string; mode: "text"|"hex"; newline: "none"|"lf"|"crlf" }) {
-    try {
-      const encoded = buildSerialTxBytes(data.text, data.mode, data.newline);
-      if (encoded.length === 0) return;
-      const bytes = Array.from(encoded);
-      const status = await writeSerial({ data: bytes });
-      setSerialStatus(status);
-      const hex = bytes.map(b => b.toString(16).padStart(2, "0").toUpperCase()).join(" ");
-      const text = new TextDecoder().decode(encoded);
-      appendTerminalLine("tx", text, hex, bytes);
-    } catch (e) { appendTerminalLine("system", `TX Error: ${e}`, "", []); }
-  }
-  function appendTerminalLine(direction: "rx"|"tx"|"system", text: string, hex: string, bytes: number[]) {
-    const line = createTerminalLine(direction, text, hex, bytes, `sl-${Date.now()}-${Math.random().toString(36).slice(2,6)}`, Date.now());
-    serialTerminalQueueRef.current.push(line);
-    if (serialTerminalQueueRef.current.length > 2000) {
-      serialTerminalQueueRef.current = serialTerminalQueueRef.current.slice(-1000);
-    }
-    scheduleSerialUiFlush();
-  }
-  function scheduleSerialUiFlush() {
-    if (serialUiFlushTimerRef.current != null) return;
-    const now = performance.now();
-    const elapsed = now - lastSerialUiFlushRef.current;
-    const delay = Math.max(0, SERIAL_UI_FLUSH_MS - elapsed);
-    serialUiFlushTimerRef.current = window.setTimeout(() => {
-      serialUiFlushTimerRef.current = null;
-      flushSerialUi();
-    }, delay);
-  }
-  function flushSerialUi() {
-    lastSerialUiFlushRef.current = performance.now();
-    const queuedLines = serialTerminalQueueRef.current;
-    serialTerminalQueueRef.current = [];
-    const pendingBytes = serialRxBytesPendingRef.current;
-    serialRxBytesPendingRef.current = 0;
-    if (queuedLines.length > 0) {
-      const linesToAppend = queuedLines.length > MAX_TERMINAL_APPEND_PER_FLUSH ? queuedLines.slice(-MAX_TERMINAL_APPEND_PER_FLUSH) : queuedLines;
-      setSerialTerminalLines(prev => {
-        const next = prev.concat(linesToAppend);
-        return next.length > MAX_TERMINAL_LINES ? next.slice(-MAX_TERMINAL_LINES) : next;
-      });
-    }
-    if (pendingBytes > 0) {
-      setSerialStatus(prev => ({ ...prev, rxBytes: prev.rxBytes + pendingBytes }));
-    }
-    if (streamDirtyRef.current) {
-      streamDirtyRef.current = false;
-      setStreamVariables({ ...streamLatestRef.current });
-      setStreamDataVersion(v => v + 1);
-    }
-    if (serialTerminalQueueRef.current.length > 0 || serialRxBytesPendingRef.current > 0 || streamDirtyRef.current) {
-      scheduleSerialUiFlush();
-    }
-  }
-
-  async function copySerialTerminal() {
-    const text = copySerialTerminalText(serialTerminalLines);
-    try { await navigator.clipboard.writeText(text); setProfileMessage({ type: "success", text: language === "zh" ? "已复制" : "Copied" }); } catch {}
-  }
-  async function saveSerialTerminal() {
-    try {
-      const path = await saveSerialTerminalText(serialTerminalLines);
-      if (path) setProfileMessage({ type: "success", text: language === "zh" ? "已保存" : "Saved" });
-    } catch {}
-  }
-
-
-  // ── Serial RX Handler ──────────────────────────────────────────────────
-  function handleSerialRx(event: SerialRxEvent) {
-    const mode = serialDecoderModeRef.current;
-    // In binary mode, skip terminal line generation unless terminal is visible and not paused
-    // This avoids creating expensive SerialTerminalLine objects for every chunk at high frequency
-    const isBinaryMode = mode === "octolink_binary";
-    const shouldShowTerminal = !isBinaryMode || (!serialTerminalPausedRef.current && showLogsRef.current && logTabRef.current === "serial");
-    if (shouldShowTerminal) {
-      const formatted = formatSerialRxForTerminal(event);
-      appendTerminalLine("rx", formatted.text, formatted.hex, formatted.bytes);
-    }
-    serialRxBytesPendingRef.current += event.bytes.length;
-    // Auto-open serial console on first data
-    if (!serialAutoOpenedRef.current) {
-      serialAutoOpenedRef.current = true;
-      setLogTab("serial");
-      setShowLogs(true);
-    }
-    // Decode — always accumulate bytes for binary mode regardless of terminal visibility
-    if (isBinaryMode) {
-      // Use push instead of spread for better performance on large buffers
-      const buf = serialDecodeBufferRef.current;
-      for (let i = 0; i < event.bytes.length; i++) buf.push(event.bytes[i]);
-      decodeOctolinkBinary();
-    } else {
-      serialDecodeBufferRef.current = [...serialDecodeBufferRef.current, ...event.bytes];
-      if (mode === "line_kv") decodeLineKV(event.textLossy);
-      else if (mode === "json_lines") decodeJsonLines(event.textLossy);
-    }
-  }
-
-  function decodeLineKV(text: string) {
-    decodeLineKVPairs(text, serialLineBufferRef, (key, name, vt, val, raw) => {
-      updateStreamVariable(key, name, vt, val, raw);
-    }, appendSystemLine);
-  }
-
-  function decodeJsonLines(text: string) {
-    decodeJsonLinesPairs(text, serialLineBufferRef, (key, name, vt, val, raw, shape) => {
-      updateStreamVariable(key, name, vt, val, raw, shape);
-    }, appendSystemLine);
-  }
-
-  // ── OctoLink Binary Decoder ────────────────────────────────────────────
-
-  function appendSystemLine(msg: string) { appendTerminalLine("system", msg, "", []); }
-
-  function decodeOctolinkBinary() {
-    const m = decoderMetricsRef.current;
-    const { frames, remaining } = decodeOctolinkFrames(serialDecodeBufferRef.current, m);
-    for (const f of frames) {
-      updateStreamVariable(`stream:${f.varId}`, `var_${f.varId}`, f.vt, f.value, `bin:${f.varId}`, f.shape);
-    }
-    serialDecodeBufferRef.current = remaining;
-    throttleCrcLog(m, appendSystemLine);
-  }
-
-  function updateStreamVariable(key: string, name: string, valueType: WatchVariable["value_type"], value: unknown, raw: string, shape?: number[]) {
-    const now = Date.now();
-    const existing = streamLatestRef.current[key];
-    const lastValue = computeStreamLastValue(value, raw);
-    // Push history points
-    const patches = buildStreamHistoryPatches(key, value, raw, now);
-    for (const p of patches) {
-      if (!streamHistoryRef.current[p.key]) streamHistoryRef.current[p.key] = [];
-      streamHistoryRef.current[p.key].push(p.point);
-      if (streamHistoryRef.current[p.key].length > MAX_STREAM_HISTORY) streamHistoryRef.current[p.key] = streamHistoryRef.current[p.key].slice(-MAX_STREAM_HISTORY);
-    }
-    // Hz estimation: track last 20 timestamps per variable
-    if (!streamHzTimestampsRef.current[key]) streamHzTimestampsRef.current[key] = [];
-    const tsArr = streamHzTimestampsRef.current[key];
-    tsArr.push(now);
-    if (tsArr.length > 20) tsArr.shift();
-    const hz = estimateStreamHz(tsArr);
-    const sampleCount = (existing?.sampleCount ?? 0) + 1;
-    const nextVar = buildNextStreamVariable(existing, key, name, valueType, lastValue, raw, hz, sampleCount, now, shape);
-    // In-place mutation instead of spread — flushSerialUi does the React state update
-    streamLatestRef.current[key] = nextVar;
-    streamDirtyRef.current = true;
-    scheduleSerialUiFlush();
-  }
-
-  function clearStreamData(options?: { clearTerminal?: boolean; keepMetadata?: boolean }) {
-    const keepMetadata = options?.keepMetadata === true;
-    if (keepMetadata) {
-      const metadataOnly = buildClearedStreamMetadata(streamLatestRef.current);
-      streamLatestRef.current = metadataOnly;
-      setStreamVariables({ ...metadataOnly });
-    } else {
-      streamLatestRef.current = {};
-      setStreamVariables({});
-    }
-    streamHistoryRef.current = {};
-    serialDecodeBufferRef.current = [];
-    serialLineBufferRef.current = "";
-    streamHzTimestampsRef.current = {};
-    decoderMetricsRef.current = { ...DEFAULT_DECODER_METRICS };
-    setStreamDataVersion(v => v + 1);
-    setWorkspaceDirty(true);
-    if (options?.clearTerminal) {
-      setSerialTerminalLines([]);
-    }
-    setProfileMessage({
-      type: "success",
-      text: language === "zh"
-        ? (keepMetadata ? "已清空数据流数值与历史" : "已清空数据流变量")
-        : (keepMetadata ? "Stream values and history cleared" : "Stream variables cleared"),
-    });
-  }
-  function confirmAndClearStreamData(clearTerminal = false) {
-    const ok = window.confirm(
-      language === "zh"
-        ? "确定清空当前所有数据流变量和历史数据吗？这不会关闭串口，也不会删除仪表盘组件。"
-        : "Clear all current stream variables and history? This will not close the serial port or delete dashboard widgets."
-    );
-    if (!ok) return;
-    clearStreamData({ clearTerminal });
-  }
-
-  function injectDemoSerialData() {
-    for (const evt of buildDemoSerialEvents()) {
-      handleSerialRx(evt);
-    }
-    setProfileMessage({ type: "success", text: language === "zh" ? "已注入演示数据" : "Demo data injected" });
-  }
-
   // ── Stream binding resolver ────────────────────────────────────────────
-  type BindingResult = { found: boolean; valueRaw: string | null; numericValue: number | null; arrayValue?: number[] | null; displayValue?: string; valueType?: WatchVariable["value_type"]; status: "ok"|"missing"|"stale"|"error"|"no_data"; lastUpdateMs?: number | null; sourceName?: string; shape?: number[] };
-
-  function getStreamValueByExpression(expression: string): BindingResult {
-    return getStreamValueByExpr(expression, streamLatestRef.current);
-  }
-
   function getBindingRuntimeValue(binding: WidgetBinding): BindingResult {
     if (binding.source === "stream" || binding.expression.startsWith("stream:")) {
       return getStreamValueByExpression(binding.expression);
@@ -2915,23 +2612,7 @@ function App() {
     classicPlotSourceMode,
   });
 
-  // Serial event listeners
-  useEffect(() => {
-    let unlistenRx: (() => void) | undefined;
-    let unlistenStatus: (() => void) | undefined;
-    safeListen<SerialRxEvent>("serial-rx", (e) => { handleSerialRx(e.payload); }).then(fn => { unlistenRx = fn; });
-    safeListen("serial-status-updated", () => refreshSerialStatus()).then(fn => { unlistenStatus = fn; });
-    return () => { unlistenRx?.(); unlistenStatus?.(); };
-  }, []);
-  // Cleanup flush timer on unmount
-  useEffect(() => {
-    return () => {
-      if (serialUiFlushTimerRef.current != null) {
-        clearTimeout(serialUiFlushTimerRef.current);
-        serialUiFlushTimerRef.current = null;
-      }
-    };
-  }, []);
+
 
   const consolePanel = (
     <ConsoleWithResizer
@@ -2999,6 +2680,7 @@ function App() {
         onOpenRenameWorkspaceDialog={openRenameWorkspaceDialog}
         onNewWorkspace={newWorkspace}
         onOpenWorkspace={openWorkspace}
+        onOpenRecentWorkspace={openRecentWorkspace}
         onSaveWorkspace={saveWorkspace}
         onSaveWorkspaceAs={saveWorkspaceAs}
         onOpenDashboard={openDashboard}
@@ -3067,11 +2749,7 @@ function App() {
             onElfPathChange={setElfPath}
             deviceProfile={deviceProfile}
             deviceProfiles={DEVICE_PROFILES}
-            onDeviceProfileSelect={(key) => {
-              setDeviceProfile(key);
-              const p = DEVICE_PROFILES[key];
-              if (p) { setOcdMode(p.ocdMode); if (p.interfaceCfg) setInterfaceCfg(p.interfaceCfg); if (p.targetCfg) setTargetCfg(p.targetCfg); if (p.adapterSpeed) setAdapterSpeed(p.adapterSpeed); if (p.cfgFile) setOcdCfgFile(p.cfgFile); }
-            }}
+            onDeviceProfileSelect={handleDeviceProfileSelect}
             ocdStatus={ocdStatus}
             gdbStatus={gdbStatus}
             isDeviceConnected={isDeviceConnected}
@@ -3208,7 +2886,7 @@ function App() {
               serialPorts={serialPorts}
               streamVariables={streamVariables}
               decoderMetrics={decoderMetricsRef.current}
-              onRefreshSerialPorts={refreshSerialPorts}
+              onRefreshSerialPorts={async () => { const ports = await refreshSerialPorts(); setSerialPorts(ports); if (ports.length > 0 && !serialPortName) setSerialPortName(ports[0].portName); }}
               onOpenSerial={openSerial}
               onCloseSerial={closeSerial}
               onClearStreamData={confirmAndClearStreamData}
@@ -3649,11 +3327,7 @@ function App() {
           onSettingsTabChange={setSettingsTab}
           onLanguageChange={setLanguage}
           onAppThemeChange={setAppTheme}
-          onDeviceProfileSelect={(key) => {
-            setDeviceProfile(key);
-            const p = DEVICE_PROFILES[key];
-            if (p) { setOcdMode(p.ocdMode); if (p.interfaceCfg) setInterfaceCfg(p.interfaceCfg); if (p.targetCfg) setTargetCfg(p.targetCfg); if (p.adapterSpeed) setAdapterSpeed(p.adapterSpeed); if (p.cfgFile) setOcdCfgFile(p.cfgFile); }
-          }}
+          onDeviceProfileSelect={handleDeviceProfileSelect}
           onChartMaxPointsChange={setChartMaxPoints}
           onToolchainBinDirChange={setToolchainBinDir}
           onGdbExePathChange={setGdbExePath}
