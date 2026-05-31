@@ -1,0 +1,595 @@
+/* ── Symbol Browser Modal ────────────────────────────────────────────────── */
+
+.symbol-modal {
+  width: 900px;
+  max-width: 92vw;
+  height: 600px;
+  max-height: 85vh;
+}
+
+.symbol-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.symbol-search-input {
+  flex: 1;
+  min-width: 150px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 0.82em;
+  background: var(--surface);
+  color: var(--text);
+  outline: none;
+}
+
+.symbol-search-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.symbol-filter-select {
+  height: 28px;
+  font-size: 0.78em;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.symbol-table-container {
+  flex: 1;
+  overflow: auto;
+  padding: 0;
+}
+
+.symbol-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.78em;
+}
+
+.symbol-table th {
+  position: sticky;
+  top: 0;
+  background: var(--surface-2);
+  padding: 8px 10px;
+  text-align: left;
+  font-weight: 600;
+  color: var(--text-soft);
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.symbol-table td {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+.symbol-row:hover {
+  background: var(--accent-bg);
+}
+
+.symbol-name {
+  font-family: "Cascadia Code", "Fira Code", Consolas, monospace;
+  font-size: 0.92em;
+  font-weight: 500;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.symbol-address {
+  font-family: "Cascadia Code", "Fira Code", Consolas, monospace;
+  font-size: 0.88em;
+  color: var(--muted);
+}
+
+.symbol-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  color: var(--muted);
+  font-size: 0.88em;
+  padding: 40px;
+}
+
+.symbol-error {
+  padding: 8px 16px;
+  background: var(--danger-bg);
+  color: var(--danger);
+  font-size: 0.82em;
+  border-bottom: 1px solid var(--border);
+}
+
+.symbol-count-info {
+  padding: 6px 16px;
+  font-size: 0.75em;
+  color: var(--muted);
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+}
+
+/* ── Template Chips & Recent Expressions ─────────────────────────────────── */
+
+.template-chips,
+.recent-expressions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.template-chip,
+.recent-expr-chip,
+.recent-expression-chip {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 0.7em;
+  font-family: "Cascadia Code", "Fira Code", Consolas, monospace;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text-soft);
+  cursor: pointer;
+  transition: all 0.12s;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
+}
+
+.template-chip:hover,
+.recent-expr-chip:hover,
+.recent-expression-chip:hover {
+  background: var(--accent-bg);
+  border-color: var(--accent-soft);
+  color: var(--accent);
+}
+
+.template-chip {
+  background: var(--accent-bg);
+  border-color: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 500;
+}
+
+/* ── Variables Panel (Left Sidebar) ─────────────────────────────────────── */
+
+.variables-panel-compact .panel-title {
+  font-size: 0.78em;
+  font-weight: 700;
+  margin-bottom: 8px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.variables-panel-compact .panel-row {
+  margin-bottom: 6px;
+}
+
+.variables-panel-compact .btn-sm {
+  height: 28px;
+  font-size: 0.75em;
+  border-radius: 6px;
+}
+
+.variables-panel-section {
+  margin-bottom: 8px;
+}
+
+.variables-panel-section:last-child {
+  margin-bottom: 0;
+}
+
+.variables-section-label {
+  font-size: 0.68em;
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 5px;
+  display: block;
+}
+
+/* ── Variable Picker Modal ────────────────────────────────────────────────── */
+
+.variable-picker-modal {
+  width: min(1280px, calc(100vw - 48px));
+  max-width: calc(100vw - 48px);
+  height: min(760px, calc(100vh - 48px));
+  max-height: calc(100vh - 48px);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: 0 20px 60px rgba(80, 60, 30, 0.2);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.variable-picker-empty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 0.9em;
+  padding: 40px;
+}
+
+.variable-picker-layout {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 280px 6px 1fr 6px 300px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.variable-picker-resizer {
+  width: 6px;
+  cursor: col-resize;
+  background: transparent;
+  transition: background 0.15s;
+  flex-shrink: 0;
+  z-index: 2;
+  user-select: none;
+}
+.variable-picker-resizer:hover,
+.variable-picker-resizer.active {
+  background: var(--accent-soft);
+}
+
+.variable-picker-sidebar {
+  border-right: none;
+  overflow-y: auto;
+  background: var(--surface-2);
+}
+
+.variable-source-list {
+  padding: 4px;
+  overflow-y: auto;
+}
+
+.variable-source-root {
+  padding: 5px 10px;
+  font-size: 0.7em;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 4px;
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  overflow: hidden;
+}
+.variable-source-root strong {
+  color: var(--text-soft);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.variable-source-item.all {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 6px 10px;
+  font-size: 0.82em;
+  font-weight: 600;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  border-radius: 7px;
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+  margin-bottom: 2px;
+}
+
+.variable-source-item.all:hover {
+  background: var(--accent-bg);
+}
+
+.variable-source-item.all.active {
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.variable-source-tree-item {
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 0.82em;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 6px;
+  font-family: inherit;
+}
+
+.variable-source-tree-item:hover {
+  background: var(--surface-2);
+}
+
+.variable-source-tree-item.active {
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.variable-source-tree-item.dir {
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.variable-source-tree-item.file {
+  font-family: "Cascadia Code", "Fira Code", Consolas, monospace;
+}
+
+.source-tree-toggle,
+.source-tree-spacer {
+  color: var(--muted);
+  font-size: 0.7em;
+  text-align: center;
+}
+
+.source-tree-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.source-tree-count {
+  font-size: 0.65em;
+  color: var(--muted);
+  background: var(--surface-3);
+  border-radius: 999px;
+  padding: 0 5px;
+}
+
+.variable-tree-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.variable-tree-toolbar {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.variable-tree-search {
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 0.85em;
+  background: var(--surface);
+  color: var(--text);
+  outline: none;
+}
+
+.variable-tree-search:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.variable-tree-list {
+  flex: 1;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.variable-tree-node {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--border);
+  transition: background 0.08s;
+  user-select: none;
+}
+
+.variable-tree-node:hover {
+  background: var(--accent-bg);
+}
+
+.variable-tree-node.active {
+  background: var(--accent-bg);
+  border-left: 3px solid var(--accent);
+}
+
+.variable-tree-node-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.variable-tree-toggle {
+  width: 16px;
+  text-align: center;
+  font-size: 0.78em;
+  color: var(--muted);
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.variable-tree-name {
+  font-family: "Cascadia Code", "Fira Code", Consolas, monospace;
+  font-size: 0.85em;
+  font-weight: 500;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.variable-tree-type {
+  font-size: 0.78em;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 150px;
+  flex-shrink: 0;
+}
+
+.variable-type-badge {
+  font-size: 0.65em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.variable-tree-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.variable-tree-empty,
+.variable-tree-error {
+  padding: 20px;
+  text-align: center;
+  font-size: 0.85em;
+  color: var(--muted);
+}
+
+.variable-tree-error {
+  color: var(--danger);
+}
+
+.variable-picker-footer {
+  padding: 6px 10px;
+  border-top: 1px solid var(--border);
+  font-size: 0.78em;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.variable-detail-panel {
+  border-left: none;
+  padding: 12px;
+  overflow-y: auto;
+  background: var(--surface-2);
+}
+
+.variable-detail-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  color: var(--muted);
+  font-size: 0.85em;
+}
+
+.variable-detail-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.85em;
+}
+
+.variable-detail-row:last-child {
+  border-bottom: none;
+}
+
+.variable-detail-row .label {
+  color: var(--muted);
+  font-weight: 500;
+  font-size: 0.85em;
+}
+
+.variable-detail-row .mono {
+  font-family: "Cascadia Code", "Fira Code", Consolas, monospace;
+  font-size: 0.88em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 180px;
+  text-align: right;
+  min-width: 0;
+}
+.variable-detail-mono-path {
+  font-size: 0.78em !important;
+  max-width: 200px !important;
+}
+
+/* ── Variable File Groups (Variable Picker) ─────────────────────────────── */
+
+.variable-file-group {
+  border-bottom: 1px solid var(--border);
+}
+
+.variable-file-group-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  background: var(--surface-2);
+  cursor: pointer;
+  font-size: 0.8em;
+  font-weight: 600;
+  color: var(--text-soft);
+  user-select: none;
+}
+
+.variable-file-group-header:hover {
+  background: var(--accent-bg);
+}
+
+.variable-file-group-toggle {
+  font-size: 0.7em;
+  width: 14px;
+  text-align: center;
+  color: var(--muted);
+}
+
+.variable-file-group-name {
+  flex: 1;
+  font-family: "Cascadia Code", "Fira Code", Consolas, monospace;
+  font-size: 0.92em;
+}
+
+.variable-file-group-count {
+  font-size: 0.72em;
+  color: var(--muted);
+  font-weight: 400;
+}

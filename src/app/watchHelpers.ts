@@ -2,7 +2,7 @@
  * Pure helpers for watch variable analytics, CSV export, and grouping.
  * No React state, no Tauri calls, no side effects.
  */
-import type { WatchSamplePoint } from "../types/plot";
+import type { WatchSamplePoint, PlotChannelConfig } from "../types/plot";
 import type { WatchVariable } from "../types/gdb";
 import type { StreamVariable, StreamSamplePoint } from "../types/serial";
 import { escapeCsvCell } from "./workspaceUtils";
@@ -48,6 +48,12 @@ export function getWatchGroupName(expr: string, fallback: string): string {
   const arrMatch = expr.match(/^(\w+\[\d+\])/);
   if (arrMatch) return arrMatch[1];
   return fallback;
+}
+
+// ── Plot channel config defaults ────────────────────────────────────────
+
+export function buildDefaultPlotChannelConfig(color: string, visible: boolean): PlotChannelConfig {
+  return { visible, color, lineWidth: 1.5, yMode: "auto", yScale: 1 };
 }
 
 // ── CSV export ──────────────────────────────────────────────────────────

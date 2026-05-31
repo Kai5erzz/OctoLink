@@ -1,0 +1,226 @@
+/* ── Plot Panel (center stage, main area) ───────────────────────────────── */
+
+.plot-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+}
+
+.plot-panel .panel-header {
+  padding: 10px 16px 8px;
+  margin-bottom: 0;
+  flex: 0 0 auto;
+}
+
+.plot-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.plot-zoom-strip {
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  padding: 6px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.plot-zoom-strip label {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) 52px;
+  gap: 8px;
+  align-items: center;
+  font-size: 0.78em;
+  color: var(--muted);
+}
+.plot-zoom-strip input[type="range"] {
+  width: 100%;
+  min-width: 0;
+}
+.plot-zoom-strip input[type="range"]:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.plot-zoom-strip strong {
+  color: var(--text-soft);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.9em;
+  text-align: right;
+}
+
+.plot-toolbar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 0.85em;
+  flex: 0 0 auto;
+}
+
+.plot-variable-strip {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 5px 16px;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.84em;
+  flex-wrap: wrap;
+  flex: 0 0 auto;
+}
+
+/* ── Marker Strip ──────────────────────────────────────────────────────── */
+
+.plot-marker-strip {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 4px 16px;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.78em;
+  flex-wrap: wrap;
+  flex: 0 0 auto;
+  background: var(--surface-2);
+}
+
+.marker-chip {
+  display: inline-block;
+  padding: 2px 8px;
+  background: var(--accent-bg);
+  color: var(--accent);
+  border-radius: 999px;
+  font-size: 0.82em;
+  font-weight: 500;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.marker-chip-more {
+  font-size: 0.75em;
+  color: var(--muted);
+}
+
+.plot-canvas-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  position: relative;
+  overflow: hidden;
+  background: var(--plot-bg);
+}
+
+.live-plot-canvas-fill {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  position: relative;
+  cursor: crosshair;
+  overscroll-behavior: contain;
+}
+
+.live-plot-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* ── Zoom Hint ───────────────────────────────────────────────────────────── */
+
+.zoom-hint {
+  font-size: 0.78em;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* ── Plot Mode Select ────────────────────────────────────────────────────── */
+
+.plot-mode-select {
+  height: 26px;
+  font-size: 0.85em;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+
+/* ── Plot Crosshair ───────────────────────────────────────────────────── */
+
+.plot-crosshair {
+  position: absolute;
+  top: 0; bottom: 0;
+  width: 0;
+  pointer-events: none;
+  z-index: 10;
+}
+.plot-crosshair-line {
+  position: absolute;
+  top: 0; bottom: 0;
+  width: 1px;
+  background: rgba(180,140,100,0.5);
+}
+.plot-crosshair-tooltip {
+  position: absolute;
+  background: rgba(255,250,242,0.95);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 0.75em;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+  min-width: 140px;
+  max-width: 240px;
+  z-index: 11;
+  pointer-events: none;
+}
+.plot-crosshair-time {
+  font-size: 0.7em;
+  color: var(--muted);
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 3px;
+}
+.plot-crosshair-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 0;
+}
+.plot-crosshair-dot {
+  width: 7px; height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.plot-crosshair-expr {
+  flex: 1;
+  font-family: "Cascadia Code", "Fira Code", Consolas, monospace;
+  font-size: 0.82em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+.plot-crosshair-val {
+  font-family: "Cascadia Code", "Fira Code", Consolas, monospace;
+  font-size: 0.85em;
+  font-weight: 600;
+  color: var(--text);
+}
+
+/* ── Trend badges ─────────────────────────────────────────────────────── */
+
+.trend-up { color: var(--success) !important; }
+.trend-down { color: var(--danger) !important; }

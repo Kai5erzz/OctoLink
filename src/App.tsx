@@ -1,8 +1,18 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import "./App.css";
+import "./styles/topbar.css";
+import "./styles/console.css";
+import "./styles/watch.css";
+import "./styles/variables.css";
+import "./styles/dashboard.css";
+import "./styles/serial.css";
+import "./styles/modals.css";
+import "./styles/plot.css";
+import "./styles/layout.css";
 import { TopBar } from "./components/layout/TopBar";
+import LeftTabRail from "./components/layout/LeftTabRail";
+import SidePanelHeader from "./components/layout/SidePanelHeader";
 import { WatchTabPanel } from "./components/watch/WatchTabPanel";
 
 // ── Extracted modules ────────────────────────────────────────────────────────
@@ -11,7 +21,7 @@ import { CHART_COLORS, DEFAULT_ELF_PATH, MAX_LOG_LINES, OCD_NOISE_PATTERNS, DEVI
 import { i18n } from "./app/i18n";
 import type { I18nDict } from "./app/i18n";
 import {
-  formatSerialRxForTerminal, formatStreamDisplayValue,
+  formatSerialRxForTerminal,
   decodeOctolinkFrames, throttleCrcLog, decodeLineKVPairs, decodeJsonLinesPairs,
   DEFAULT_DECODER_METRICS, type DecoderMetrics,
 } from "./app/serialDecoders";
@@ -25,6 +35,9 @@ import {
 import {
   getDefaultWidgetSize, clampWidgetLayout,
   createDefaultDashboard, cloneCanvas, getWidgetTitle,
+  computeAlignPatches, computeEqualizePatches,
+  computeDistributePatches, computeTidyPatches,
+  buildCopiedWidgets, buildNewWidget,
 } from "./app/dashboardUtils";
 import {
   inferValueTypeFromExpression as inferValueTypeFromExprPure,
@@ -40,10 +53,10 @@ import {
 import {
   sanitizeFileName, ensureProfileExtension, validateProfile,
   createDefaultWorkspace, coerceLeftTab, parseWatchNumericValue,
-  DEFAULT_WORKSPACE_LAYOUT, LAYOUT_PRESETS,
+  LAYOUT_PRESETS,
   GROUP_ICONS, groupCommandActions,
 } from "./app/workspaceUtils";
-import type { LeftWorkbenchTab, WorkspaceLayout, LayoutPreset } from "./app/workspaceUtils";
+import type { LeftWorkbenchTab } from "./app/workspaceUtils";
 import {
   isInvalidVariableNode, findNodeById, getVariableNodeSourceKey,
   updateNodeInTree, collectDrawableLeaves,
@@ -54,15 +67,29 @@ import {
 } from "./app/variableUtils";
 import type { SymbolCacheFile } from "./app/variableUtils";
 import { buildOpenOcdConfig as buildOpenOcdConfigHelper, previewCommand as previewCommandHelper } from "./app/openocdHelpers";
-import { computeWatchStats, getWatchGroupName as getWatchGroupNameHelper, buildWatchHistoryCsv as buildWatchHistoryCsvHelper } from "./app/watchHelpers";
+import { computeWatchStats, getWatchGroupName as getWatchGroupNameHelper, buildWatchHistoryCsv as buildWatchHistoryCsvHelper, buildDefaultPlotChannelConfig } from "./app/watchHelpers";
 import { buildAgentSnapshot as buildAgentSnapshotPure, buildAgentPromptFromSnapshot } from "./app/agentSnapshot";
 import type { AgentSnapshot } from "./app/agentSnapshot";
 import { isEditableTarget, normalizeKeyCombo, formatShortcut } from "./app/keyboardHelpers";
 import { buildCommandActions, type CommandActionsState, type CommandActionsCallbacks } from "./app/commandActions";
 import { resolveOfflineGdbPath, resolveOfflineNmPath } from "./app/toolPathHelpers";
 import { buildProfileFromParams } from "./app/profileHelpers";
+import { useWindowControls } from "./app/useWindowControls";
+import { usePlotChannelConfig } from "./app/usePlotChannelConfig";
+import { useDashboardDerivedData } from "./app/useDashboardDerivedData";
+import { useToastStack } from "./app/useToastStack";
+import { useLanguageTheme } from "./app/useLanguageTheme";
+import { useVariablePickerLayout } from "./app/useVariablePickerLayout";
+import { useWorkspaceLayout } from "./app/useWorkspaceLayout";
+import { useTopMenu } from "./app/useTopMenu";
+import { pickFile, pickDirectory } from "./app/filePickerHelpers";
+import { useDebugSnapshot } from "./app/useDebugSnapshot";
+import { useCommandPalette } from "./app/useCommandPalette";
+import { useDevTools } from "./app/useDevTools";
+import { useAgentBridge } from "./app/useAgentBridge";
 import { buildWorkspaceFromParams, applyWorkspaceToState, type SymbolLoadSource } from "./app/workspaceHelpers";
-import { buildSessionFromParams, type OctoLinkSession } from "./app/sessionHelpers";
+import { useSession } from "./app/useSession";
+import { useWatchGroupMode } from "./app/useWatchGroupMode";
 import { readSymbolCache, writeSymbolCache, getValidSymbolCache, updateSymbolCache } from "./app/symbolCacheHelpers";
 import {
   readTextFile, writeTextFile, getFileFingerprint,
@@ -74,19 +101,15 @@ import {
   continueTarget as continueTargetApi, interruptTarget as interruptTargetApi,
   resetHaltTarget as resetHaltTargetApi, resetRunTarget as resetRunTargetApi,
   configureGdbDisplayWatch, pollGdbDisplay, watchPoll,
-  writeGdbVariable, evaluateExpression, readMemoryU32, readMemoryBytes,
-  monitorMdw, sendGdbMiCommand,
+  writeGdbVariable,
   listSerialPorts, openSerial as openSerialApi, closeSerial as closeSerialApi,
   getSerialStatus, writeSerial,
-  getBackendStatus, checkToolchain as checkToolchainApi,
-  windowMinimize, windowToggleMaximize, windowClose, safeListen,
+  safeListen,
 } from "./app/tauriApi";
 
 // ── Types (extracted to src/types/) ──────────────────────────────────────────
 
 import type {
-  BackendStatus,
-  ToolStatus,
   OpenOcdConfig,
   DisplayWatchItem,
   OpenOcdPreset,
@@ -95,9 +118,6 @@ import type {
   GdbStatus,
   GdbLogEvent,
   ConnectGdbResult,
-  EvaluateExpressionResult,
-  ReadMemoryBytesResult,
-  OpenOcdMonitorResult,
   WatchVariable,
   WatchMode,
 } from "./types/gdb";
@@ -113,7 +133,6 @@ import type {
 } from "./types/serial";
 import type {
   WatchHistoryMap,
-  SessionMarker,
   CsvExportMode,
   PlotYScaleMode,
   PlotXMode,
@@ -128,7 +147,6 @@ import type {
 } from "./types/dashboard";
 import type {
   OctoLinkWorkspace,
-  AppToast,
   OctoLinkProfile,
   RecentProfile,
 } from "./types/workspace";
@@ -144,14 +162,12 @@ import type {
 
 import { setBindingResolver } from "./components/dashboard/widgets";
 import { WatchSidebarPanel } from "./components/variables/WatchSidebarPanel";
-import type { WatchGroupMode } from "./components/variables/WatchSidebarPanel";
 import { VariablesTabPanel } from "./components/variables/VariablesTabPanel";
-import { ConsolePanel } from "./components/console/ConsolePanel";
+import { ConsoleWithResizer } from "./components/console/ConsoleWithResizer";
 import { WorkspaceRenameModal } from "./components/workspace/WorkspaceRenameModal";
 import { DataSourcePanel } from "./components/data/DataSourcePanel";
 import { AgentBridgeModal } from "./components/agent/AgentBridgeModal";
 import { SettingsModal } from "./components/settings/SettingsModal";
-import type { AppLanguage, AppTheme, SettingsTab } from "./components/settings/SettingsModal";
 import { DevToolsModal } from "./components/devtools/DevToolsModal";
 import { SymbolBrowserModal } from "./components/symbols/SymbolBrowserModal";
 import { CommandPaletteModal, type CommandAction } from "./components/command/CommandPaletteModal";
@@ -174,113 +190,27 @@ import { ToastStack } from "./components/ui/ToastStack";
 // ── App Component ───────────────────────────────────────────────────────────
 
 function App() {
-  // ── Language ──────────────────────────────────────────────────────────────
-  const [language, setLanguage] = useState<AppLanguage>(() => {
-    return (localStorage.getItem("octolink.language") as AppLanguage) || "zh";
-  });
-  useEffect(() => { localStorage.setItem("octolink.language", language); }, [language]);
-
-  // ── Theme ──────────────────────────────────────────────────────────────
-  const [appTheme, setAppTheme] = useState<AppTheme>(() => {
-    const saved = localStorage.getItem("octolink.appTheme");
-    return saved === "dark" ? "dark" : "light";
-  });
-  useEffect(() => {
-    localStorage.setItem("octolink.appTheme", appTheme);
-    document.documentElement.dataset.theme = appTheme;
-    document.body.dataset.theme = appTheme;
-  }, [appTheme]);
+  // ── Language & Theme ────────────────────────────────────────────────────
+  const { language, setLanguage, appTheme, setAppTheme } = useLanguageTheme();
 
   const t = i18n[language];
 
-  type TopMenu = "file" | "view" | "variables" | "tools" | "settings" | null;
-  const [activeMenu, setActiveMenu] = useState<TopMenu>(null);
-  function toggleMenu(menu: TopMenu, e: React.MouseEvent) {
-    e.stopPropagation();
-    if (menu === "settings") { setSettingsOpen(true); return; }
-    setActiveMenu((prev) => (prev === menu ? null : menu));
-  }
-  useEffect(() => {
-    const close = () => setActiveMenu(null);
-    window.addEventListener("click", close);
-    return () => window.removeEventListener("click", close);
-  }, []);
+  // ── Settings & DevTools (extracted to src/app/useDevTools.ts) ──────────
+  const {
+    settingsOpen, setSettingsOpen, settingsTab, setSettingsTab,
+    devToolsOpen, setDevToolsOpen,
+    status, tools,
+    miCommand, setMiCommand, expression, setExpression,
+    evalLoading, evalResult, memBytesResult, monitorResult, evalError,
+    checkStatus, checkToolchain, evaluateExpr,
+    readCpuid, readCpuidByBytes, readCpuidByMdw, sendCustomMiCommand,
+  } = useDevTools((msg) => setGdbError(msg));
+
+  // ── Top Menu ─────────────────────────────────────────────────────────────
+  const { activeMenu, setActiveMenu, toggleMenu } = useTopMenu(() => setSettingsOpen(true));
 
   // ── Window controls (custom titlebar) ────────────────────────────────────
-  const appWindow = useMemo(() => {
-    try {
-      return getCurrentWindow();
-    } catch (err) {
-      console.warn("[window] tauri window api unavailable", err);
-      return null;
-    }
-  }, []);
-
-  const stopWindowButtonEvent = (e: React.SyntheticEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-  };
-
-  const handleWindowMinimize = useCallback(async () => {
-    console.log("[window] minimize clicked");
-    try {
-      if (!appWindow) throw new Error("tauri window unavailable");
-      await appWindow.minimize();
-      console.log("[window] minimize ok via js api");
-    } catch (err) {
-      console.warn("[window] minimize js api failed, fallback to rust", err);
-      try {
-        await windowMinimize();
-        console.log("[window] minimize ok via rust");
-      } catch (fallbackErr) {
-        console.error("[window] minimize failed", fallbackErr);
-      }
-    }
-  }, [appWindow]);
-
-  const handleWindowMaximize = useCallback(async () => {
-    console.log("[window] toggle maximize clicked");
-    try {
-      if (!appWindow) throw new Error("tauri window unavailable");
-      await appWindow.toggleMaximize();
-      console.log("[window] toggle maximize ok via js api");
-    } catch (err) {
-      console.warn("[window] toggle maximize js api failed, fallback to rust", err);
-      try {
-        await windowToggleMaximize();
-        console.log("[window] toggle maximize ok via rust");
-      } catch (fallbackErr) {
-        console.error("[window] toggle maximize failed", fallbackErr);
-      }
-    }
-  }, [appWindow]);
-
-  const handleWindowClose = useCallback(async () => {
-    console.log("[window] close clicked");
-    try {
-      if (!appWindow) throw new Error("tauri window unavailable");
-      await appWindow.close();
-      console.log("[window] close ok via js api");
-    } catch (err) {
-      console.warn("[window] close js api failed, fallback to rust", err);
-      try {
-        await windowClose();
-        console.log("[window] close ok via rust");
-      } catch (fallbackErr) {
-        console.error("[window] close failed", fallbackErr);
-      }
-    }
-  }, [appWindow]);
-
-  // ── Settings modal ───────────────────────────────────────────────────────
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
-  useEffect(() => {
-    if (!settingsOpen) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setSettingsOpen(false); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [settingsOpen]);
+  const { handleWindowMinimize, handleWindowMaximize, handleWindowClose, stopWindowButtonEvent } = useWindowControls();
 
   // ── Connect to Device ────────────────────────────────────────────────────
   const [connectLoading, setConnectLoading] = useState(false);
@@ -550,26 +480,7 @@ function App() {
   const [freezeViewport, setFreezeViewport] = useState(false);
 
   // ── Toast notification system ────────────────────────────────────────────
-  const [toasts, setToasts] = useState<AppToast[]>([]);
-  const toastCounterRef = useRef(0);
-  function pushToast(type: AppToast["type"], title: string, message?: string, timeoutMs?: number) {
-    const id = `toast-${++toastCounterRef.current}-${Date.now()}`;
-    const defaults: Record<AppToast["type"], number> = { info: 4500, success: 4000, warning: 6000, error: 8000 };
-    const toast: AppToast = { id, type, title, message, createdAt: Date.now(), timeoutMs: timeoutMs ?? defaults[type] };
-    setToasts((prev) => [...prev.slice(-3), toast]);
-    setTimeout(() => dismissToast(id), toast.timeoutMs);
-    return id;
-  }
-  function dismissToast(id: string) { setToasts((prev) => prev.filter((t) => t.id !== id)); }
-
-  // ── Developer Tools modal ────────────────────────────────────────────────
-  const [devToolsOpen, setDevToolsOpen] = useState(false);
-  useEffect(() => {
-    if (!devToolsOpen) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setDevToolsOpen(false); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [devToolsOpen]);
+  const { toasts, pushToast, dismissToast } = useToastStack();
 
   // ── Toolchain paths ──────────────────────────────────────────────────────
   const [gdbExePath, setGdbExePath] = useState(() => localStorage.getItem("octolink.gdbExePath") || "arm-none-eabi-gdb");
@@ -580,21 +491,6 @@ function App() {
 
   // ── Offline toolchain path resolution ──────────────────────────────
   // (isExplicitToolPath, joinToolPath, platformExeName, resolveOfflineGdbPath, resolveOfflineNmPath extracted to src/app/toolPathHelpers.ts)
-
-  // ── File picker helpers ──────────────────────────────────────────────────
-  async function pickFile(setter: (v: string) => void, filters?: { name: string; extensions: string[] }[]) {
-    try {
-      const result = await open({ multiple: false, filters }) as string | string[] | null;
-      if (typeof result === "string") setter(result);
-      else if (Array.isArray(result) && result.length > 0) setter(result[0]);
-    } catch { /* user cancelled */ }
-  }
-  async function pickDirectory(setter: (v: string) => void) {
-    try {
-      const result = await open({ directory: true }) as string | null;
-      if (typeof result === "string") setter(result);
-    } catch { /* user cancelled */ }
-  }
 
   // ── OpenOCD config ──────────────────────────────────────────────────────
   const [ocdMode, setOcdMode] = useState<"custom" | "split">(() => {
@@ -935,7 +831,7 @@ function App() {
   // ── Widget Clipboard ───────────────────────────────────────────────────
   const [widgetClipboard, setWidgetClipboard] = useState<DashboardWidget[]>([]);
   function copySelectedWidgets() { const ws = dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id)); if (ws.length === 0) return; setWidgetClipboard(ws.map(w => cloneCanvas(w as unknown as DashboardCanvas) as unknown as DashboardWidget)); try { navigator.clipboard.writeText(JSON.stringify({ kind: "octolink.widgets", schemaVersion: 1, widgets: ws }, null, 2)); } catch {} setProfileMessage({ type: "success", text: language === "zh" ? `已复制 ${ws.length} 个组件` : `Copied ${ws.length} widgets` }); }
-  function pasteWidgets() { const src = widgetClipboard; if (src.length === 0) return; const newIds: string[] = []; commitCanvasChange(prev => { const nw = { ...prev, updatedAt: new Date().toISOString(), widgets: [...prev.widgets] }; src.forEach(w => { const nid = `${w.type}-${Date.now()}-${Math.random().toString(36).slice(2,6)}`; newIds.push(nid); nw.widgets.push({ ...w, id: nid, title: `${w.title}`, layout: { x: w.layout.x + 1, y: w.layout.y + 1, w: w.layout.w, h: w.layout.h } }); }); return nw; }); setMultiWidgetSelection(newIds); }
+  function pasteWidgets() { const src = widgetClipboard; if (src.length === 0) return; const { canvas, newIds } = buildCopiedWidgets(src, "", { dx: 1, dy: 1 }); commitCanvasChange(canvas); setMultiWidgetSelection(newIds); }
 
   // ── Widget drag/resize ─────────────────────────────────────────────────
   const dashboardGridRef = useRef<HTMLDivElement>(null);
@@ -968,33 +864,27 @@ function App() {
   function onCanvasContext(e: React.MouseEvent) { openContextMenu(e, "canvas"); }
   useEffect(() => { const h = () => closeContextMenu(); window.addEventListener("scroll", h, true); window.addEventListener("keydown", (ev) => { if (ev.key === "Escape") { closeContextMenu(); if (!dashboardContextMenu) clearWidgetSelection(); } }); return () => { window.removeEventListener("scroll", h, true); }; }, [dashboardContextMenu]);
 
-  // ── Arrange helpers ──────────────────────────────────────────────────
+  // ── Arrange helpers (computation in src/app/dashboardUtils.ts) ────────
   function alignSelected(mode: string) {
-    if (selectedWidgetIds.length < 2) return;
     const ws = dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id));
-    if (mode === "left") { const mx = Math.min(...ws.map(w => w.layout.x)); ws.forEach(w => updateWidgetLayout(w.id, { x: mx })); }
-    else if (mode === "top") { const my = Math.min(...ws.map(w => w.layout.y)); ws.forEach(w => updateWidgetLayout(w.id, { y: my })); }
-    else if (mode === "right") { ws.forEach(w => updateWidgetLayout(w.id, { x: Math.max(...ws.map(x => x.layout.x + x.layout.w)) - w.layout.w })); }
-    else if (mode === "bottom") { ws.forEach(w => updateWidgetLayout(w.id, { y: Math.max(...ws.map(x => x.layout.y + x.layout.h)) - w.layout.h })); }
+    for (const { id, patch } of computeAlignPatches(ws, mode as "left"|"top"|"right"|"bottom")) updateWidgetLayout(id, patch);
   }
   function equalizeSelected(mode: string) {
-    if (selectedWidgetIds.length < 2 || !selectedWidgetId) return;
-    const pw = dashboardCanvas.widgets.find(w => w.id === selectedWidgetId); if (!pw) return;
-    dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id)).forEach(w => { if (mode === "width") updateWidgetLayout(w.id, { w: pw.layout.w }); else if (mode === "height") updateWidgetLayout(w.id, { h: pw.layout.h }); else if (mode === "both") updateWidgetLayout(w.id, { w: pw.layout.w, h: pw.layout.h }); });
+    if (!selectedWidgetId) return;
+    const ws = dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id));
+    for (const { id, patch } of computeEqualizePatches(ws, selectedWidgetId, mode as "width"|"height"|"both")) updateWidgetLayout(id, patch);
   }
   function distributeSelected(axis: string) {
-    const ws = dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id)); if (ws.length < 3) return;
-    if (axis === "horizontal") { ws.sort((a, b) => a.layout.x - b.layout.x); const first = ws[0], last = ws[ws.length - 1]; const span = last.layout.x - (first.layout.x + first.layout.w); const step = span / (ws.length - 1); for (let i = 1; i < ws.length - 1; i++) updateWidgetLayout(ws[i].id, { x: Math.round(first.layout.x + first.layout.w + step * i) }); }
-    else { ws.sort((a, b) => a.layout.y - b.layout.y); const first = ws[0], last = ws[ws.length - 1]; const span = last.layout.y - (first.layout.y + first.layout.h); const step = span / (ws.length - 1); for (let i = 1; i < ws.length - 1; i++) updateWidgetLayout(ws[i].id, { y: Math.round(first.layout.y + first.layout.h + step * i) }); }
+    const ws = dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id));
+    for (const { id, patch } of computeDistributePatches(ws, axis as "horizontal"|"vertical")) updateWidgetLayout(id, patch);
   }
   function tidyArrangeSelected() {
-    const ws = dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id)); if (ws.length === 0) return;
-    const cols = dashboardCanvas.layout.cols || 12; ws.sort((a, b) => a.layout.y - b.layout.y || a.layout.x - b.layout.x);
-    const minX = Math.min(...ws.map(w => w.layout.x)); let cx = minX, cy = Math.min(...ws.map(w => w.layout.y)); let rowH = 0;
-    ws.forEach(w => { if (cx + w.layout.w > cols) { cx = minX; cy += rowH + 1; rowH = 0; } updateWidgetLayout(w.id, { x: cx, y: cy }); cx += w.layout.w + 1; rowH = Math.max(rowH, w.layout.h); });
+    const ws = dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id));
+    const cols = dashboardCanvas.layout.cols || 12;
+    for (const { id, patch } of computeTidyPatches(ws, cols)) updateWidgetLayout(id, patch);
   }
   function deleteSelectedWidgets() { selectedWidgetIds.forEach(id => deleteDashboardWidget(id)); clearWidgetSelection(); }
-  function duplicateSelectedWidgets() { const ws = dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id)); const newIds: string[] = []; ws.forEach(w => { const nid = `${w.type}-${Date.now()}-${Math.random().toString(36).slice(2,6)}`; const copy: DashboardWidget = { ...w, id: nid, title: `${w.title} (copy)`, layout: { ...w.layout, x: w.layout.x + 1, y: w.layout.y + 1 } }; newIds.push(nid); setDashboardCanvas(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: [...prev.widgets, copy] })); }); setMultiWidgetSelection(newIds); }
+  function duplicateSelectedWidgets() { const ws = dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id)); const { canvas, newIds } = buildCopiedWidgets(ws, " (copy)", { dx: 1, dy: 1 }); setDashboardCanvas(canvas); setMultiWidgetSelection(newIds); }
 
   // ── Palette pointer drag ──────────────────────────────────────────────
   const [paletteDrag, setPaletteDrag] = useState<{ type: DashboardWidgetType; startX: number; startY: number; x: number; y: number; active: boolean } | null>(null);
@@ -1048,13 +938,11 @@ function App() {
       if (!(ev.clientX >= rect.left && ev.clientX <= rect.right && ev.clientY >= rect.top && ev.clientY <= rect.bottom)) return;
       const pos = clientPointToGrid(ev.clientX, ev.clientY);
       const vt = dr.payload.valueType || inferValueTypeFromExpression(dr.payload.expression);
-      const size = getDefaultWidgetSize("numeric_card");
-      const id = `nc-${Date.now()}`;
       const bindingSource = isStreamSrc ? "stream" as const : "watch" as const;
-      const w: DashboardWidget = { id, type:"numeric_card", title:dr.payload.label||dr.payload.expression, layout:{x:pos.x,y:pos.y,w:size.w,h:size.h}, bindings:[makeWidgetBinding(dr.payload.expression, vt, { source: bindingSource, shape: dr.payload.shape })], config:{} };
+      const w = buildNewWidget("numeric_card", pos, { id: `nc-${Date.now()}`, title: dr.payload.label || dr.payload.expression, bindings: [makeWidgetBinding(dr.payload.expression, vt, { source: bindingSource, shape: dr.payload.shape })] });
       if (!isStreamSrc && !watchVars.some(v=>v.expression===dr.payload.expression)) addWatchExpression(dr.payload.expression, vt, {plotVisible:false});
       commitCanvasChange(prev=>({...prev,updatedAt:new Date().toISOString(),widgets:[...prev.widgets,w]}));
-      setSelectedWidgetId(id); setDashboardMode("dashboard");
+      setSelectedWidgetId(w.id); setDashboardMode("dashboard");
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp, { once: true });
@@ -1148,18 +1036,17 @@ function App() {
     return { x: Math.max(0, Math.min(cols - size.w, rawX)), y: Math.max(0, rawY) };
   }
   function addWidgetAt(type: DashboardWidgetType, at?: { x: number; y: number }) {
-    const size = getDefaultWidgetSize(type); const id = `${type}-${Date.now()}`;
-    const widget: DashboardWidget = { id, type, title: type.replace(/_/g," "), layout: { x: at?.x ?? 0, y: at?.y ?? 0, w: size.w, h: size.h }, bindings: [], config: type==="bitfield"?{bits:32,layout:"row"}:{} };
+    const widget = buildNewWidget(type, at ?? { x: 0, y: 0 });
     commitCanvasChange(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: [...prev.widgets, widget] }));
-    setSelectedWidgetId(id); setDashboardMode("dashboard");
+    setSelectedWidgetId(widget.id); setDashboardMode("dashboard");
   }
 
   function duplicateDashboardWidget(id: string) {
     setDashboardCanvas((prev) => {
       const src = prev.widgets.find((w) => w.id === id);
       if (!src) return prev;
-      const copy: DashboardWidget = { ...src, id: `${src.type}-${Date.now()}`, title: `${src.title} (copy)`, layout: { ...src.layout, y: src.layout.y + src.layout.h } };
-      return { ...prev, updatedAt: new Date().toISOString(), widgets: [...prev.widgets, copy] };
+      const { canvas } = buildCopiedWidgets([src], " (copy)", { dx: 0, dy: src.layout.h });
+      return canvas(prev);
     });
   }
 
@@ -1184,7 +1071,7 @@ function App() {
   }
   function handleWidgetExpressionDragOver(e: React.DragEvent, widgetId: string) { const has=Array.from(e.dataTransfer.types).some(t=>t==="application/octolink-expression"||t==="text/plain"); if(!has)return; e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect="copy"; setBindingDropTargetId(widgetId); }
   function handleWidgetExpressionDrop(e: React.DragEvent, widgetId: string) { e.preventDefault(); e.stopPropagation(); setBindingDropTargetId(null); const raw=e.dataTransfer.getData("application/octolink-expression")||e.dataTransfer.getData("text/plain"); const p=parseExpressionDragPayload(raw); if(!p)return; bindExpressionToWidget(widgetId, p.expression, { valueType: p.valueType??inferValueTypeFromExpression(p.expression), label: p.label??p.expression.split(".").pop()??p.expression, source:"watch", addMissingToWatch:true }); setSingleWidgetSelection(widgetId); }
-  function handleCanvasExpressionDrop(e: React.DragEvent) { const raw=e.dataTransfer.getData("application/octolink-expression"); const p=parseExpressionDragPayload(raw); if(!p)return; const pos=clientPointToGrid(e.clientX,e.clientY); const size=getDefaultWidgetSize("numeric_card"); const id=`numeric_card-${Date.now()}`; const w: DashboardWidget={id,type:"numeric_card",title:p.expression,layout:{x:pos.x,y:pos.y,w:size.w,h:size.h},bindings:[makeWidgetBinding(p.expression,p.valueType)],config:{}}; commitCanvasChange(prev=>({...prev,updatedAt:new Date().toISOString(),widgets:[...prev.widgets,w]})); setSelectedWidgetId(id); setDashboardMode("dashboard"); }
+  function handleCanvasExpressionDrop(e: React.DragEvent) { const raw=e.dataTransfer.getData("application/octolink-expression"); const p=parseExpressionDragPayload(raw); if(!p)return; const pos=clientPointToGrid(e.clientX,e.clientY); const w = buildNewWidget("numeric_card", pos, { title: p.expression, bindings: [makeWidgetBinding(p.expression, p.valueType)] }); commitCanvasChange(prev=>({...prev,updatedAt:new Date().toISOString(),widgets:[...prev.widgets,w]})); setSelectedWidgetId(w.id); setDashboardMode("dashboard"); }
 
   const [bindingDropTargetId, setBindingDropTargetId] = useState<string|null>(null);
 
@@ -1527,211 +1414,38 @@ function App() {
     });
   }
 
-  // ── Session System ────────────────────────────────────────────────────
-  const [sessionName, setSessionName] = useState(() => `Session ${new Date().toLocaleDateString()}`);
-  const [sessionNotes, setSessionNotes] = useState("");
-  const [sessionStartedAt, setSessionStartedAt] = useState(() => new Date().toISOString());
-  function buildSession(): OctoLinkSession {
-    return buildSessionFromParams({
-      name: sessionName, startedAt: sessionStartedAt,
-      profileName: currentProfileName, elfPath,
-      markers: sessionMarkers, watchVars, chartVisibleIds,
-      layout: workspaceLayout, notes: sessionNotes,
-    });
-  }
-  async function saveSession() {
-    try {
-      const session = buildSession();
-      const defaultName = `${sanitizeFileName(sessionName)}.octosession.json`;
-      const selectedPath = await save({ title: "Save Session", defaultPath: defaultName, filters: [{ name: "OctoLink Session", extensions: ["octosession.json"] }] }) as string | null;
-      if (!selectedPath) return;
-      await writeTextFile(selectedPath, JSON.stringify(session, null, 2));
-      setProfileMessage({ type: "success", text: language === "zh" ? "会话已保存" : "Session saved" });
-    } catch (e) { setProfileMessage({ type: "error", text: String(e) }); }
-  }
-  async function openSession() {
-    try {
-      const selectedPath = await open({ title: "Open Session", filters: [{ name: "OctoLink Session", extensions: ["octosession.json"] }] }) as string | null;
-      if (!selectedPath) return;
-      const contents = await readTextFile(selectedPath);
-      const session = JSON.parse(contents) as OctoLinkSession;
-      if (session.schemaVersion !== 1) { setProfileMessage({ type: "error", text: "Unsupported session version" }); return; }
-      setSessionName(session.name);
-      setSessionNotes(session.notes || "");
-      setSessionStartedAt(session.startedAt);
-      if (session.markers) setSessionMarkers(session.markers);
-      if (session.layout) { setWorkspaceLayout(session.layout); wsLayoutRef.current = session.layout; }
-      setProfileMessage({ type: "success", text: language === "zh" ? "会话已加载" : "Session loaded" });
-    } catch (e) { setProfileMessage({ type: "error", text: String(e) }); }
-  }
-  function newSession() {
-    const yn = window.confirm(language === "zh" ? "新建会话将清空 markers 和历史数据，继续？" : "New session will clear markers and history. Continue?");
-    if (!yn) return;
-    setSessionMarkers([]);
-    watchHistoryRef.current = {};
-    setChartVersion(v => v + 1);
-    setSessionName(`Session ${new Date().toLocaleDateString()}`);
-    setSessionNotes("");
-    setSessionStartedAt(new Date().toISOString());
-  }
-
-  // ── Session Markers ────────────────────────────────────────────────────
-  const [sessionMarkers, setSessionMarkers] = useState<SessionMarker[]>([]);
-
-  function addSessionMarker(label: string) {
-    const marker: SessionMarker = {
-      id: `marker-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      t: Date.now(),
-      label,
-      sessionId: watchSessionIdRef.current,
-    };
-    setSessionMarkers((prev) => [...prev, marker]);
-  }
-
   // ── Variable Picker resizable pane widths ───────────────────────────────
-  const [pickerLeftWidth, setPickerLeftWidth] = useState<number>(() => {
-    try { return Number(localStorage.getItem("octolink.pickerLeftWidth")) || 280; } catch { return 280; }
-  });
-  const [pickerRightWidth, setPickerRightWidth] = useState<number>(() => {
-    try { return Number(localStorage.getItem("octolink.pickerRightWidth")) || 300; } catch { return 300; }
-  });
-  const pickerLeftRef = useRef(pickerLeftWidth);
-  const pickerRightRef = useRef(pickerRightWidth);
-  useEffect(() => { pickerLeftRef.current = pickerLeftWidth; }, [pickerLeftWidth]);
-  useEffect(() => { pickerRightRef.current = pickerRightWidth; }, [pickerRightWidth]);
-
-  const handlePickerResizerDown = useCallback((side: "left" | "right") => (e: React.PointerEvent) => {
-    const resizer = e.currentTarget as HTMLElement;
-    resizer.setPointerCapture(e.pointerId);
-    resizer.classList.add("active");
-    const startX = e.clientX;
-    const startWidth = side === "left" ? pickerLeftRef.current : pickerRightRef.current;
-    const minW = side === "left" ? 220 : 260;
-    const maxW = 500;
-
-    const onMove = (ev: PointerEvent) => {
-      const delta = ev.clientX - startX;
-      const newWidth = side === "left" ? startWidth + delta : startWidth - delta;
-      const clamped = Math.max(minW, Math.min(maxW, Math.round(newWidth)));
-      if (side === "left") {
-        pickerLeftRef.current = clamped;
-        setPickerLeftWidth(clamped);
-      } else {
-        pickerRightRef.current = clamped;
-        setPickerRightWidth(clamped);
-      }
-    };
-
-    const onUp = () => {
-      resizer.classList.remove("active");
-      resizer.removeEventListener("pointermove", onMove);
-      resizer.removeEventListener("pointerup", onUp);
-      resizer.removeEventListener("pointercancel", onUp);
-      localStorage.setItem("octolink.pickerLeftWidth", String(pickerLeftRef.current));
-      localStorage.setItem("octolink.pickerRightWidth", String(pickerRightRef.current));
-    };
-
-    resizer.addEventListener("pointermove", onMove);
-    resizer.addEventListener("pointerup", onUp);
-    resizer.addEventListener("pointercancel", onUp);
-  }, []);
+  const { pickerLeftWidth, pickerRightWidth, handlePickerResizerDown } = useVariablePickerLayout();
 
   // ── Workspace resizable layout ──────────────────────────────────────────
-  const [workspaceLayout, setWorkspaceLayout] = useState<WorkspaceLayout>(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem("octolink.workspaceLayout") || "");
-      if (saved && typeof saved.leftWidth === "number" && typeof saved.rightWidth === "number" && typeof saved.consoleHeight === "number") return saved;
-    } catch {}
-    return DEFAULT_WORKSPACE_LAYOUT;
-  });
-  const wsLayoutRef = useRef(workspaceLayout);
-  useEffect(() => { wsLayoutRef.current = workspaceLayout; }, [workspaceLayout]);
-  useEffect(() => {
-    localStorage.setItem("octolink.workspaceLayout", JSON.stringify(workspaceLayout));
-  }, [workspaceLayout]);
-  function resetWorkspaceLayout() {
-    setWorkspaceLayout(DEFAULT_WORKSPACE_LAYOUT);
-    wsLayoutRef.current = DEFAULT_WORKSPACE_LAYOUT;
-  }
-
-  // ── Layout Presets ─────────────────────────────────────────────────────
-  function applyLayoutPreset(preset: LayoutPreset) {
-    const layout = LAYOUT_PRESETS[preset];
-    if (layout) {
-      setWorkspaceLayout(layout);
-      wsLayoutRef.current = layout;
-    }
-  }
-
-  const handleWsResizerDown = useCallback((target: "left" | "right" | "console") => (e: React.PointerEvent) => {
-    const resizer = e.currentTarget as HTMLElement;
-    resizer.setPointerCapture(e.pointerId);
-    resizer.classList.add("active");
-    document.body.classList.add("octolink-resizing");
-    const startX = e.clientX;
-    const startY = e.clientY;
-    const startLayout = { ...wsLayoutRef.current };
-
-    const onMove = (ev: PointerEvent) => {
-      const dx = ev.clientX - startX;
-      const dy = ev.clientY - startY;
-      const next = { ...wsLayoutRef.current };
-      if (target === "left") {
-        next.leftWidth = Math.max(240, Math.min(460, Math.round(startLayout.leftWidth + dx)));
-      } else if (target === "right") {
-        next.rightWidth = Math.max(260, Math.min(520, Math.round(startLayout.rightWidth - dx)));
-      } else if (target === "console") {
-        next.consoleHeight = Math.max(80, Math.min(360, Math.round(startLayout.consoleHeight - dy)));
-      }
-      wsLayoutRef.current = next;
-      setWorkspaceLayout(next);
-    };
-
-    const onUp = () => {
-      resizer.classList.remove("active");
-      document.body.classList.remove("octolink-resizing");
-      resizer.removeEventListener("pointermove", onMove);
-      resizer.removeEventListener("pointerup", onUp);
-      resizer.removeEventListener("pointercancel", onUp);
-      localStorage.setItem("octolink.workspaceLayout", JSON.stringify(wsLayoutRef.current));
-    };
-
-    resizer.addEventListener("pointermove", onMove);
-    resizer.addEventListener("pointerup", onUp);
-    resizer.addEventListener("pointercancel", onUp);
-  }, []);
+  const {
+    workspaceLayout, setWorkspaceLayout, wsLayoutRef,
+    resetWorkspaceLayout, applyLayoutPreset, handleWsResizerDown,
+  } = useWorkspaceLayout();
 
   // ── Command Palette state ────────────────────────────────────────────────
-  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
-  const [commandQuery, setCommandQuery] = useState("");
-  const [commandSelectedIdx, setCommandSelectedIdx] = useState(0);
+  const {
+    commandPaletteOpen, setCommandPaletteOpen,
+    commandQuery, setCommandQuery,
+    commandSelectedIdx, setCommandSelectedIdx,
+    getFilteredCommandActions,
+  } = useCommandPalette();
 
-  // ── Agent Bridge state ───────────────────────────────────────────────────
-  const [agentBridgeOpen, setAgentBridgeOpen] = useState(false);
-  const [agentBridgeEnabled, setAgentBridgeEnabled] = useState(() => {
-    return localStorage.getItem("octolink.agentBridgeEnabled") === "true";
-  });
-  const [agentSnapshotPath, setAgentSnapshotPath] = useState(() => {
-    return localStorage.getItem("octolink.agentSnapshotPath") || "";
-  });
-  const [agentSnapshotIntervalMs, setAgentSnapshotIntervalMs] = useState(() => {
-    return Number(localStorage.getItem("octolink.agentSnapshotIntervalMs") || "1000");
-  });
-  const [agentLastWriteMs, setAgentLastWriteMs] = useState<number | null>(null);
-  const [agentBridgeError, setAgentBridgeError] = useState("");
-  useEffect(() => { localStorage.setItem("octolink.agentBridgeEnabled", String(agentBridgeEnabled)); }, [agentBridgeEnabled]);
-  useEffect(() => { localStorage.setItem("octolink.agentSnapshotPath", agentSnapshotPath); }, [agentSnapshotPath]);
-  useEffect(() => { localStorage.setItem("octolink.agentSnapshotIntervalMs", String(agentSnapshotIntervalMs)); }, [agentSnapshotIntervalMs]);
+  // ── Agent Bridge state (extracted to src/app/useAgentBridge.ts) ────────
+  const {
+    agentBridgeOpen, setAgentBridgeOpen,
+    agentBridgeEnabled, setAgentBridgeEnabled,
+    agentSnapshotPath, setAgentSnapshotPath,
+    agentSnapshotIntervalMs, setAgentSnapshotIntervalMs,
+    agentLastWriteMs, setAgentLastWriteMs,
+    agentBridgeError, setAgentBridgeError,
+  } = useAgentBridge();
 
   // ── Debug Snapshot state ─────────────────────────────────────────────────
-  const [debugSnapshotOpen, setDebugSnapshotOpen] = useState(false);
-  const [debugSnapshotTab, setDebugSnapshotTab] = useState<"json" | "prompt" | "errors" | "watch">("json");
+  const { debugSnapshotOpen, setDebugSnapshotOpen, debugSnapshotTab, setDebugSnapshotTab } = useDebugSnapshot();
 
-  // ── Watch Group state ────────────────────────────────────────────────────
-  const [watchGroupMode, setWatchGroupMode] = useState<WatchGroupMode>(() => {
-    return (localStorage.getItem("octolink.watchGroupMode") as WatchGroupMode) || "prefix";
-  });
-  useEffect(() => { localStorage.setItem("octolink.watchGroupMode", watchGroupMode); }, [watchGroupMode]);
+  // ── Watch Group state (extracted to src/app/useWatchGroupMode.ts) ────────
+  const { watchGroupMode, setWatchGroupMode } = useWatchGroupMode();
 
   // ── UI collapse state ───────────────────────────────────────────────────
   const [showLogs, setShowLogs] = useState(false);
@@ -1824,6 +1538,22 @@ function App() {
   const [chartWindowSec, setChartWindowSec] = useState(10);
   const [chartVersion, setChartVersion] = useState(0);
   useEffect(() => { setChartVersion((v) => v + 1); }, [appTheme]);
+  const { getPlotConfigForVar, updatePlotChannelConfig, resetPlotChannelConfig, setGroupPlotVisible, setAllVariablesVisible } = usePlotChannelConfig({
+    chartVisibleIds, setChartVisibleIds, plotChannelConfig, setPlotChannelConfig, setChartVersion, watchVars,
+  });
+
+  // ── Session System (extracted to src/app/useSession.ts) ────────────────
+  const {
+    sessionName,
+    sessionMarkers, setSessionMarkers,
+    saveSession, openSession, newSession, addSessionMarker,
+  } = useSession({
+    watchHistoryRef, watchSessionIdRef, setChartVersion,
+    setWorkspaceLayout, wsLayoutRef,
+    currentProfileName, elfPath, watchVars, chartVisibleIds,
+    language, setProfileMessage, t,
+  });
+
   const [autoScaleY, setAutoScaleY] = useState(true);
   const lastChartUpdateRef = useRef(0);
   const chartPendingRef = useRef(false);
@@ -1874,16 +1604,6 @@ function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // ── DevTools state ──────────────────────────────────────────────────────
-  const [status, setStatus] = useState<BackendStatus | null>(null);
-  const [tools, setTools] = useState<ToolStatus[]>([]);
-  const [miCommand, setMiCommand] = useState('-interpreter-exec console "info registers"');
-  const [expression, setExpression] = useState("uwTick");
-  const [evalLoading, setEvalLoading] = useState(false);
-  const [evalResult, setEvalResult] = useState<EvaluateExpressionResult | null>(null);
-  const [memBytesResult, setMemBytesResult] = useState<ReadMemoryBytesResult | null>(null);
-  const [monitorResult, setMonitorResult] = useState<OpenOcdMonitorResult | null>(null);
-  const [evalError, setEvalError] = useState("");
   const [runBeforeHaltMs, setRunBeforeHaltMs] = useState(100);
   const [skippedPolls, setSkippedPolls] = useState(0);
 
@@ -2297,85 +2017,6 @@ function App() {
     setWatchRunning(false);
   }
 
-  // ── Plot channel config helpers ─────────────────────────────────────────
-
-  function getPlotConfigForVar(v: WatchVariable, index: number): PlotChannelConfig {
-    const cfg = plotChannelConfig[v.id];
-    if (cfg) return cfg;
-    return {
-      visible: chartVisibleIds[v.id] === true,
-      color: CHART_COLORS[index % CHART_COLORS.length],
-      lineWidth: 1.5,
-      yMode: "auto",
-      yScale: 1,
-    };
-  }
-
-  function updatePlotChannelConfig(id: string, patch: Partial<PlotChannelConfig>) {
-    setPlotChannelConfig((prev) => {
-      const existing = prev[id] ?? {
-        visible: chartVisibleIds[id] === true,
-        color: CHART_COLORS[0],
-        lineWidth: 1.5,
-        yMode: "auto" as const,
-        yScale: 1,
-      };
-      return { ...prev, [id]: { ...existing, ...patch } };
-    });
-    if (patch.visible !== undefined) {
-      setChartVisibleIds((prev) => ({ ...prev, [id]: patch.visible! }));
-    }
-    setChartVersion((v) => v + 1);
-  }
-
-  function resetPlotChannelConfig(id: string, index: number) {
-    const defaults: PlotChannelConfig = {
-      visible: true,
-      color: CHART_COLORS[index % CHART_COLORS.length],
-      lineWidth: 1.5,
-      yMode: "auto",
-      yScale: 1,
-    };
-    setPlotChannelConfig((prev) => ({ ...prev, [id]: defaults }));
-    setChartVisibleIds((prev) => ({ ...prev, [id]: true }));
-    setChartVersion((v) => v + 1);
-  }
-
-  function setVariablesPlotVisible(ids: string[], visible: boolean) {
-    if (ids.length === 0) return;
-    setChartVisibleIds((prev) => {
-      const next = { ...prev };
-      for (const id of ids) next[id] = visible;
-      return next;
-    });
-    setPlotChannelConfig((prev) => {
-      const next = { ...prev };
-      for (const id of ids) {
-        const idx = watchVars.findIndex((v) => v.id === id);
-        const existing = next[id];
-        next[id] = {
-          visible,
-          color: existing?.color ?? CHART_COLORS[Math.max(0, idx) % CHART_COLORS.length],
-          lineWidth: existing?.lineWidth ?? 1.5,
-          yMode: existing?.yMode ?? "auto",
-          yMin: existing?.yMin,
-          yMax: existing?.yMax,
-          yScale: existing?.yScale ?? 1,
-        };
-      }
-      return next;
-    });
-    setChartVersion((v) => v + 1);
-  }
-
-  function setGroupPlotVisible(vars: WatchVariable[], visible: boolean) {
-    setVariablesPlotVisible(vars.map((v) => v.id), visible);
-  }
-
-  function setAllVariablesVisible(visible: boolean) {
-    setVariablesPlotVisible(watchVars.map((v) => v.id), visible);
-  }
-
   function clearAllWatchValues() {
     watchHistoryRef.current = {};
     setWatchVars((prev) =>
@@ -2489,13 +2130,7 @@ function App() {
     setChartVisibleIds((prev) => ({ ...prev, [newId]: plotVisible }));
     setPlotChannelConfig((prev) => ({
       ...prev,
-      [newId]: {
-        visible: plotVisible,
-        color: CHART_COLORS[idx % CHART_COLORS.length],
-        lineWidth: 1.5,
-        yMode: "auto",
-        yScale: 1,
-      },
+      [newId]: buildDefaultPlotChannelConfig(CHART_COLORS[idx % CHART_COLORS.length], plotVisible),
     }));
     setSelectedWatchId(newId);
     addRecentWatchExpression(expr);
@@ -2876,17 +2511,6 @@ function App() {
   // ── Command Palette helpers ──────────────────────────────────────────────
   // (getCommandActions + runCommandAction extracted to src/app/commandActions.ts)
 
-  function getFilteredCommandActions() {
-    const actions = getCommandActions();
-    if (!commandQuery.trim()) return actions;
-    const q = commandQuery.toLowerCase();
-    return actions.filter((a) =>
-      a.title.toLowerCase().includes(q)
-      || (a.subtitle || "").toLowerCase().includes(q)
-      || a.group.toLowerCase().includes(q)
-      || a.keywords.some((k) => k.includes(q))
-    );
-  }
 
   // ── Watch Group helpers ──────────────────────────────────────────────────
 
@@ -3049,49 +2673,6 @@ function App() {
     streamHistoryRef.current = {};
     setSessionMarkers([]);
     setChartVersion((v) => v + 1);
-  }
-
-  // ── DevTools handlers ───────────────────────────────────────────────────
-
-  async function checkStatus() {
-    try { setStatus(await getBackendStatus()); } catch { setStatus(null); }
-  }
-
-  async function checkToolchain() {
-    try { setTools(await checkToolchainApi()); } catch { setTools([]); }
-  }
-
-  async function evaluateExpr() {
-    setEvalLoading(true); setEvalError(""); setEvalResult(null);
-    try {
-      setEvalResult(await evaluateExpression({
-        expression, timeout_ms: 2000,
-      }));
-    } catch (e) { setEvalError(String(e)); } finally { setEvalLoading(false); }
-  }
-
-  async function readCpuid() {
-    setEvalLoading(true); setEvalError(""); setEvalResult(null); setMemBytesResult(null); setMonitorResult(null);
-    try { setEvalResult(await readMemoryU32("0xE000ED00")); }
-    catch (e) { setEvalError(String(e)); } finally { setEvalLoading(false); }
-  }
-
-  async function readCpuidByBytes() {
-    setEvalLoading(true); setEvalError(""); setEvalResult(null); setMemBytesResult(null); setMonitorResult(null);
-    try { setMemBytesResult(await readMemoryBytes("0xE000ED00", 4)); }
-    catch (e) { setEvalError(String(e)); } finally { setEvalLoading(false); }
-  }
-
-  async function readCpuidByMdw() {
-    setEvalLoading(true); setEvalError(""); setEvalResult(null); setMemBytesResult(null); setMonitorResult(null);
-    try { setMonitorResult(await monitorMdw("0xE000ED00", 1)); }
-    catch (e) { setEvalError(String(e)); } finally { setEvalLoading(false); }
-  }
-
-  async function sendCustomMiCommand() {
-    setGdbError("");
-    try { await sendGdbMiCommand(miCommand); }
-    catch (e) { setGdbError(String(e)); }
   }
 
   // ── Render ──────────────────────────────────────────────────────────────
@@ -3336,90 +2917,26 @@ function App() {
   }
   setBindingResolver(getBindingRuntimeValue);
 
-  // ── Dashboard runtime vars (merge stream + GDB watch for widgets) ────
-  const streamVirtualWatchVars = useMemo(() => {
-    return Object.values(streamVariables).map((sv) => ({
-      id: sv.key,
-      expression: sv.key,
-      enabled: true,
-      value_type: sv.valueType,
-      value: sv.lastDisplayValue ?? formatStreamDisplayValue(sv.lastValue),
-      last_update_ms: sv.lastUpdateMs ?? null,
-      success_count: sv.sampleCount ?? 0,
-      error_count: 0,
-      stale: sv.stale,
-    } satisfies WatchVariable));
-  }, [streamVariables, _streamDataVersion]);
-
-  const dashboardRuntimeVars = useMemo(() => {
-    return [...watchVars, ...streamVirtualWatchVars];
-  }, [watchVars, streamVirtualWatchVars]);
-
-  const dashboardRuntimeHistoryRef = useRef<WatchHistoryMap>({});
-  dashboardRuntimeHistoryRef.current = {
-    ...watchHistoryRef.current,
-    ...streamHistoryRef.current,
-  };
-
-  const dashboardRuntimeVisibleIds = useMemo(() => {
-    const next: Record<string, boolean> = { ...chartVisibleIds };
-    for (const sv of Object.values(streamVariables)) {
-      if (next[sv.key] === undefined) next[sv.key] = true;
-    }
-    return next;
-  }, [chartVisibleIds, streamVariables, _streamDataVersion]);
-
-  const dashboardRuntimePlotConfig = useMemo(() => {
-    const next: Record<string, PlotChannelConfig> = { ...plotChannelConfig };
-    let idx = 0;
-    for (const sv of Object.values(streamVariables)) {
-      if (!next[sv.key]) {
-        next[sv.key] = { visible: true, color: CHART_COLORS[idx % CHART_COLORS.length], lineWidth: 1.5, yMode: "auto", yScale: 1 };
-      }
-      idx++;
-    }
-    return next;
-  }, [plotChannelConfig, streamVariables, _streamDataVersion]);
-
-  // ── Classic Plot merged data (source-aware) ──────────────────────────────
-  const classicPlotVars = useMemo(() => {
-    if (classicPlotSourceMode === "gdb") return watchVars;
-    if (classicPlotSourceMode === "stream") return streamVirtualWatchVars;
-    return [...watchVars, ...streamVirtualWatchVars];
-  }, [classicPlotSourceMode, watchVars, streamVirtualWatchVars]);
-
-  const classicPlotHistoryRef = useRef<WatchHistoryMap>({});
-  classicPlotHistoryRef.current = classicPlotSourceMode === "gdb"
-    ? watchHistoryRef.current
-    : classicPlotSourceMode === "stream"
-      ? streamHistoryRef.current
-      : { ...watchHistoryRef.current, ...streamHistoryRef.current };
-
-  const classicPlotVisibleIds = useMemo(() => {
-    const next: Record<string, boolean> = { ...chartVisibleIds };
-    if (classicPlotSourceMode !== "gdb") {
-      for (const sv of Object.values(streamVariables)) {
-        const key = `stream:${sv.key}`;
-        if (next[key] === undefined) next[key] = true;
-      }
-    }
-    return next;
-  }, [chartVisibleIds, streamVariables, classicPlotSourceMode, _streamDataVersion]);
-
-  const classicPlotPlotConfig = useMemo(() => {
-    const next: Record<string, PlotChannelConfig> = { ...plotChannelConfig };
-    if (classicPlotSourceMode !== "gdb") {
-      let idx = watchVars.length;
-      for (const sv of Object.values(streamVariables)) {
-        const key = `stream:${sv.key}`;
-        if (!next[key]) {
-          next[key] = { visible: true, color: CHART_COLORS[idx % CHART_COLORS.length], lineWidth: 1.5, yMode: "auto", yScale: 1 };
-        }
-        idx++;
-      }
-    }
-    return next;
-  }, [plotChannelConfig, streamVariables, classicPlotSourceMode, watchVars.length, _streamDataVersion]);
+  // ── Dashboard derived data (stream + GDB watch merge for widgets & plot) ──
+  const {
+    dashboardRuntimeVars,
+    dashboardRuntimeHistoryRef,
+    dashboardRuntimeVisibleIds,
+    dashboardRuntimePlotConfig,
+    classicPlotVars,
+    classicPlotHistoryRef,
+    classicPlotVisibleIds,
+    classicPlotPlotConfig,
+  } = useDashboardDerivedData({
+    streamVariables,
+    streamDataVersion: _streamDataVersion,
+    watchVars,
+    watchHistoryRef,
+    streamHistoryRef,
+    chartVisibleIds,
+    plotChannelConfig,
+    classicPlotSourceMode,
+  });
 
   // Serial event listeners
   useEffect(() => {
@@ -3438,6 +2955,47 @@ function App() {
       }
     };
   }, []);
+
+  const consolePanel = (
+    <ConsoleWithResizer
+      onResizerPointerDown={handleWsResizerDown("console")}
+      showLogs={showLogs}
+      logTab={logTab}
+      autoScrollLogs={autoScrollLogs}
+      showVerboseLogs={showVerboseLogs}
+      gdbLogs={gdbLogs}
+      ocdLogs={ocdLogs}
+      gdbLogEndRef={gdbLogEndRef}
+      ocdLogEndRef={ocdLogEndRef}
+      serialTerminalLines={serialTerminalLines}
+      serialStatus={serialStatus}
+      serialDecoderMode={serialDecoderMode}
+      decoderMetrics={decoderMetricsRef.current}
+      serialTerminalPaused={serialTerminalPaused}
+      serialTerminalAutoScroll={serialTerminalAutoScroll}
+      serialShowTimestamp={serialShowTimestamp}
+      serialTerminalViewMode={serialTerminalViewMode}
+      serialTxMode={serialTxMode}
+      serialTxInput={serialTxInput}
+      serialAppendNewline={serialAppendNewline}
+      t={t as I18nDict}
+      onToggleLogs={() => setShowLogs(!showLogs)}
+      onLogTabChange={setLogTab}
+      onAutoScrollLogsChange={setAutoScrollLogs}
+      onShowVerboseLogsChange={setShowVerboseLogs}
+      onTerminalSend={handleTerminalSend}
+      onTerminalClear={() => setSerialTerminalLines([])}
+      onTerminalCopy={copySerialTerminal}
+      onTerminalSave={saveSerialTerminal}
+      onTerminalPausedChange={setSerialTerminalPaused}
+      onTerminalAutoScrollChange={setSerialTerminalAutoScroll}
+      onTerminalShowTimestampChange={setSerialShowTimestamp}
+      onTerminalViewModeChange={setSerialTerminalViewMode}
+      onTerminalTxModeChange={setSerialTxMode}
+      onTerminalTxInputChange={setSerialTxInput}
+      onTerminalAppendNewlineChange={setSerialAppendNewline}
+    />
+  );
 
   return (
     <div className="app-shell">
@@ -3517,27 +3075,11 @@ function App() {
       <div className="workbench" style={{ gridTemplateColumns: `56px ${workspaceLayout.leftWidth}px 6px minmax(0, 1fr) 6px ${workspaceLayout.rightWidth}px` }}>
 
         {/* ════════════ LEFT TAB RAIL ════════════ */}
-        <div className="left-tab-rail">
-          {([
-            { id: "device" as LeftWorkbenchTab, icon: "🔌", label: language === "zh" ? "设备" : "Device", shortcut: "Ctrl+1" },
-            { id: "variables" as LeftWorkbenchTab, icon: "𝑥", label: language === "zh" ? "变量" : "Variables", shortcut: "Ctrl+2" },
-            { id: "watch" as LeftWorkbenchTab, icon: "👁", label: language === "zh" ? "监视" : "Watch", shortcut: "Ctrl+3" },
-            { id: "widgets" as LeftWorkbenchTab, icon: "▦", label: language === "zh" ? "组件" : "Widgets", shortcut: "Ctrl+4" },
-            { id: "stream" as LeftWorkbenchTab, icon: "⇄", label: language === "zh" ? "串口" : "Stream", shortcut: "Ctrl+5" },
-          ]).map(tab => (
-            <button key={tab.id} className={`left-tab-button${activeLeftTab === tab.id ? " active" : ""}`}
-              onClick={() => setActiveLeftTab(tab.id)} title={`${tab.label} (${formatShortcut(tab.shortcut)})`}>
-              <span className="left-tab-icon">{tab.icon}</span>
-            </button>
-          ))}
-        </div>
+        <LeftTabRail activeLeftTab={activeLeftTab} onTabChange={setActiveLeftTab} language={language} />
 
         {/* ════════════ ACTIVE SIDE PANEL ════════════ */}
         <aside className="active-side-panel">
-          <div className="side-panel-header">
-            <span className="side-panel-title">{({device:t.deviceTab,variables:language==="zh"?"变量":"Variables",watch:language==="zh"?"监视":"Watch",widgets:t.widgetsTab,stream:t.streamTab})[activeLeftTab]}</span>
-            <span className="side-panel-subtitle">{({device:language==="zh"?"连接、路径、状态":"Connect, Paths, Status",variables:language==="zh"?"ELF 变量树与符号":"ELF Variable Tree & Symbols",watch:language==="zh"?"监视表达式与采样":"Watch Expressions & Sampling",widgets:language==="zh"?"仪表盘组件配置":"Dashboard Widget Config",stream:language==="zh"?"串口数据流":"Serial Data Stream"})[activeLeftTab]}</span>
-          </div>
+          <SidePanelHeader activeLeftTab={activeLeftTab} language={language} t={t as I18nDict} />
           <div className="side-panel-body">
 
           {activeLeftTab === "device" && (<>
@@ -3761,46 +3303,7 @@ function App() {
                 setWorkspaceDirty(true);
               }}
             />
-          {/* Resizer: plot | console */}
-          <div className="workspace-resizer horizontal" onPointerDown={handleWsResizerDown("console")} />
-          {/* ── Console (Logs) ─────────────────────────────────── */}
-          <ConsolePanel
-            showLogs={showLogs}
-            logTab={logTab}
-            autoScrollLogs={autoScrollLogs}
-            showVerboseLogs={showVerboseLogs}
-            gdbLogs={gdbLogs}
-            ocdLogs={ocdLogs}
-            gdbLogEndRef={gdbLogEndRef}
-            ocdLogEndRef={ocdLogEndRef}
-            serialTerminalLines={serialTerminalLines}
-            serialStatus={serialStatus}
-            serialDecoderMode={serialDecoderMode}
-            decoderMetrics={decoderMetricsRef.current}
-            serialTerminalPaused={serialTerminalPaused}
-            serialTerminalAutoScroll={serialTerminalAutoScroll}
-            serialShowTimestamp={serialShowTimestamp}
-            serialTerminalViewMode={serialTerminalViewMode}
-            serialTxMode={serialTxMode}
-            serialTxInput={serialTxInput}
-            serialAppendNewline={serialAppendNewline}
-            t={t as I18nDict}
-            onToggleLogs={() => setShowLogs(!showLogs)}
-            onLogTabChange={setLogTab}
-            onAutoScrollLogsChange={setAutoScrollLogs}
-            onShowVerboseLogsChange={setShowVerboseLogs}
-            onTerminalSend={handleTerminalSend}
-            onTerminalClear={() => setSerialTerminalLines([])}
-            onTerminalCopy={copySerialTerminal}
-            onTerminalSave={saveSerialTerminal}
-            onTerminalPausedChange={setSerialTerminalPaused}
-            onTerminalAutoScrollChange={setSerialTerminalAutoScroll}
-            onTerminalShowTimestampChange={setSerialShowTimestamp}
-            onTerminalViewModeChange={setSerialTerminalViewMode}
-            onTerminalTxModeChange={setSerialTxMode}
-            onTerminalTxInputChange={setSerialTxInput}
-            onTerminalAppendNewlineChange={setSerialAppendNewline}
-          />
+          {consolePanel}
           </>) : (<>
           {/* ── Live Plot ──────────────────────────────────────── */}
           <ClassicPlotPanel
@@ -3855,47 +3358,7 @@ function App() {
             watchMode={watchMode}
           />
 
-          {/* Resizer: plot | console */}
-          <div className="workspace-resizer horizontal" onPointerDown={handleWsResizerDown("console")} />
-
-          {/* ── Console (Logs) ─────────────────────────────────── */}
-          <ConsolePanel
-            showLogs={showLogs}
-            logTab={logTab}
-            autoScrollLogs={autoScrollLogs}
-            showVerboseLogs={showVerboseLogs}
-            gdbLogs={gdbLogs}
-            ocdLogs={ocdLogs}
-            gdbLogEndRef={gdbLogEndRef}
-            ocdLogEndRef={ocdLogEndRef}
-            serialTerminalLines={serialTerminalLines}
-            serialStatus={serialStatus}
-            serialDecoderMode={serialDecoderMode}
-            decoderMetrics={decoderMetricsRef.current}
-            serialTerminalPaused={serialTerminalPaused}
-            serialTerminalAutoScroll={serialTerminalAutoScroll}
-            serialShowTimestamp={serialShowTimestamp}
-            serialTerminalViewMode={serialTerminalViewMode}
-            serialTxMode={serialTxMode}
-            serialTxInput={serialTxInput}
-            serialAppendNewline={serialAppendNewline}
-            t={t as I18nDict}
-            onToggleLogs={() => setShowLogs(!showLogs)}
-            onLogTabChange={setLogTab}
-            onAutoScrollLogsChange={setAutoScrollLogs}
-            onShowVerboseLogsChange={setShowVerboseLogs}
-            onTerminalSend={handleTerminalSend}
-            onTerminalClear={() => setSerialTerminalLines([])}
-            onTerminalCopy={copySerialTerminal}
-            onTerminalSave={saveSerialTerminal}
-            onTerminalPausedChange={setSerialTerminalPaused}
-            onTerminalAutoScrollChange={setSerialTerminalAutoScroll}
-            onTerminalShowTimestampChange={setSerialShowTimestamp}
-            onTerminalViewModeChange={setSerialTerminalViewMode}
-            onTerminalTxModeChange={setSerialTxMode}
-            onTerminalTxInputChange={setSerialTxInput}
-            onTerminalAppendNewlineChange={setSerialAppendNewline}
-          />
+          {consolePanel}
             </>)}
         </main>
 
@@ -4121,7 +3584,7 @@ function App() {
 
       {/* ── Command Palette ────────────────────────────────────────── */}
       {commandPaletteOpen && (() => {
-        const filtered = getFilteredCommandActions();
+        const filtered = getFilteredCommandActions(getCommandActions);
         const grouped = groupCommandActions(filtered);
         return (
           <CommandPaletteModal

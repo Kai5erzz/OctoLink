@@ -23,6 +23,9 @@ export async function safeListen<T>(
   event: string,
   handler: (event: { payload: T }) => void,
 ): Promise<TauriUnlistenFn> {
+  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
+    return () => {};
+  }
   try {
     return await listen<T>(event, handler as Parameters<typeof listen<T>>[1]);
   } catch (err) {
