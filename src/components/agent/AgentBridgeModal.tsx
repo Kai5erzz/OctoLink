@@ -74,6 +74,39 @@ export function AgentBridgeModal({
             <button className="btn-sm btn-secondary" onClick={onCopyJson}>{t.copyJson}</button>
             <button className="btn-sm btn-secondary" onClick={onCopyAgentPrompt}>{t.copyAgentPrompt}</button>
           </div>
+          <div className="panel-divider" />
+          <div className="mcp-server-section">
+            <h3 style={{ fontSize: "0.85em", fontWeight: 600, color: "var(--muted)", marginBottom: 6 }}>{t.mcpServer}</h3>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+              <span
+                style={{
+                  display: "inline-block",
+                  width: 8,
+                  height: 8,
+                  borderRadius: "50%",
+                  background: mcpStatus?.running ? "var(--success, #4caf50)" : "var(--muted, #888)",
+                }}
+              />
+              <span style={{ fontSize: "0.82em", color: mcpStatus?.running ? "var(--success, #4caf50)" : "var(--muted)" }}>
+                {mcpStatus?.running ? t.mcpRunning : t.mcpStopped}
+                {mcpStatus?.running && mcpStatus.port ? ` · :${mcpStatus.port}` : ""}
+              </span>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+              <label style={{ fontSize: "0.82em", color: "var(--muted)" }}>{t.mcpPort}</label>
+              <input
+                type="number"
+                value={mcpPort}
+                onChange={(e) => onMcpPortChange(Math.max(1, Math.min(65535, Number(e.target.value) || 48731)))}
+                style={{ width: 80 }}
+                disabled={mcpStatus?.running}
+              />
+              <button className="btn-sm btn-accent" onClick={onMcpStart} disabled={mcpStatus?.running}>{t.mcpStart}</button>
+              <button className="btn-sm btn-secondary" onClick={onMcpStop} disabled={!mcpStatus?.running}>{t.mcpStop}</button>
+              <button className="btn-sm btn-secondary" onClick={onMcpRefresh}>{t.mcpRefresh}</button>
+            </div>
+            <div style={{ fontSize: "0.75em", color: "var(--muted)" }}>{t.mcpHint}</div>
+          </div>
         </div>
       </div>
     </div>

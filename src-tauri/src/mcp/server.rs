@@ -85,16 +85,21 @@ fn handle_connection(stream: &TcpStream, app: &AppHandle, running: &AtomicBool) 
             continue;
         }
 
-        let response = handle_request(&request, app);
-        transport::write_response_tcp(&mut write_stream, &response);
+        if let Some(response) = handle_request(&request, app) {
+            transport::write_response_tcp(&mut write_stream, &response);
+        }
     }
 }
 
-fn handle_request(request: &super::protocol::JsonRpcRequest, app: &AppHandle) -> JsonRpcResponse {
-    match request.method.as_str() {
+/// Returns `None` for JSON-RPC notifications (id absent or null) — per spec, no response.
+fn handle_request(request: &super::protocol::JsonRpcRequest, app: &AppHandle) -> Option<JsonRpcResponse> {
+    let is_notification = matches!(&request.id, None | Some(serde_json::Value::Null));
+
+    let response = match request.method.as_str() {
         "initialize" => handle_initialize(request),
         "notifications/initialized" => {
-            JsonRpcResponse::success(request.id.clone(), json!(null))
+            // Notification — acknowledge silently (no response sent)
+            return None;
         }
         "tools/list" => handle_tools_list(request),
         "tools/call" => handle_tools_call(request, app),
@@ -104,7 +109,13 @@ fn handle_request(request: &super::protocol::JsonRpcRequest, app: &AppHandle) ->
             -32601,
             format!("Method not found: {}", request.method),
         ),
+    };
+
+    // If the client sent a notification (id absent/null), suppress the response
+    if is_notification {
+        return None;
     }
+    Some(response)
 }
 
 fn handle_initialize(request: &super::protocol::JsonRpcRequest) -> JsonRpcResponse {

@@ -1,6 +1,9 @@
+import { useState, useEffect, useCallback } from "react";
 import type { I18nDict } from "../../app/i18n";
 import type { AgentSnapshot } from "../../app/agentSnapshot";
 import { buildAgentPromptFromSnapshot } from "../../app/agentSnapshot";
+import type { McpServerStatus } from "../../types/gdb";
+import { startMcpServer, stopMcpServer, getMcpStatus } from "../../app/tauriApi";
 import { AgentBridgeModal } from "./AgentBridgeModal";
 
 export function AgentBridgeHost({
@@ -34,6 +37,38 @@ export function AgentBridgeHost({
   setProfileMessage: (msg: { type: "error" | "info" | "success"; text: string } | null) => void;
   onClose: () => void;
 }) {
+  const [mcpStatus, setMcpStatus] = useState<McpServerStatus | null>(null);
+  const [mcpPort, setMcpPort] = useState(48731);
+
+  const refreshMcpStatus = useCallback(async () => {
+    try {
+      const s = await getMcpStatus();
+      setMcpStatus(s);
+    } catch {}
+  }, []);
+
+  // Poll MCP status every 5s while modal is open
+  useEffect(() => {
+    if (!agentBridgeOpen) return;
+    refreshMcpStatus();
+    const id = setInterval(refreshMcpStatus, 5000);
+    return () => clearInterval(id);
+  }, [agentBridgeOpen, refreshMcpStatus]);
+
+  const handleMcpStart = useCallback(async () => {
+    try {
+      const s = await startMcpServer(mcpPort);
+      setMcpStatus(s);
+    } catch {}
+  }, [mcpPort]);
+
+  const handleMcpStop = useCallback(async () => {
+    try {
+      const s = await stopMcpServer();
+      setMcpStatus(s);
+    } catch {}
+  }, []);
+
   if (!agentBridgeOpen) return null;
 
   return (
@@ -60,6 +95,12 @@ export function AgentBridgeHost({
         navigator.clipboard.writeText(p);
         setProfileMessage({ type: "success", text: t.agentPromptCopied });
       }}
+      mcpStatus={mcpStatus}
+      mcpPort={mcpPort}
+      onMcpPortChange={setMcpPort}
+      onMcpStart={handleMcpStart}
+      onMcpStop={handleMcpStop}
+      onMcpRefresh={refreshMcpStatus}
     />
   );
 }
