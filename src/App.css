@@ -72,20 +72,22 @@
   --plot-muted: #aa9480;
 }
 
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  overflow: hidden;
+  background: var(--bg);
   font-family: Inter, Avenir, Helvetica, Arial, sans-serif;
   font-size: 14px;
   line-height: 1.5;
   font-weight: 400;
   color: var(--text);
-  background-color: var(--bg);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
-
-* { box-sizing: border-box; }
-body { margin: 0; overflow: hidden; background: var(--bg); }
 
 /* ── App Shell ──────────────────────────────────────────────────────────── */
 

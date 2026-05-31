@@ -1,6 +1,4 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import "./App.css";
@@ -9,9 +7,80 @@ import { WatchTabPanel } from "./components/watch/WatchTabPanel";
 
 // ── Extracted modules ────────────────────────────────────────────────────────
 
-import { CHART_COLORS, DEFAULT_ELF_PATH, MAX_LOG_LINES } from "./app/constants";
+import { CHART_COLORS, DEFAULT_ELF_PATH, MAX_LOG_LINES, OCD_NOISE_PATTERNS, DEVICE_PROFILES } from "./app/constants";
 import { i18n } from "./app/i18n";
 import type { I18nDict } from "./app/i18n";
+import {
+  formatSerialRxForTerminal, formatStreamDisplayValue,
+  decodeOctolinkFrames, throttleCrcLog, decodeLineKVPairs, decodeJsonLinesPairs,
+  DEFAULT_DECODER_METRICS, type DecoderMetrics,
+} from "./app/serialDecoders";
+import {
+  buildSerialTxBytes, createTerminalLine,
+  copySerialTerminalText, saveSerialTerminalText,
+  buildDemoSerialEvents, getStreamValueByExpression as getStreamValueByExpr,
+  computeStreamLastValue, buildStreamHistoryPatches, estimateStreamHz,
+  buildNextStreamVariable, buildClearedStreamMetadata,
+} from "./app/serialHandlers";
+import {
+  getDefaultWidgetSize, clampWidgetLayout,
+  createDefaultDashboard, cloneCanvas, getWidgetTitle,
+} from "./app/dashboardUtils";
+import {
+  inferValueTypeFromExpression as inferValueTypeFromExprPure,
+  makeWidgetBinding as makeWidgetBindingPure,
+  normalizeWidgetBindings as normalizeWidgetBindingsPure,
+  getLatestWatchValue as getLatestWatchValuePure,
+  makeExpressionDragPayload as makeExpressionDragPayloadPure,
+  parseExpressionDragPayload as parseExpressionDragPayloadPure,
+  rectsIntersect,
+  getWidgetBindingSummary as getWidgetBindingSummaryPure,
+  type ExpressionDragPayload,
+} from "./app/dashboardBindingHelpers";
+import {
+  sanitizeFileName, ensureProfileExtension, validateProfile,
+  createDefaultWorkspace, coerceLeftTab, parseWatchNumericValue,
+  DEFAULT_WORKSPACE_LAYOUT, LAYOUT_PRESETS,
+  GROUP_ICONS, groupCommandActions,
+} from "./app/workspaceUtils";
+import type { LeftWorkbenchTab, WorkspaceLayout, LayoutPreset } from "./app/workspaceUtils";
+import {
+  isInvalidVariableNode, findNodeById, getVariableNodeSourceKey,
+  updateNodeInTree, collectDrawableLeaves,
+  inferProjectRootFromSourceKeys, buildSourceFileTree, mergeVariableResults,
+  guessValueTypeFromSymbol, getVariableSymbolSourceKey,
+  normalizeSourceKey, uniqueSourceKeys, filterVariableTree,
+  groupVariableTreeBySource, buildSourceFilesList,
+} from "./app/variableUtils";
+import type { SymbolCacheFile } from "./app/variableUtils";
+import { buildOpenOcdConfig as buildOpenOcdConfigHelper, previewCommand as previewCommandHelper } from "./app/openocdHelpers";
+import { computeWatchStats, getWatchGroupName as getWatchGroupNameHelper, buildWatchHistoryCsv as buildWatchHistoryCsvHelper } from "./app/watchHelpers";
+import { buildAgentSnapshot as buildAgentSnapshotPure, buildAgentPromptFromSnapshot } from "./app/agentSnapshot";
+import type { AgentSnapshot } from "./app/agentSnapshot";
+import { isEditableTarget, normalizeKeyCombo, formatShortcut } from "./app/keyboardHelpers";
+import { buildCommandActions, type CommandActionsState, type CommandActionsCallbacks } from "./app/commandActions";
+import { resolveOfflineGdbPath, resolveOfflineNmPath } from "./app/toolPathHelpers";
+import { buildProfileFromParams } from "./app/profileHelpers";
+import { buildWorkspaceFromParams, applyWorkspaceToState, type SymbolLoadSource } from "./app/workspaceHelpers";
+import { buildSessionFromParams, type OctoLinkSession } from "./app/sessionHelpers";
+import { readSymbolCache, writeSymbolCache, getValidSymbolCache, updateSymbolCache } from "./app/symbolCacheHelpers";
+import {
+  readTextFile, writeTextFile, getFileFingerprint,
+  listElfSymbols, offlineGdbListVariables, offlineNmListVariables,
+  offlineGdbQueryType, gdbQueryType, gdbListGlobalVariables,
+  offlineGdbExpandExpression, gdbExpandExpression,
+  getOpenOcdPresets, getOpenOcdStatus, startOpenOcd as startOpenOcdApi, stopOpenOcd as stopOpenOcdApi, killAllOpenOcdProcesses,
+  startGdb as startGdbApi, connectGdbToOpenOcd, getGdbStatus, stopGdb as stopGdbApi,
+  continueTarget as continueTargetApi, interruptTarget as interruptTargetApi,
+  resetHaltTarget as resetHaltTargetApi, resetRunTarget as resetRunTargetApi,
+  configureGdbDisplayWatch, pollGdbDisplay, watchPoll,
+  writeGdbVariable, evaluateExpression, readMemoryU32, readMemoryBytes,
+  monitorMdw, sendGdbMiCommand,
+  listSerialPorts, openSerial as openSerialApi, closeSerial as closeSerialApi,
+  getSerialStatus, writeSerial,
+  getBackendStatus, checkToolchain as checkToolchainApi,
+  windowMinimize, windowToggleMaximize, windowClose, safeListen,
+} from "./app/tauriApi";
 
 // ── Types (extracted to src/types/) ──────────────────────────────────────────
 
@@ -20,21 +89,16 @@ import type {
   ToolStatus,
   OpenOcdConfig,
   DisplayWatchItem,
-  DisplayWatchConfigResult,
-  DisplayPollResult,
   OpenOcdPreset,
   OpenOcdStatus,
   OpenOcdLogEvent,
   GdbStatus,
   GdbLogEvent,
-  GdbCommandResult,
   ConnectGdbResult,
   EvaluateExpressionResult,
-  WriteGdbVariableResult,
   ReadMemoryBytesResult,
   OpenOcdMonitorResult,
   WatchVariable,
-  WatchPollResult,
   WatchMode,
 } from "./types/gdb";
 import type {
@@ -46,10 +110,8 @@ import type {
   SerialTerminalLine,
   StreamVariable,
   StreamSamplePoint,
-  DecoderMetrics,
 } from "./types/serial";
 import type {
-  WatchSamplePoint,
   WatchHistoryMap,
   SessionMarker,
   CsvExportMode,
@@ -72,18 +134,15 @@ import type {
 } from "./types/workspace";
 import type {
   ElfSymbol,
-  ListElfSymbolsResult,
   GdbTypeInfo,
-  GdbVariableSymbol,
   GdbListVariablesResult,
   GdbExpandExpressionResult,
-  SourceFileTreeNode,
   VariableTreeNode,
 } from "./types/symbols";
 
 // ── Extracted components ────────────────────────────────────────────────────
 
-import { renderDashboardWidget, setBindingResolver } from "./components/dashboard/widgets";
+import { setBindingResolver } from "./components/dashboard/widgets";
 import { WatchSidebarPanel } from "./components/variables/WatchSidebarPanel";
 import type { WatchGroupMode } from "./components/variables/WatchSidebarPanel";
 import { VariablesTabPanel } from "./components/variables/VariablesTabPanel";
@@ -99,9 +158,12 @@ import { CommandPaletteModal, type CommandAction } from "./components/command/Co
 import { DebugSnapshotModal } from "./components/debug/DebugSnapshotModal";
 import { DashboardContextMenu } from "./components/dashboard/DashboardContextMenu";
 import { MultiSelectionInspector } from "./components/dashboard/MultiSelectionInspector";
+import { DashboardCanvasPanel } from "./components/dashboard/DashboardCanvasPanel";
 import { WidgetGalleryPanel, WIDGET_CATALOG } from "./components/dashboard/WidgetGalleryPanel";
+import { CanvasInfoPanel } from "./components/dashboard/CanvasInfoPanel";
 import { WidgetInspectorPanel } from "./components/dashboard/WidgetInspectorPanel";
 import { DeviceConnectionPanel } from "./components/device/DeviceConnectionPanel";
+import { DeviceToolsPanel } from "./components/device/DeviceToolsPanel";
 import { StreamTabPanel } from "./components/stream/StreamTabPanel";
 import { ClassicPlotPanel } from "./components/plot/ClassicPlotPanel";
 import { WatchQuickBar } from "./components/variables/WatchQuickBar";
@@ -145,7 +207,14 @@ function App() {
   }, []);
 
   // ── Window controls (custom titlebar) ────────────────────────────────────
-  const appWindow = useMemo(() => getCurrentWindow(), []);
+  const appWindow = useMemo(() => {
+    try {
+      return getCurrentWindow();
+    } catch (err) {
+      console.warn("[window] tauri window api unavailable", err);
+      return null;
+    }
+  }, []);
 
   const stopWindowButtonEvent = (e: React.SyntheticEvent) => {
     e.preventDefault();
@@ -155,12 +224,13 @@ function App() {
   const handleWindowMinimize = useCallback(async () => {
     console.log("[window] minimize clicked");
     try {
+      if (!appWindow) throw new Error("tauri window unavailable");
       await appWindow.minimize();
       console.log("[window] minimize ok via js api");
     } catch (err) {
       console.warn("[window] minimize js api failed, fallback to rust", err);
       try {
-        await invoke("octolink_window_minimize");
+        await windowMinimize();
         console.log("[window] minimize ok via rust");
       } catch (fallbackErr) {
         console.error("[window] minimize failed", fallbackErr);
@@ -171,12 +241,13 @@ function App() {
   const handleWindowMaximize = useCallback(async () => {
     console.log("[window] toggle maximize clicked");
     try {
+      if (!appWindow) throw new Error("tauri window unavailable");
       await appWindow.toggleMaximize();
       console.log("[window] toggle maximize ok via js api");
     } catch (err) {
       console.warn("[window] toggle maximize js api failed, fallback to rust", err);
       try {
-        await invoke("octolink_window_toggle_maximize");
+        await windowToggleMaximize();
         console.log("[window] toggle maximize ok via rust");
       } catch (fallbackErr) {
         console.error("[window] toggle maximize failed", fallbackErr);
@@ -187,12 +258,13 @@ function App() {
   const handleWindowClose = useCallback(async () => {
     console.log("[window] close clicked");
     try {
+      if (!appWindow) throw new Error("tauri window unavailable");
       await appWindow.close();
       console.log("[window] close ok via js api");
     } catch (err) {
       console.warn("[window] close js api failed, fallback to rust", err);
       try {
-        await invoke("octolink_window_close");
+        await windowClose();
         console.log("[window] close ok via rust");
       } catch (fallbackErr) {
         console.error("[window] close failed", fallbackErr);
@@ -215,13 +287,6 @@ function App() {
   const [connectStep, setConnectStep] = useState("");
   const [connectError, setConnectError] = useState("");
   const [deviceProfile, setDeviceProfile] = useState(() => localStorage.getItem("octolink.deviceProfile") || "horco_cmsis_dap_wireless");
-
-  const DEVICE_PROFILES: Record<string, { label: string; ocdMode: "custom" | "split"; interfaceCfg?: string; targetCfg?: string; adapterSpeed?: string; cfgFile?: string }> = {
-    horco_cmsis_dap_wireless: { label: "Horco CMSIS-DAP Wireless / STM32H7", ocdMode: "custom", cfgFile: "rm_dap_wireless.cfg" },
-    cmsis_dap: { label: "CMSIS-DAP / STM32H7", ocdMode: "split", interfaceCfg: "cmsis-dap.cfg", targetCfg: "stm32h7x.cfg", adapterSpeed: "10000" },
-    stlink: { label: "ST-Link / STM32H7", ocdMode: "split", interfaceCfg: "stlink.cfg", targetCfg: "stm32h7x.cfg", adapterSpeed: "8000" },
-    jlink: { label: "J-Link / STM32H7", ocdMode: "split", interfaceCfg: "jlink.cfg", targetCfg: "stm32h7x.cfg", adapterSpeed: "12000" },
-  };
 
   // ── Profile state ─────────────────────────────────────────────────────────
   const [currentProfilePath, setCurrentProfilePath] = useState<string | null>(() => localStorage.getItem("octolink.currentProfilePath"));
@@ -253,140 +318,24 @@ function App() {
   // ── Profile helpers ─────────────────────────────────────────────────────
 
   function buildProfileFromCurrentState(name?: string): OctoLinkProfile {
-    return {
-      schemaVersion: 1,
+    return buildProfileFromParams({
       name: name ?? currentProfileName,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      paths: { elfPath, gdbExePath, toolchainBinDir },
-      openocd: {
-        mode: ocdMode, executablePath: ocdExePath, scriptsDir: ocdScriptsDir,
-        cfgFile: ocdCfgFile, interfaceCfg, targetCfg, adapterSpeed,
-        extraCommands: ocdExtraCommands, disableTelnetTcl, deviceProfile,
-      },
-      watch: {
-        mode: watchMode, intervalMs: watchInterval,
-        variables: watchVars.map((v, i) => {
-          const cfg = getPlotConfigForVar(v, i);
-          return {
-            expression: v.expression, valueType: v.value_type,
-            plotVisible: cfg.visible,
-            color: cfg.color, lineWidth: cfg.lineWidth,
-            yMode: cfg.yMode, yMin: cfg.yMin, yMax: cfg.yMax, yScale: cfg.yScale,
-          };
-        }),
-      },
-      plot: { windowSec: chartWindowSec, yZoom: chartYZoom, autoScaleY, yScaleMode: plotYScaleMode, xMode: plotXMode, xZoom: plotXZoom },
-      ui: { language, showLogs, logTab: logTab as "gdb"|"openocd" },
-    };
-  }
-
-  function sanitizeFileName(name: string): string {
-    return name.replace(/[\\/:*?"<>|]/g, "_").replace(/\s+/g, " ").trim();
-  }
-
-  function ensureProfileExtension(path: string): string {
-    const lower = path.toLowerCase();
-    if (lower.endsWith(".octolink.json") || lower.endsWith(".json")) return path;
-    return `${path}.octolink.json`;
-  }
-
-  function escapeCsvCell(value: unknown): string {
-    const s = String(value ?? "");
-    if (/[",\n\r]/.test(s)) {
-      return `"${s.replace(/"/g, '""')}"`;
-    }
-    return s;
+      elfPath, gdbExePath, toolchainBinDir,
+      ocdMode, ocdExePath, ocdScriptsDir, ocdCfgFile, interfaceCfg, targetCfg, adapterSpeed,
+      ocdExtraCommands, disableTelnetTcl, deviceProfile,
+      watchMode, watchInterval, watchVars,
+      plotChannelConfig, chartVisibleIds,
+      chartWindowSec, chartYZoom, autoScaleY, plotYScaleMode, plotXMode, plotXZoom,
+      language, showLogs, logTab: logTab as "gdb"|"openocd",
+    });
   }
 
   function buildWatchHistoryCsv(mode: CsvExportMode = "wide"): string {
-    const markerList = sessionMarkers;
-    function markerAt(ts: number): string {
-      const hits = markerList.filter((m) => Math.abs(m.t - ts) < 1000);
-      return hits.map((m) => m.label).join(";");
-    }
-
-    if (mode === "long") {
-      const points: { t: number; expr: string; value: number; source: string; raw: string; sessionId?: number }[] = [];
-      for (const v of watchVars) {
-        for (const p of watchHistoryRef.current[v.id] ?? []) {
-          if (Number.isFinite(p.value)) points.push({ t: p.t, expr: v.expression, value: p.value, source: "gdb", raw: p.raw, sessionId: p.sessionId });
-        }
-      }
-      const sVars = Object.values(streamVariables);
-      for (const sv of sVars) {
-        for (const p of streamHistoryRef.current[sv.key] ?? []) {
-          if (Number.isFinite(p.value)) points.push({ t: p.t, expr: sv.displayName ?? sv.name, value: p.value, source: p.source, raw: p.raw });
-        }
-      }
-      points.sort((a, b) => a.t - b.t);
-      if (points.length === 0) return "";
-      const t0 = points[0].t;
-      const header = ["timestamp_ms", "relative_time_s", "expression", "value", "source", "raw", "sessionId", "marker"];
-      const lines = [header.join(",")];
-      for (const p of points) {
-        lines.push([
-          String(p.t), ((p.t - t0) / 1000).toFixed(6),
-          escapeCsvCell(p.expr), String(p.value),
-          p.source, escapeCsvCell(p.raw),
-          p.sessionId != null ? String(p.sessionId) : "",
-          escapeCsvCell(markerAt(p.t)),
-        ].join(","));
-      }
-      return lines.join("\n");
-    }
-
-    // wide mode
-    const activeWatches = watchVars.filter((v) => (watchHistoryRef.current[v.id] ?? []).length > 0);
-    const sVars = Object.values(streamVariables).filter((sv) => (streamHistoryRef.current[sv.key] ?? []).length > 0);
-    if (activeWatches.length === 0 && sVars.length === 0) return "";
-
-    const CSV_BUCKET_MS = 10;
-    const rowsByBucket = new Map<number, { timestamp: number; wVals: Record<string, number>; wRaw: Record<string, string>; sVals: Record<string, number>; sRaw: Record<string, string> }>();
-
-    for (const v of activeWatches) {
-      for (const p of watchHistoryRef.current[v.id] ?? []) {
-        if (!Number.isFinite(p.value)) continue;
-        const bucket = Math.round(p.t / CSV_BUCKET_MS) * CSV_BUCKET_MS;
-        let row = rowsByBucket.get(bucket);
-        if (!row) { row = { timestamp: p.t, wVals: {}, wRaw: {}, sVals: {}, sRaw: {} }; rowsByBucket.set(bucket, row); }
-        row.timestamp = Math.min(row.timestamp, p.t);
-        row.wVals[v.id] = p.value;
-        row.wRaw[v.id] = p.raw;
-      }
-    }
-    for (const sv of sVars) {
-      for (const p of streamHistoryRef.current[sv.key] ?? []) {
-        if (!Number.isFinite(p.value)) continue;
-        const bucket = Math.round(p.t / CSV_BUCKET_MS) * CSV_BUCKET_MS;
-        let row = rowsByBucket.get(bucket);
-        if (!row) { row = { timestamp: p.t, wVals: {}, wRaw: {}, sVals: {}, sRaw: {} }; rowsByBucket.set(bucket, row); }
-        row.timestamp = Math.min(row.timestamp, p.t);
-        row.sVals[sv.key] = p.value;
-        row.sRaw[sv.key] = p.raw;
-      }
-    }
-
-    const rows = Array.from(rowsByBucket.values()).sort((a, b) => a.timestamp - b.timestamp);
-    if (rows.length === 0) return "";
-    const t0 = rows[0].timestamp;
-    const header = ["timestamp_ms", "relative_time_s", "marker"];
-    for (const v of activeWatches) { header.push(escapeCsvCell(v.expression), "raw"); }
-    for (const sv of sVars) { header.push(escapeCsvCell(sv.displayName ?? sv.name), "raw"); }
-    const lines = [header.join(",")];
-    for (const row of rows) {
-      const cols = [String(row.timestamp), ((row.timestamp - t0) / 1000).toFixed(6), escapeCsvCell(markerAt(row.timestamp))];
-      for (const v of activeWatches) {
-        const val = row.wVals[v.id];
-        cols.push(Number.isFinite(val) ? String(val) : "", escapeCsvCell(row.wRaw[v.id] ?? ""));
-      }
-      for (const sv of sVars) {
-        const val = row.sVals[sv.key];
-        cols.push(Number.isFinite(val) ? String(val) : "", escapeCsvCell(row.sRaw[sv.key] ?? ""));
-      }
-      lines.push(cols.join(","));
-    }
-    return lines.join("\n");
+    return buildWatchHistoryCsvHelper({
+      watchVars, watchHistory: watchHistoryRef.current,
+      streamVariables, streamHistory: streamHistoryRef.current,
+      sessionMarkers, mode,
+    });
   }
 
   function applyProfile(profile: OctoLinkProfile) {
@@ -457,70 +406,6 @@ function App() {
     setTimeout(() => { applyingProfileRef.current = false; }, 0);
   }
 
-  function validateProfile(input: unknown): OctoLinkProfile {
-    if (typeof input !== "object" || input === null) throw new Error("Not a valid profile file");
-    const p = input as Record<string, unknown>;
-    if (p.schemaVersion !== undefined && typeof p.schemaVersion !== "number") throw new Error("Invalid schemaVersion");
-    const sv = (p.schemaVersion as number) ?? 1;
-    if (sv > 1) throw new Error(`Profile schema version ${sv} is not supported`);
-    const name = typeof p.name === "string" ? p.name : "Imported Profile";
-    const now = new Date().toISOString();
-    const paths = (p.paths as Record<string, unknown>) || {};
-    const openocd = (p.openocd as Record<string, unknown>) || {};
-    const watch = (p.watch as Record<string, unknown>) || {};
-    const plot = (p.plot as Record<string, unknown>) || {};
-    const ui = (p.ui as Record<string, unknown>) || {};
-    const vars = Array.isArray(watch.variables) ? watch.variables : [];
-    return {
-      schemaVersion: 1, name,
-      createdAt: typeof p.createdAt === "string" ? p.createdAt : now,
-      updatedAt: typeof p.updatedAt === "string" ? p.updatedAt : now,
-      paths: {
-        elfPath: typeof paths.elfPath === "string" ? paths.elfPath : "",
-        gdbExePath: typeof paths.gdbExePath === "string" ? paths.gdbExePath : "arm-none-eabi-gdb",
-        toolchainBinDir: typeof paths.toolchainBinDir === "string" ? paths.toolchainBinDir : "",
-      },
-      openocd: {
-        mode: openocd.mode === "split" ? "split" : "custom",
-        executablePath: typeof openocd.executablePath === "string" ? openocd.executablePath : "",
-        scriptsDir: typeof openocd.scriptsDir === "string" ? openocd.scriptsDir : "",
-        cfgFile: typeof openocd.cfgFile === "string" ? openocd.cfgFile : "",
-        interfaceCfg: typeof openocd.interfaceCfg === "string" ? openocd.interfaceCfg : "cmsis-dap.cfg",
-        targetCfg: typeof openocd.targetCfg === "string" ? openocd.targetCfg : "stm32h7x.cfg",
-        adapterSpeed: typeof openocd.adapterSpeed === "string" ? openocd.adapterSpeed : "10000",
-        extraCommands: typeof openocd.extraCommands === "string" ? openocd.extraCommands : "",
-        disableTelnetTcl: typeof openocd.disableTelnetTcl === "boolean" ? openocd.disableTelnetTcl : true,
-        deviceProfile: typeof openocd.deviceProfile === "string" ? openocd.deviceProfile : "horco_cmsis_dap_wireless",
-      },
-      watch: {
-        mode: typeof watch.mode === "string" ? watch.mode as WatchMode : "gdb_display_poll",
-        intervalMs: typeof watch.intervalMs === "number" ? watch.intervalMs : 500,
-        variables: vars.map((v: unknown) => {
-          const vv = v as Record<string, unknown>;
-          return {
-            expression: typeof vv.expression === "string" ? vv.expression : "",
-            valueType: typeof vv.valueType === "string" ? vv.valueType as WatchVariable["value_type"] : "u32",
-            plotVisible: typeof vv.plotVisible === "boolean" ? vv.plotVisible : true,
-          };
-        }).filter((v: { expression: string }) => v.expression),
-      },
-      plot: {
-        windowSec: typeof plot.windowSec === "number" ? plot.windowSec : 10,
-        yZoom: typeof plot.yZoom === "number" ? plot.yZoom : 1,
-        autoScaleY: typeof plot.autoScaleY === "boolean" ? plot.autoScaleY : true,
-        yScaleMode: (["global", "per_channel", "stacked"] as PlotYScaleMode[]).includes(plot.yScaleMode as PlotYScaleMode) ? plot.yScaleMode as PlotYScaleMode : "stacked",
-        xMode: (["auto_fit", "rolling", "full_history"] as PlotXMode[]).includes(plot.xMode as PlotXMode) ? plot.xMode as PlotXMode : "auto_fit",
-        xZoom: typeof plot.xZoom === "number" ? plot.xZoom : 1,
-        xPan: typeof plot.xPan === "number" ? plot.xPan : 1,
-      },
-      ui: {
-        language: ui.language === "en" ? "en" : "zh",
-        showLogs: typeof ui.showLogs === "boolean" ? ui.showLogs : false,
-        logTab: ui.logTab === "openocd" ? "openocd" : "gdb",
-      },
-    };
-  }
-
   // ── File menu actions ──────────────────────────────────────────────────
 
   function addRecentProfile(path: string, name: string) {
@@ -553,7 +438,7 @@ function App() {
       }) as string | string[] | null;
       const filePath = typeof selected === "string" ? selected : Array.isArray(selected) ? selected[0] : null;
       if (!filePath) return;
-      const contents = await invoke<string>("read_text_file", { path: filePath });
+      const contents = await readTextFile(filePath);
       const parsed = JSON.parse(contents);
       const profile = validateProfile(parsed);
       applyProfile(profile);
@@ -571,7 +456,7 @@ function App() {
     if (currentProfilePath) {
       try {
         const profile = buildProfileFromCurrentState();
-        await invoke("write_text_file", { path: currentProfilePath, contents: JSON.stringify(profile, null, 2) });
+        await writeTextFile(currentProfilePath, JSON.stringify(profile, null, 2));
         setProfileDirty(false);
         addRecentProfile(currentProfilePath, profile.name);
         setProfileMessage({ type: "success", text: t.profileSaved });
@@ -596,7 +481,7 @@ function App() {
       if (!selectedPath) return;
       const finalPath = ensureProfileExtension(selectedPath);
       const profile = buildProfileFromCurrentState();
-      await invoke("write_text_file", { path: finalPath, contents: JSON.stringify(profile, null, 2) });
+      await writeTextFile(finalPath, JSON.stringify(profile, null, 2));
       setCurrentProfilePath(finalPath);
       setCurrentProfileName(profile.name);
       addRecentProfile(finalPath, profile.name);
@@ -625,7 +510,7 @@ function App() {
       });
       if (!selectedPath) return;
       const finalPath = selectedPath.toLowerCase().endsWith(".csv") ? selectedPath : `${selectedPath}.csv`;
-      await invoke("write_text_file", { path: finalPath, contents: csv });
+      await writeTextFile(finalPath, csv);
       setProfileMessage({ type: "success", text: t.csvExported });
       pushToast("success", t.csvExported, finalPath);
     } catch (e) {
@@ -694,24 +579,7 @@ function App() {
   useEffect(() => { localStorage.setItem("octolink.deviceProfile", deviceProfile); }, [deviceProfile]);
 
   // ── Offline toolchain path resolution ──────────────────────────────
-  function isExplicitToolPath(p: string): boolean { const s = p.trim(); if (!s) return false; if (s.includes("\\") || s.includes("/")) return true; if (/^[A-Za-z]:/.test(s)) return true; return false; }
-  function joinToolPath(dir: string, exeName: string): string { const d = dir.trim(); if (!d) return exeName; const sep = d.includes("\\") ? "\\" : "/"; return `${d.replace(/[\\/]+$/, "")}${sep}${exeName}`; }
-  function platformExeName(base: string): string { const isWin = typeof navigator !== "undefined" && /win/i.test(navigator.platform || navigator.userAgent || ""); if (isWin && !base.endsWith(".exe")) return `${base}.exe`; return base; }
-  function resolveOfflineGdbPath(): string | null {
-    const gdb = gdbExePath.trim();
-    if (gdb && isExplicitToolPath(gdb)) return gdb;
-    if (toolchainBinDir.trim()) return joinToolPath(toolchainBinDir, platformExeName("arm-none-eabi-gdb"));
-    return gdb || "arm-none-eabi-gdb";
-  }
-  function resolveOfflineNmPath(): string | null {
-    if (toolchainBinDir.trim()) return joinToolPath(toolchainBinDir, platformExeName("arm-none-eabi-nm"));
-    const gdb = gdbExePath.trim();
-    if (gdb && isExplicitToolPath(gdb)) {
-      const idx = Math.max(gdb.lastIndexOf("\\"), gdb.lastIndexOf("/"));
-      if (idx >= 0) return `${gdb.slice(0, idx + 1)}${platformExeName("arm-none-eabi-nm")}`;
-    }
-    return "arm-none-eabi-nm";
-  }
+  // (isExplicitToolPath, joinToolPath, platformExeName, resolveOfflineGdbPath, resolveOfflineNmPath extracted to src/app/toolPathHelpers.ts)
 
   // ── File picker helpers ──────────────────────────────────────────────────
   async function pickFile(setter: (v: string) => void, filters?: { name: string; extensions: string[] }[]) {
@@ -848,12 +716,84 @@ function App() {
   const [currentWorkspacePath, setCurrentWorkspacePath] = useState<string|null>(() => localStorage.getItem("octolink.currentWorkspacePath") || null);
   const [workspaceDirty, setWorkspaceDirty] = useState(false);
   const [recentWorkspaces, setRecentWorkspaces] = useState<Array<{path:string;name:string;updatedAt:string}>>(() => { try { return JSON.parse(localStorage.getItem("octolink.recentWorkspaces")||"[]"); } catch { return []; } });
-  function buildWorkspaceFromState(): OctoLinkWorkspace { return { kind:"octolink.workspace",schemaVersion:1,name:workspaceName,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),paths:{elfPath,gdbExePath,toolchainBinDir,openocdExePath:ocdExePath,openocdScriptsDir:ocdScriptsDir},openocd:{mode:ocdMode,cfgFile:ocdCfgFile,interfaceCfg,targetCfg,adapterSpeed,extraCommands:ocdExtraCommands,disableTelnetTcl,deviceProfile},watch:{mode:watchMode,intervalMs:watchInterval,variables:watchVars.map(v=>({expression:v.expression,valueType:v.value_type,enabled:v.enabled,plotVisible:chartVisibleIds[v.id]===true,color:plotChannelConfig[v.id]?.color,lineWidth:plotChannelConfig[v.id]?.lineWidth,yMode:plotChannelConfig[v.id]?.yMode,yMin:plotChannelConfig[v.id]?.yMin,yMax:plotChannelConfig[v.id]?.yMax,yScale:plotChannelConfig[v.id]?.yScale}))},plot:{windowSec:chartWindowSec,yZoom:chartYZoom,autoScaleY,yScaleMode:plotYScaleMode,xMode:plotXMode,xZoom:plotXZoom,xPan:plotXPan},dashboard:dashboardCanvas,stream:{serial:{portName:serialPortName,baudRate:serialBaudRate,dataBits:serialDataBits,stopBits:serialStopBits,parity:serialParity,flowControl:serialFlowControl,decoderMode:serialDecoderMode,terminalViewMode:serialTerminalViewMode,appendNewline:serialAppendNewline},variables:Object.values(streamLatestRef.current).map(sv=>({key:sv.key,varId:sv.varId,name:sv.name,displayName:sv.displayName,valueType:sv.valueType,unit:sv.unit,shape:sv.shape}))},symbols:{elfPath,loadSource:symbolLoadSource,loadMessage:symbolLoadMessage,cacheStats:symbolCacheStats,variables:symbolCacheRef.current?.variables,sourceFiles:symbolCacheRef.current?.sourceFiles,typeInfoByExpression:symbolCacheRef.current?.typeInfoByExpression,expandedByExpression:symbolCacheRef.current?.expandedByExpression,ui:{selectedSourceFile,variableSearch,expandedVariableIds,selectedVariableNodeId,collapsedVariableFileGroups,collapsedSourceDirs,symbolSearch,includeFunctions,symbolTypeFilter},recent:{recentWatchExpressions,recentAddedExpressions}},ui:{language,showLogs,logTab,activeLeftTab,dashboardMode,leftPanelWidth:workspaceLayout.leftWidth,rightPanelWidth:workspaceLayout.rightWidth,consoleHeight:workspaceLayout.consoleHeight} }; }
-  async function writeWorkspaceToPath(path:string,ws:OctoLinkWorkspace){await invoke("write_text_file",{path,contents:JSON.stringify(ws,null,2)});setWorkspaceDirty(false);addRecentWorkspace(path,ws.name);}
-  function createDefaultWorkspace():OctoLinkWorkspace{return{kind:"octolink.workspace",schemaVersion:1,name:"Untitled Workspace",createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),paths:{elfPath:"",gdbExePath:"",toolchainBinDir:"",openocdExePath:"",openocdScriptsDir:""},openocd:{mode:"split",cfgFile:"",interfaceCfg:"cmsis-dap.cfg",targetCfg:"stm32h7x.cfg",adapterSpeed:"10000",extraCommands:"",disableTelnetTcl:false,deviceProfile:"stm32h743"},watch:{mode:"gdb_display_poll",intervalMs:500,variables:[]},plot:{windowSec:10,yZoom:1,autoScaleY:true,yScaleMode:"stacked",xMode:"auto_fit",xZoom:1},dashboard:createDefaultDashboard(),ui:{language:"zh",showLogs:true,logTab:"gdb"}};}
+  function buildWorkspaceFromState(): OctoLinkWorkspace {
+    return buildWorkspaceFromParams({
+      name: workspaceName,
+      elfPath, gdbExePath, toolchainBinDir,
+      ocdExePath, ocdScriptsDir,
+      ocdMode, ocdCfgFile, interfaceCfg, targetCfg, adapterSpeed,
+      ocdExtraCommands, disableTelnetTcl, deviceProfile,
+      watchMode, watchInterval, watchVars,
+      chartVisibleIds, plotChannelConfig,
+      chartWindowSec, chartYZoom, autoScaleY, plotYScaleMode, plotXMode, plotXZoom, plotXPan,
+      dashboardCanvas,
+      serialPortName, serialBaudRate, serialDataBits, serialStopBits, serialParity, serialFlowControl,
+      serialDecoderMode, serialTerminalViewMode, serialAppendNewline,
+      streamLatest: streamLatestRef.current,
+      symbolLoadSource, symbolLoadMessage, symbolCacheStats,
+      symbolCacheVariables: symbolCacheRef.current?.variables,
+      symbolCacheSourceFiles: symbolCacheRef.current?.sourceFiles,
+      symbolCacheTypeInfo: symbolCacheRef.current?.typeInfoByExpression,
+      symbolCacheExpanded: symbolCacheRef.current?.expandedByExpression,
+      selectedSourceFile, variableSearch, expandedVariableIds, selectedVariableNodeId,
+      collapsedVariableFileGroups, collapsedSourceDirs,
+      symbolSearch, includeFunctions, symbolTypeFilter,
+      recentWatchExpressions, recentAddedExpressions,
+      language, showLogs, logTab, activeLeftTab, dashboardMode, workspaceLayout,
+    });
+  }
+  async function writeWorkspaceToPath(path:string,ws:OctoLinkWorkspace){await writeTextFile(path,JSON.stringify(ws,null,2));setWorkspaceDirty(false);addRecentWorkspace(path,ws.name);}
   async function saveWorkspace(){if(!currentWorkspacePath){await saveWorkspaceAs();return;}const ws=buildWorkspaceFromState();await writeWorkspaceToPath(currentWorkspacePath,ws);setProfileMessage({type:"success",text:language==="zh"?"工作区已保存":"Workspace saved"});pushToast("success",language==="zh"?"工作区已保存":"Workspace saved",ws.name);}
   async function saveWorkspaceAs(){try{const ws=buildWorkspaceFromState();const dn=`${sanitizeFileName(ws.name)}.octolink.json`;const sp=await save({title:language==="zh"?"工作区另存为":"Save Workspace As",defaultPath:dn,filters:[{name:"OctoLink Workspace",extensions:["octolink.json"]}]})as string|null;if(!sp)return;await writeWorkspaceToPath(sp,ws);setCurrentWorkspacePath(sp);localStorage.setItem("octolink.currentWorkspacePath",sp);setProfileMessage({type:"success",text:language==="zh"?"工作区已保存":"Workspace saved"});}catch(e){setProfileMessage({type:"error",text:String(e)});}}
-  async function openWorkspace(){try{const sp=await open({title:language==="zh"?"打开工作区":"Open Workspace",filters:[{name:"OctoLink Workspace",extensions:["octolink.json","json"]}]})as string|null;if(!sp)return;const text=await invoke<string>("read_text_file",{path:sp});const parsed=JSON.parse(text);if(parsed?.kind==="octolink.workspace"){applyingWorkspaceRef.current=true;const ws=parsed as OctoLinkWorkspace;setWorkspaceName(ws.name||"Imported");if(ws.paths){setElfPath(ws.paths.elfPath||"");setGdbExePath(ws.paths.gdbExePath||"");setToolchainBinDir(ws.paths.toolchainBinDir||"");setOcdExePath(ws.paths.openocdExePath||"");setOcdScriptsDir(ws.paths.openocdScriptsDir||"");}if(ws.openocd){const o=ws.openocd;setOcdMode((o.mode as "custom"|"split")||"split");setOcdCfgFile(o.cfgFile||"");setInterfaceCfg(o.interfaceCfg||"cmsis-dap.cfg");setTargetCfg(o.targetCfg||"stm32h7x.cfg");setAdapterSpeed(o.adapterSpeed||"10000");setOcdExtraCommands(o.extraCommands||"");setDisableTelnetTcl(o.disableTelnetTcl||false);setDeviceProfile(o.deviceProfile||"");}if(ws.watch){setWatchMode(ws.watch.mode as WatchMode||"gdb_display_poll");setWatchInterval(ws.watch.intervalMs||500);if(ws.watch.variables&&ws.watch.variables.length>0){const newVars:WatchVariable[]=[];const newVis:Record<string,boolean>={};const newConf:Record<string,PlotChannelConfig>={};ws.watch.variables.forEach((vw:any,i:number)=>{const nid=Date.now().toString(36)+Math.random().toString(36).slice(2,6)+i;newVars.push({id:nid,expression:vw.expression,value_type:(vw.valueType as WatchVariable["value_type"])||"u32",enabled:vw.enabled!==false,success_count:0,error_count:0});newVis[nid]=vw.plotVisible!==false;newConf[nid]={visible:vw.plotVisible!==false,color:vw.color||CHART_COLORS[i%CHART_COLORS.length],lineWidth:vw.lineWidth||1.5,yMode:vw.yMode||"auto",yMin:vw.yMin,yMax:vw.yMax,yScale:vw.yScale||1};});setWatchVars(newVars);setChartVisibleIds(newVis);setPlotChannelConfig(newConf);}}if(ws.plot){setChartWindowSec(ws.plot.windowSec||10);setChartYZoom(ws.plot.yZoom||1);setAutoScaleY(ws.plot.autoScaleY!==false);if(ws.plot.yScaleMode)setPlotYScaleMode(ws.plot.yScaleMode as PlotYScaleMode);if(ws.plot.xMode)setPlotXMode(ws.plot.xMode as PlotXMode);if(typeof ws.plot.xZoom==="number")setPlotXZoom(ws.plot.xZoom);setChartVersion(v=>v+1);}if(ws.dashboard){setDashboardCanvas(ws.dashboard);setDashboardUndoStack([]);setDashboardRedoStack([]);}if(ws.ui){if(ws.ui.language)setLanguage(ws.ui.language);if(typeof ws.ui.showLogs==="boolean")setShowLogs(ws.ui.showLogs);if(ws.ui.logTab)setLogTab(ws.ui.logTab as "gdb"|"openocd");if(ws.ui.activeLeftTab)setActiveLeftTab(coerceLeftTab(ws.ui.activeLeftTab));if(ws.ui.dashboardMode)setDashboardMode(ws.ui.dashboardMode as "classic"|"dashboard");if(typeof ws.ui.leftPanelWidth==="number"&&typeof ws.ui.rightPanelWidth==="number"&&typeof ws.ui.consoleHeight==="number"){setWorkspaceLayout({leftWidth:ws.ui.leftPanelWidth,rightWidth:ws.ui.rightPanelWidth,consoleHeight:ws.ui.consoleHeight});}}if(ws.symbols){const sy=ws.symbols;if(sy.loadSource)setSymbolLoadSource(sy.loadSource as SymbolLoadSource);if(sy.loadMessage)setSymbolLoadMessage(sy.loadMessage);if(sy.cacheStats)setSymbolCacheStats(sy.cacheStats);if(sy.variables||sy.sourceFiles||sy.typeInfoByExpression||sy.expandedByExpression){symbolCacheRef.current={kind:"octolink.symbol-cache",schemaVersion:1,elfPath:sy.elfPath||ws.paths?.elfPath||"",elfFingerprint:{size:0,modifiedMs:0},createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),source:"workspace",variables:sy.variables||[],sourceFiles:sy.sourceFiles||[],typeInfoByExpression:sy.typeInfoByExpression,expandedByExpression:sy.expandedByExpression};if(sy.variables)setSymbolCacheStats(prev=>({...prev,variables:sy.variables!.length}));if(sy.typeInfoByExpression)setSymbolCacheStats(prev=>({...prev,typeInfo:Object.keys(sy.typeInfoByExpression!).length}));if(sy.expandedByExpression)setSymbolCacheStats(prev=>({...prev,expanded:Object.keys(sy.expandedByExpression!).length}));}if(sy.typeInfoByExpression)setSymbolTypeCache(sy.typeInfoByExpression);if(sy.ui){resetVariablePickerViewState();if(sy.ui.expandedVariableIds)setExpandedVariableIds(sy.ui.expandedVariableIds);if(sy.ui.selectedVariableNodeId!==undefined)setSelectedVariableNodeId(sy.ui.selectedVariableNodeId);if(typeof sy.ui.symbolSearch==="string")setSymbolSearch(sy.ui.symbolSearch);if(typeof sy.ui.includeFunctions==="boolean")setIncludeFunctions(sy.ui.includeFunctions);if(sy.ui.symbolTypeFilter)setSymbolTypeFilter(sy.ui.symbolTypeFilter);}if(sy.recent){if(sy.recent.recentWatchExpressions)setRecentWatchExpressions(sy.recent.recentWatchExpressions);if(sy.recent.recentAddedExpressions)setRecentAddedExpressions(sy.recent.recentAddedExpressions);}}if(ws.stream){if(ws.stream.serial){const s=ws.stream.serial;if(s.portName)setSerialPortName(s.portName);if(s.baudRate)setSerialBaudRate(s.baudRate);if(s.dataBits)setSerialDataBits(s.dataBits);if(s.stopBits)setSerialStopBits(s.stopBits);if(s.parity)setSerialParity(s.parity);if(s.flowControl)setSerialFlowControl(s.flowControl);if(s.decoderMode)setSerialDecoderMode(s.decoderMode);if(s.terminalViewMode)setSerialTerminalViewMode(s.terminalViewMode);if(s.appendNewline)setSerialAppendNewline(s.appendNewline);}if(ws.stream.variables){const restored:Record<string,StreamVariable>={};ws.stream.variables.forEach(v=>{restored[v.key]={key:v.key,varId:v.varId,name:v.name,displayName:v.displayName??v.name,valueType:v.valueType||"float",source:"serial",unit:v.unit,shape:v.shape,lastRaw:null,lastValue:null,lastDisplayValue:"—",lastUpdateMs:null,sampleCount:0};});streamLatestRef.current=restored;setStreamVariables(restored);}}setCurrentWorkspacePath(sp);localStorage.setItem("octolink.currentWorkspacePath",sp);setWorkspaceDirty(false);setDashboardUndoStack([]);setDashboardRedoStack([]);setSelectedWidgetId(null);setSelectedWidgetIds([]);addRecentWorkspace(sp,ws.name||"Imported");workspaceLoadedRef.current=true;applyingWorkspaceRef.current=false;setProfileMessage({type:"success",text:language==="zh"?"工作区已加载":"Workspace loaded"});pushToast("success",language==="zh"?"工作区已加载":"Workspace loaded",ws.name||"");}else if(parsed?.kind==="octolink.dashboard"){setDashboardCanvas(parsed as DashboardCanvas);setWorkspaceDirty(true);setProfileMessage({type:"info",text:language==="zh"?"已导入旧仪表盘，请另存为工作区":"Legacy dashboard imported. Save as Workspace."});}else{setProfileMessage({type:"error",text:"Unknown file format"});}}catch(e){setProfileMessage({type:"error",text:String(e)});}}
+  async function openWorkspace() {
+    try {
+      const sp = await open({ title: language === "zh" ? "打开工作区" : "Open Workspace", filters: [{ name: "OctoLink Workspace", extensions: ["octolink.json", "json"] }] }) as string | null;
+      if (!sp) return;
+      const text = await readTextFile(sp);
+      const parsed = JSON.parse(text);
+      if (parsed?.kind === "octolink.workspace") {
+        applyingWorkspaceRef.current = true;
+        const ws = parsed as OctoLinkWorkspace;
+        applyWorkspaceToState(ws, {
+          setWorkspaceName, setElfPath, setGdbExePath, setToolchainBinDir,
+          setOcdExePath, setOcdScriptsDir, setOcdMode, setOcdCfgFile,
+          setInterfaceCfg, setTargetCfg, setAdapterSpeed, setOcdExtraCommands,
+          setDisableTelnetTcl, setDeviceProfile,
+          setWatchMode, setWatchInterval, setWatchVars, setChartVisibleIds, setPlotChannelConfig,
+          setChartWindowSec, setChartYZoom, setAutoScaleY, setPlotYScaleMode,
+          setPlotXMode, setPlotXZoom, setPlotXPan, setChartVersion,
+          setDashboardCanvas,
+          setSerialPortName, setSerialBaudRate, setSerialDataBits, setSerialStopBits,
+          setSerialParity, setSerialFlowControl, setSerialDecoderMode,
+          setSerialTerminalViewMode, setSerialAppendNewline,
+          setStreamVariables, setStreamLatestRef: (v) => { streamLatestRef.current = v; },
+          setSymbolLoadSource, setSymbolLoadMessage, setSymbolCacheStats,
+          setSymbolCacheRef: (v) => { symbolCacheRef.current = v; },
+          setSymbolTypeCache,
+          resetVariablePickerViewState, setExpandedVariableIds, setSelectedVariableNodeId,
+          setSymbolSearch, setIncludeFunctions, setSymbolTypeFilter,
+          setRecentWatchExpressions, setRecentAddedExpressions,
+          setLanguage, setShowLogs, setLogTab, setActiveLeftTab, setDashboardMode, setWorkspaceLayout,
+        });
+        setDashboardUndoStack([]); setDashboardRedoStack([]);
+        setCurrentWorkspacePath(sp);
+        localStorage.setItem("octolink.currentWorkspacePath", sp);
+        setWorkspaceDirty(false);
+        setSelectedWidgetId(null); setSelectedWidgetIds([]);
+        addRecentWorkspace(sp, ws.name || "Imported");
+        workspaceLoadedRef.current = true;
+        applyingWorkspaceRef.current = false;
+        setProfileMessage({ type: "success", text: language === "zh" ? "工作区已加载" : "Workspace loaded" });
+        pushToast("success", language === "zh" ? "工作区已加载" : "Workspace loaded", ws.name || "");
+      } else if (parsed?.kind === "octolink.dashboard") {
+        setDashboardCanvas(parsed as DashboardCanvas);
+        setWorkspaceDirty(true);
+        setProfileMessage({ type: "info", text: language === "zh" ? "已导入旧仪表盘，请另存为工作区" : "Legacy dashboard imported. Save as Workspace." });
+      } else {
+        setProfileMessage({ type: "error", text: "Unknown file format" });
+      }
+    } catch (e) { setProfileMessage({ type: "error", text: String(e) }); }
+  }
   function newWorkspace(){const ws=createDefaultWorkspace();setWorkspaceName(ws.name);setCurrentWorkspacePath(null);localStorage.removeItem("octolink.currentWorkspacePath");localStorage.removeItem("octolink.lastWorkspaceSnapshot");workspaceLoadedRef.current=false;setWorkspaceDirty(false);setElfPath("");setGdbExePath("");setToolchainBinDir("");setOcdExePath("");setOcdScriptsDir("");setOcdMode("split");setWatchVars([]);watchHistoryRef.current={};setChartVersion(v=>v+1);setDashboardCanvas(createDefaultDashboard());setDashboardUndoStack([]);setDashboardRedoStack([]);setSelectedWidgetId(null);setSelectedWidgetIds([]);}
   function addRecentWorkspace(path:string,name:string){const rw={path,name,updatedAt:new Date().toISOString()};setRecentWorkspaces(prev=>{const filtered=prev.filter(r=>r.path!==path);const next=[rw,...filtered].slice(0,10);localStorage.setItem("octolink.recentWorkspaces",JSON.stringify(next));return next;});}
 
@@ -883,26 +823,41 @@ function App() {
   // ── Config cache: auto-save workspace snapshot to localStorage ──
 
   // ── Startup bootstrap: workspace file > snapshot > profile ──────────────
+  const getWsRestoreCbs = useCallback(() => ({
+    setWorkspaceName, setElfPath, setGdbExePath, setToolchainBinDir,
+    setOcdExePath, setOcdScriptsDir, setOcdMode, setOcdCfgFile,
+    setInterfaceCfg, setTargetCfg, setAdapterSpeed, setOcdExtraCommands,
+    setDisableTelnetTcl, setDeviceProfile,
+    setWatchMode, setWatchInterval, setWatchVars, setChartVisibleIds, setPlotChannelConfig,
+    setChartWindowSec, setChartYZoom, setAutoScaleY, setPlotYScaleMode,
+    setPlotXMode, setPlotXZoom, setPlotXPan, setChartVersion,
+    setDashboardCanvas,
+    setSerialPortName, setSerialBaudRate, setSerialDataBits, setSerialStopBits,
+    setSerialParity, setSerialFlowControl, setSerialDecoderMode,
+    setSerialTerminalViewMode, setSerialAppendNewline,
+    setStreamVariables, setStreamLatestRef: (v: Record<string, StreamVariable>) => { streamLatestRef.current = v; },
+    setSymbolLoadSource, setSymbolLoadMessage, setSymbolCacheStats,
+    setSymbolCacheRef: (v: any) => { symbolCacheRef.current = v; },
+    setSymbolTypeCache,
+    resetVariablePickerViewState, setExpandedVariableIds, setSelectedVariableNodeId,
+    setSymbolSearch, setIncludeFunctions, setSymbolTypeFilter,
+    setRecentWatchExpressions, setRecentAddedExpressions,
+    setLanguage, setShowLogs, setLogTab, setActiveLeftTab, setDashboardMode, setWorkspaceLayout,
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), []);
+
   useEffect(() => {
     void (async () => {
       // 1. Try loading the last workspace file
       const savedPath = localStorage.getItem("octolink.currentWorkspacePath");
       if (savedPath) {
         try {
-          const contents = await invoke<string>("read_text_file", { path: savedPath });
+          const contents = await readTextFile(savedPath);
           const parsed = JSON.parse(contents);
           if (parsed?.kind === "octolink.workspace") {
             const ws = parsed as OctoLinkWorkspace;
             applyingWorkspaceRef.current = true;
-            if (ws.paths) { setElfPath(ws.paths.elfPath||""); setGdbExePath(ws.paths.gdbExePath||""); setToolchainBinDir(ws.paths.toolchainBinDir||""); setOcdExePath(ws.paths.openocdExePath||""); setOcdScriptsDir(ws.paths.openocdScriptsDir||""); }
-            if (ws.openocd) { const o=ws.openocd; setOcdMode((o.mode as "custom"|"split")||"split"); setOcdCfgFile(o.cfgFile||""); setInterfaceCfg(o.interfaceCfg||"cmsis-dap.cfg"); setTargetCfg(o.targetCfg||"stm32h7x.cfg"); setAdapterSpeed(o.adapterSpeed||"10000"); setOcdExtraCommands(o.extraCommands||""); setDisableTelnetTcl(o.disableTelnetTcl||false); setDeviceProfile(o.deviceProfile||""); }
-            if (ws.watch) { setWatchMode(ws.watch.mode as WatchMode||"gdb_display_poll"); setWatchInterval(ws.watch.intervalMs||500); if(ws.watch.variables&&ws.watch.variables.length>0){const nv:WatchVariable[]=[];const nvis:Record<string,boolean>={};const nconf:Record<string,PlotChannelConfig>={};ws.watch.variables.forEach((vw:any,i:number)=>{const nid=Date.now().toString(36)+Math.random().toString(36).slice(2,6)+i;nv.push({id:nid,expression:vw.expression,value_type:(vw.valueType as WatchVariable["value_type"])||"u32",enabled:vw.enabled!==false,success_count:0,error_count:0});nvis[nid]=vw.plotVisible!==false;nconf[nid]={visible:vw.plotVisible!==false,color:vw.color||CHART_COLORS[i%CHART_COLORS.length],lineWidth:vw.lineWidth||1.5,yMode:vw.yMode||"auto",yMin:vw.yMin,yMax:vw.yMax,yScale:vw.yScale||1};});setWatchVars(nv);setChartVisibleIds(nvis);setPlotChannelConfig(nconf);} }
-            if (ws.plot) { setChartWindowSec(ws.plot.windowSec||10); setChartYZoom(ws.plot.yZoom||1); setAutoScaleY(ws.plot.autoScaleY!==false); if(ws.plot.yScaleMode)setPlotYScaleMode(ws.plot.yScaleMode as PlotYScaleMode); if(ws.plot.xMode)setPlotXMode(ws.plot.xMode as PlotXMode); if(typeof ws.plot.xZoom==="number")setPlotXZoom(ws.plot.xZoom); if(typeof ws.plot.xPan==="number")setPlotXPan(ws.plot.xPan); setChartVersion((v)=>v+1); }
-            if (ws.dashboard) { setDashboardCanvas(ws.dashboard); }
-            if (ws.stream) { if(ws.stream.serial){const s=ws.stream.serial;if(s.portName)setSerialPortName(s.portName);if(s.baudRate)setSerialBaudRate(s.baudRate);if(s.dataBits)setSerialDataBits(s.dataBits);if(s.stopBits)setSerialStopBits(s.stopBits);if(s.parity)setSerialParity(s.parity);if(s.flowControl)setSerialFlowControl(s.flowControl);if(s.decoderMode)setSerialDecoderMode(s.decoderMode);if(s.terminalViewMode)setSerialTerminalViewMode(s.terminalViewMode);if(s.appendNewline)setSerialAppendNewline(s.appendNewline);} if(ws.stream.variables){const restored:Record<string,StreamVariable>={};ws.stream.variables.forEach(v=>{restored[v.key]={key:v.key,varId:v.varId,name:v.name,displayName:v.displayName??v.name,valueType:v.valueType||"float",source:"serial",unit:v.unit,shape:v.shape,lastRaw:null,lastValue:null,lastDisplayValue:"—",lastUpdateMs:null,sampleCount:0};});streamLatestRef.current=restored;setStreamVariables(restored);} }
-            if (ws.ui) { if(ws.ui.language)setLanguage(ws.ui.language); if(typeof ws.ui.showLogs==="boolean")setShowLogs(ws.ui.showLogs); if(ws.ui.logTab)setLogTab(ws.ui.logTab as "gdb"|"openocd"); if(ws.ui.activeLeftTab)setActiveLeftTab(coerceLeftTab(ws.ui.activeLeftTab)); if(ws.ui.dashboardMode)setDashboardMode(ws.ui.dashboardMode as "classic"|"dashboard"); if(typeof ws.ui.leftPanelWidth==="number"&&typeof ws.ui.rightPanelWidth==="number"&&typeof ws.ui.consoleHeight==="number"){setWorkspaceLayout({leftWidth:ws.ui.leftPanelWidth,rightWidth:ws.ui.rightPanelWidth,consoleHeight:ws.ui.consoleHeight});} }
-            if (ws.symbols) { const sy=ws.symbols; if(sy.loadSource)setSymbolLoadSource(sy.loadSource as SymbolLoadSource); if(sy.loadMessage)setSymbolLoadMessage(sy.loadMessage); if(sy.cacheStats)setSymbolCacheStats(sy.cacheStats); if(sy.variables||sy.sourceFiles||sy.typeInfoByExpression||sy.expandedByExpression){symbolCacheRef.current={kind:"octolink.symbol-cache",schemaVersion:1,elfPath:sy.elfPath||ws.paths?.elfPath||"",elfFingerprint:{size:0,modifiedMs:0},createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),source:"workspace",variables:sy.variables||[],sourceFiles:sy.sourceFiles||[],typeInfoByExpression:sy.typeInfoByExpression,expandedByExpression:sy.expandedByExpression};} if(sy.typeInfoByExpression)setSymbolTypeCache(sy.typeInfoByExpression); if(sy.ui){resetVariablePickerViewState();if(sy.ui.expandedVariableIds)setExpandedVariableIds(sy.ui.expandedVariableIds);if(sy.ui.selectedVariableNodeId!==undefined)setSelectedVariableNodeId(sy.ui.selectedVariableNodeId);if(typeof sy.ui.symbolSearch==="string")setSymbolSearch(sy.ui.symbolSearch);if(typeof sy.ui.includeFunctions==="boolean")setIncludeFunctions(sy.ui.includeFunctions);if(sy.ui.symbolTypeFilter)setSymbolTypeFilter(sy.ui.symbolTypeFilter);} if(sy.recent){if(sy.recent.recentWatchExpressions)setRecentWatchExpressions(sy.recent.recentWatchExpressions);if(sy.recent.recentAddedExpressions)setRecentAddedExpressions(sy.recent.recentAddedExpressions);} }
-            if (ws.name) setWorkspaceName(ws.name);
+            applyWorkspaceToState(ws, getWsRestoreCbs());
             workspaceLoadedRef.current = true;
             applyingWorkspaceRef.current = false;
             setWorkspaceDirty(false);
@@ -922,15 +877,7 @@ function App() {
         const { ws } = JSON.parse(raw) as { ws: OctoLinkWorkspace; path: string | null; updatedAt: string };
         if (!ws || ws.kind !== "octolink.workspace") return;
         applyingWorkspaceRef.current = true;
-        if (ws.paths) { setElfPath(ws.paths.elfPath||""); setGdbExePath(ws.paths.gdbExePath||""); setToolchainBinDir(ws.paths.toolchainBinDir||""); setOcdExePath(ws.paths.openocdExePath||""); setOcdScriptsDir(ws.paths.openocdScriptsDir||""); }
-        if (ws.openocd) { const o=ws.openocd; setOcdMode((o.mode as "custom"|"split")||"split"); setOcdCfgFile(o.cfgFile||""); setInterfaceCfg(o.interfaceCfg||"cmsis-dap.cfg"); setTargetCfg(o.targetCfg||"stm32h7x.cfg"); setAdapterSpeed(o.adapterSpeed||"10000"); setOcdExtraCommands(o.extraCommands||""); setDisableTelnetTcl(o.disableTelnetTcl||false); setDeviceProfile(o.deviceProfile||""); }
-        if (ws.watch) { setWatchMode(ws.watch.mode as WatchMode||"gdb_display_poll"); setWatchInterval(ws.watch.intervalMs||500); if(ws.watch.variables&&ws.watch.variables.length>0){const nv:WatchVariable[]=[];const nvis:Record<string,boolean>={};const nconf:Record<string,PlotChannelConfig>={};ws.watch.variables.forEach((vw:any,i:number)=>{const nid=Date.now().toString(36)+Math.random().toString(36).slice(2,6)+i;nv.push({id:nid,expression:vw.expression,value_type:(vw.valueType as WatchVariable["value_type"])||"u32",enabled:vw.enabled!==false,success_count:0,error_count:0});nvis[nid]=vw.plotVisible!==false;nconf[nid]={visible:vw.plotVisible!==false,color:vw.color||CHART_COLORS[i%CHART_COLORS.length],lineWidth:vw.lineWidth||1.5,yMode:vw.yMode||"auto",yMin:vw.yMin,yMax:vw.yMax,yScale:vw.yScale||1};});setWatchVars(nv);setChartVisibleIds(nvis);setPlotChannelConfig(nconf);} }
-        if (ws.plot) { setChartWindowSec(ws.plot.windowSec||10); setChartYZoom(ws.plot.yZoom||1); setAutoScaleY(ws.plot.autoScaleY!==false); if(ws.plot.yScaleMode)setPlotYScaleMode(ws.plot.yScaleMode as PlotYScaleMode); if(ws.plot.xMode)setPlotXMode(ws.plot.xMode as PlotXMode); if(typeof ws.plot.xZoom==="number")setPlotXZoom(ws.plot.xZoom); if(typeof ws.plot.xPan==="number")setPlotXPan(ws.plot.xPan); }
-        if (ws.dashboard) { setDashboardCanvas(ws.dashboard); }
-        if (ws.stream) { if(ws.stream.serial){const s=ws.stream.serial;if(s.portName)setSerialPortName(s.portName);if(s.baudRate)setSerialBaudRate(s.baudRate);if(s.dataBits)setSerialDataBits(s.dataBits);if(s.stopBits)setSerialStopBits(s.stopBits);if(s.parity)setSerialParity(s.parity);if(s.flowControl)setSerialFlowControl(s.flowControl);if(s.decoderMode)setSerialDecoderMode(s.decoderMode);if(s.terminalViewMode)setSerialTerminalViewMode(s.terminalViewMode);if(s.appendNewline)setSerialAppendNewline(s.appendNewline);} if(ws.stream.variables){const restored:Record<string,StreamVariable>={};ws.stream.variables.forEach(v=>{restored[v.key]={key:v.key,varId:v.varId,name:v.name,displayName:v.displayName??v.name,valueType:v.valueType||"float",source:"serial",unit:v.unit,shape:v.shape,lastRaw:null,lastValue:null,lastDisplayValue:"—",lastUpdateMs:null,sampleCount:0};});streamLatestRef.current=restored;setStreamVariables(restored);} }
-        if (ws.ui) { if(ws.ui.language)setLanguage(ws.ui.language); if(typeof ws.ui.showLogs==="boolean")setShowLogs(ws.ui.showLogs); if(ws.ui.logTab)setLogTab(ws.ui.logTab as "gdb"|"openocd"); if(ws.ui.activeLeftTab)setActiveLeftTab(coerceLeftTab(ws.ui.activeLeftTab)); if(ws.ui.dashboardMode)setDashboardMode(ws.ui.dashboardMode as "classic"|"dashboard"); if(typeof ws.ui.leftPanelWidth==="number"&&typeof ws.ui.rightPanelWidth==="number"&&typeof ws.ui.consoleHeight==="number"){setWorkspaceLayout({leftWidth:ws.ui.leftPanelWidth,rightWidth:ws.ui.rightPanelWidth,consoleHeight:ws.ui.consoleHeight});} }
-        if (ws.symbols) { const sy=ws.symbols; if(sy.loadSource)setSymbolLoadSource(sy.loadSource as SymbolLoadSource); if(sy.loadMessage)setSymbolLoadMessage(sy.loadMessage); if(sy.cacheStats)setSymbolCacheStats(sy.cacheStats); if(sy.variables||sy.sourceFiles||sy.typeInfoByExpression||sy.expandedByExpression){symbolCacheRef.current={kind:"octolink.symbol-cache",schemaVersion:1,elfPath:sy.elfPath||ws.paths?.elfPath||"",elfFingerprint:{size:0,modifiedMs:0},createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),source:"workspace",variables:sy.variables||[],sourceFiles:sy.sourceFiles||[],typeInfoByExpression:sy.typeInfoByExpression,expandedByExpression:sy.expandedByExpression};} if(sy.typeInfoByExpression)setSymbolTypeCache(sy.typeInfoByExpression); if(sy.ui){resetVariablePickerViewState();if(sy.ui.expandedVariableIds)setExpandedVariableIds(sy.ui.expandedVariableIds);if(sy.ui.selectedVariableNodeId!==undefined)setSelectedVariableNodeId(sy.ui.selectedVariableNodeId);if(typeof sy.ui.symbolSearch==="string")setSymbolSearch(sy.ui.symbolSearch);if(typeof sy.ui.includeFunctions==="boolean")setIncludeFunctions(sy.ui.includeFunctions);if(sy.ui.symbolTypeFilter)setSymbolTypeFilter(sy.ui.symbolTypeFilter);} if(sy.recent){if(sy.recent.recentWatchExpressions)setRecentWatchExpressions(sy.recent.recentWatchExpressions);if(sy.recent.recentAddedExpressions)setRecentAddedExpressions(sy.recent.recentAddedExpressions);} }
-        if (ws.name) setWorkspaceName(ws.name);
+        applyWorkspaceToState(ws, getWsRestoreCbs());
         workspaceLoadedRef.current = true;
         applyingWorkspaceRef.current = false;
         setProfileMessage({ type: "info", text: t.restoreWorkspaceCache });
@@ -938,26 +885,7 @@ function App() {
     })();
   }, []); // only on mount
 
-  function createDefaultDashboard(): DashboardCanvas {
-    return {
-      schemaVersion: 1,
-      kind: "octolink.dashboard",
-      name: `Dashboard ${new Date().toLocaleDateString()}`,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      layout: { cols: 12, rowHeight: 32 },
-      widgets: [],
-    };
-  }
-
   // ── Left Tab Rail ─────────────────────────────────────────────────────
-  type LeftWorkbenchTab = "device" | "variables" | "watch" | "widgets" | "stream";
-  function coerceLeftTab(tab: unknown): LeftWorkbenchTab {
-    if (tab === "device" || tab === "variables" || tab === "watch" || tab === "widgets" || tab === "stream") return tab;
-    if (tab === "canvas") return "widgets";
-    if (tab === "logs" || tab === "tools" || tab === "settings") return "device";
-    return "device";
-  }
   const [activeLeftTab, setActiveLeftTab] = useState<LeftWorkbenchTab>(() => coerceLeftTab(localStorage.getItem("octolink.activeLeftTab")));
   useEffect(() => { localStorage.setItem("octolink.activeLeftTab", activeLeftTab); }, [activeLeftTab]);
 
@@ -978,7 +906,6 @@ function App() {
   useEffect(() => { dashboardCanvasRef.current = dashboardCanvas; }, [dashboardCanvas]);
   const [dashboardUndoStack, setDashboardUndoStack] = useState<DashboardCanvas[]>([]);
   const [dashboardRedoStack, setDashboardRedoStack] = useState<DashboardCanvas[]>([]);
-  function cloneCanvas(c: DashboardCanvas): DashboardCanvas { return JSON.parse(JSON.stringify(c)); }
   function commitCanvasChange(updater: (prev: DashboardCanvas) => DashboardCanvas, opts?: { replaceHistory?: boolean }) {
     setDashboardCanvas(prev => {
       const before = cloneCanvas(prev); const next = updater(prev);
@@ -1003,7 +930,7 @@ function App() {
       return rest;
     });
   }
-  function commitUpdateWidgetLayout(id: string, patch: Partial<{x:number;y:number;w:number;h:number}>) { commitCanvasChange(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: prev.widgets.map(w => w.id !== id ? w : { ...w, layout: clampWidgetLayout({ ...w.layout, ...patch }, w.type) }) })); }
+  function commitUpdateWidgetLayout(id: string, patch: Partial<{x:number;y:number;w:number;h:number}>) { const cols = dashboardCanvasRef.current?.layout.cols || 12; commitCanvasChange(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: prev.widgets.map(w => w.id !== id ? w : { ...w, layout: clampWidgetLayout({ ...w.layout, ...patch }, w.type, cols) }) })); }
 
   // ── Widget Clipboard ───────────────────────────────────────────────────
   const [widgetClipboard, setWidgetClipboard] = useState<DashboardWidget[]>([]);
@@ -1026,7 +953,6 @@ function App() {
   function isWidgetSelected(id: string) { return selectedWidgetIds.includes(id); }
   function isPrimaryWidget(id: string) { return selectedWidgetId === id; }
   function getWidgetDomRect(id: string): DOMRect | null { const el = document.querySelector(`[data-dashboard-widget-id="${id}"]`); return el ? el.getBoundingClientRect() : null; }
-  function rectsIntersect(a: { left: number; top: number; right: number; bottom: number }, b: DOMRect): boolean { return !(a.right < b.left || a.left > b.right || a.bottom < b.top || a.top > b.bottom); }
   function getWidgetIdsInRect(r: { left: number; top: number; right: number; bottom: number }): string[] { return dashboardCanvas.widgets.filter(w => { const d = getWidgetDomRect(w.id); return d ? rectsIntersect(r, d) : false; }).map(w => w.id); }
   function beginCanvasMarquee(e: React.PointerEvent) { if (e.button !== 0) return; const t = e.target as HTMLElement; if (t.closest("[data-dashboard-widget-id],button,input,select,textarea,.dashboard-widget-resize-handle,.widget-drag-ghost,.dashboard-context-menu")) return; e.preventDefault(); const m = { startX: e.clientX, startY: e.clientY, currentX: e.clientX, currentY: e.clientY, active: false }; marqueeRef.current = m; setMarqueeSelection(m); window.addEventListener("pointermove", handleMarqueeMove); window.addEventListener("pointerup", endMarquee, { once: true }); }
   function handleMarqueeMove(ev: PointerEvent) { const m = marqueeRef.current; if (!m) return; const dx = ev.clientX - m.startX; const dy = ev.clientY - m.startY; const active = m.active || Math.hypot(dx, dy) > 4; const next = { ...m, currentX: ev.clientX, currentY: ev.clientY, active }; marqueeRef.current = next; setMarqueeSelection(next); if (active) { const r = { left: Math.min(m.startX, ev.clientX), top: Math.min(m.startY, ev.clientY), right: Math.max(m.startX, ev.clientX), bottom: Math.max(m.startY, ev.clientY) }; const ids = getWidgetIdsInRect(r); setMultiWidgetSelection(ids); } }
@@ -1137,18 +1063,9 @@ function App() {
   }
   useEffect(() => { const bh = (e: Event) => { const { expression, valueType, label } = (e as CustomEvent).detail; if (!selectedWidgetId) { setProfileMessage({ type: "info", text: language === "zh" ? "请先选择一个组件" : "Select a widget first" }); setDashboardMode("dashboard"); return; } bindExpressionToWidget(selectedWidgetId, expression, { valueType: valueType || "u32", label: label || expression, addMissingToWatch: true }); }; window.addEventListener("octolink-bind-expression", bh); return () => window.removeEventListener("octolink-bind-expression", bh); }, [selectedWidgetId]);
 
-  function getWidgetMinSize(type: DashboardWidgetType): { w: number; h: number } {
-    const s: Record<string,{w:number;h:number}> = { live_plot:{w:4,h:5}, numeric_card:{w:2,h:3}, bitfield:{w:3,h:3}, bar_array:{w:3,h:4}, matrix:{w:4,h:4}, status_led:{w:3,h:2}, raw_text:{w:3,h:3} };
-    return s[type] || {w:3,h:3};
-  }
-  function clampWidgetLayout(layout: { x: number; y: number; w: number; h: number }, type: DashboardWidgetType) {
-    const cols = dashboardCanvasRef.current?.layout.cols || 12; const min = getWidgetMinSize(type);
-    const w = Math.max(min.w, Math.min(cols, Math.round(layout.w))); const h = Math.max(min.h, Math.round(layout.h));
-    const x = Math.max(0, Math.min(cols - w, Math.round(layout.x))); const y = Math.max(0, Math.round(layout.y));
-    return { x, y, w, h };
-  }
   function updateWidgetLayout(id: string, patch: Partial<{ x: number; y: number; w: number; h: number }>) {
-    setDashboardCanvas(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: prev.widgets.map(w => w.id !== id ? w : { ...w, layout: clampWidgetLayout({ ...w.layout, ...patch }, w.type) }) }));
+    const cols = dashboardCanvasRef.current?.layout.cols || 12;
+    setDashboardCanvas(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: prev.widgets.map(w => w.id !== id ? w : { ...w, layout: clampWidgetLayout({ ...w.layout, ...patch }, w.type, cols) }) }));
   }
   function beginWidgetMove(e: React.PointerEvent, widget: DashboardWidget) {
     if ((e.target as HTMLElement).closest("button,input,select,textarea,.dashboard-widget-resize-handle")) return;
@@ -1215,11 +1132,6 @@ function App() {
     setPaletteDrag(null); setPaletteDropPreview(null);
     if (active && preview) addWidgetAt(drag.type, { x: preview.x, y: preview.y });
   }
-  function getWidgetTitle(type: DashboardWidgetType): string {
-    const item = WIDGET_CATALOG.find(x => x.type === type);
-    if (!item) return type;
-    return (t as Record<string, string>)[item.titleKey] || type;
-  }
 
   // ── Widget config helpers ──────────────────────────────────────────────
   function updateWidgetConfig(id: string, patch: Record<string, unknown>) {
@@ -1234,10 +1146,6 @@ function App() {
     const rawX = Math.floor((clientX - rect.left) / (colW + gap));
     const rawY = Math.floor((clientY - rect.top + el.scrollTop) / (rowH + gap));
     return { x: Math.max(0, Math.min(cols - size.w, rawX)), y: Math.max(0, rawY) };
-  }
-  function getDefaultWidgetSize(type: DashboardWidgetType): { w: number; h: number } {
-    const s: Record<string,{w:number;h:number}> = { live_plot:{w:8,h:8}, numeric_card:{w:3,h:3}, bitfield:{w:4,h:4}, bar_array:{w:4,h:5}, matrix:{w:5,h:6}, status_led:{w:3,h:3}, raw_text:{w:4,h:4} };
-    return s[type] || {w:4,h:4};
   }
   function addWidgetAt(type: DashboardWidgetType, at?: { x: number; y: number }) {
     const size = getDefaultWidgetSize(type); const id = `${type}-${Date.now()}`;
@@ -1255,39 +1163,24 @@ function App() {
     });
   }
 
-  // ── Binding helpers ─────────────────────────────────────────────────
+  // ── Binding helpers (pure logic extracted to src/app/dashboardBindingHelpers.ts) ──
   function inferValueTypeFromExpression(expr: string): WatchVariable["value_type"] {
-    const existing = watchVars.find((v) => v.expression === expr);
-    if (existing) return existing.value_type;
-    const lower = expr.toLowerCase();
-    if (lower.includes("yaw") || lower.includes("roll") || lower.includes("pitch") || lower.includes("angle") || lower.includes("float") || lower.includes("gyro") || lower.includes("acc")) return "float";
-    if (lower.includes("tick") || lower.includes("time") || lower.includes("flag") || lower.includes("state") || lower.includes("count")) return "u32";
-    return "u32";
+    return inferValueTypeFromExprPure(expr, watchVars);
   }
   function makeWidgetBinding(expression: string, valueType?: WatchVariable["value_type"], opts?: { source?: WidgetBinding["source"]; label?: string; shape?: number[]; scale?: number; offset?: number }): WidgetBinding {
-    const expr = expression.trim();
-    const vt = valueType || inferValueTypeFromExpression(expr);
-    const defaultSource: WidgetBinding["source"] = expr.startsWith("stream:") ? "stream" : "watch";
-    return { expression: expr, valueType: vt, source: opts?.source || defaultSource, label: opts?.label || expr, shape: opts?.shape, scale: opts?.scale ?? 1, offset: opts?.offset ?? 0 };
+    return makeWidgetBindingPure(expression, valueType, inferValueTypeFromExpression, opts);
   }
   function normalizeWidgetBindings(bindings: WidgetBinding[]): WidgetBinding[] {
-    const seen = new Set<string>();
-    return (bindings || []).map((b) => ({ expression: (b.expression || "").trim(), valueType: b.valueType || inferValueTypeFromExpression(b.expression || ""), source: b.source || "watch", shape: b.shape, addressExpression: b.addressExpression, label: b.label || b.expression, scale: typeof b.scale === "number" ? b.scale : 1, offset: typeof b.offset === "number" ? b.offset : 0 })).filter((b) => { if (!b.expression || seen.has(b.expression)) return false; seen.add(b.expression); return true; });
+    return normalizeWidgetBindingsPure(bindings, inferValueTypeFromExpression);
   }
-  function getLatestWatchValue(expression: string): { found: boolean; valueRaw: string | null; numericValue: number | null; valueType?: WatchVariable["value_type"]; status: "ok" | "error" | "stale" | "missing"; lastUpdateMs?: number | null } {
-    const v = watchVars.find((w) => w.expression === expression);
-    if (!v) return { found: false, valueRaw: null, numericValue: null, status: "missing" };
-    const raw = v.value ?? null;
-    const numeric = parseWatchNumericValue(raw);
-    if (v.error || v.last_error) return { found: true, valueRaw: raw, numericValue: numeric, valueType: v.value_type, status: "error", lastUpdateMs: v.last_update_ms ?? null };
-    if (v.stale) return { found: true, valueRaw: raw, numericValue: numeric, valueType: v.value_type, status: "stale", lastUpdateMs: v.last_update_ms ?? null };
-    return { found: true, valueRaw: raw, numericValue: numeric, valueType: v.value_type, status: raw == null ? "missing" : "ok", lastUpdateMs: v.last_update_ms ?? null };
+  function getLatestWatchValue(expression: string) {
+    return getLatestWatchValuePure(expression, watchVars);
   }
-  // ── Expression drag payload ────────────────────────────────────────────
-  interface ExpressionDragPayload { expression: string; valueType?: WatchVariable["value_type"]; source: "watch"|"symbol"|"recent"|"quickTemplate"|"manual"|"stream"; label?: string; typeName?: string|null; }
-  function makeExpressionDragPayload(p: Omit<ExpressionDragPayload, "kind">): string { return JSON.stringify({ kind: "octolink.expression" as const, ...p }); }
-  function parseExpressionDragPayload(raw: string): ExpressionDragPayload|null {
-    try { if (!raw?.trim()) return null; if (raw.trim().startsWith("{")) { const p=JSON.parse(raw); if (p?.kind!=="octolink.expression"||!p.expression?.trim()) return null; return { expression:p.expression.trim(), valueType:p.valueType, source:p.source||"manual", label:p.label, typeName:p.typeName }; } const expr=raw.trim(); if(!expr)return null; return { expression:expr, valueType:inferValueTypeFromExpression(expr), source:"manual", label:expr.split(".").pop()||expr, typeName:null }; } catch { return null; }
+  function makeExpressionDragPayload(p: Omit<ExpressionDragPayload, "kind">): string {
+    return makeExpressionDragPayloadPure(p);
+  }
+  function parseExpressionDragPayload(raw: string): ExpressionDragPayload | null {
+    return parseExpressionDragPayloadPure(raw, inferValueTypeFromExpression);
   }
   function handleWidgetExpressionDragOver(e: React.DragEvent, widgetId: string) { const has=Array.from(e.dataTransfer.types).some(t=>t==="application/octolink-expression"||t==="text/plain"); if(!has)return; e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect="copy"; setBindingDropTargetId(widgetId); }
   function handleWidgetExpressionDrop(e: React.DragEvent, widgetId: string) { e.preventDefault(); e.stopPropagation(); setBindingDropTargetId(null); const raw=e.dataTransfer.getData("application/octolink-expression")||e.dataTransfer.getData("text/plain"); const p=parseExpressionDragPayload(raw); if(!p)return; bindExpressionToWidget(widgetId, p.expression, { valueType: p.valueType??inferValueTypeFromExpression(p.expression), label: p.label??p.expression.split(".").pop()??p.expression, source:"watch", addMissingToWatch:true }); setSingleWidgetSelection(widgetId); }
@@ -1295,9 +1188,10 @@ function App() {
 
   const [bindingDropTargetId, setBindingDropTargetId] = useState<string|null>(null);
 
-  // ── Widget binding status ──────────────────────────────────────────────
-  function getBindingStatus(b: WidgetBinding|undefined, wvs: WatchVariable[]): "no_binding"|"missing"|"no_data"|"ok"|"error"|"stale" { if(!b||!b.expression)return"no_binding"; if(b.source==="stream"||b.expression.startsWith("stream:")){const r=getBindingRuntimeValue(b);return r.status==="error"?"error":r.status==="stale"?"stale":!r.found?"missing":r.valueRaw==null?"no_data":"ok";} const wv=wvs.find(v=>v.expression===b.expression);if(!wv)return"missing";if(wv.stale)return"stale";if(wv.error||wv.last_error)return"error";if(wv.value==null||String(wv.value).trim()==="")return"no_data";return"ok"; }
-  function getWidgetBindingSummary(widget:DashboardWidget,wvs:WatchVariable[]):{status:string;label:string} { if(!widget.bindings||widget.bindings.length===0)return{status:"no_binding",label:t.noBinding||"No Binding"};const ss=widget.bindings.map(b=>getBindingStatus(b,wvs));if(ss.includes("error"))return{status:"error",label:t.bindingError||"Error"};if(ss.includes("stale"))return{status:"stale",label:t.bindingStale||"Stale"};if(ss.includes("missing"))return{status:"missing",label:t.missingWatch||"Missing"};if(ss.includes("no_data"))return{status:"no_data",label:t.noData||"No Data"};return{status:"ok",label:t.bindingOk||"OK"}; }
+  // ── Widget binding status (pure logic in src/app/dashboardBindingHelpers.ts) ──
+  function getWidgetBindingSummary(widget: DashboardWidget, wvs: WatchVariable[]) {
+    return getWidgetBindingSummaryPure(widget, wvs, t, getBindingRuntimeValue);
+  }
 
   function bindExpressionToWidget(widgetId: string, expression: string, opts?: { valueType?: WatchVariable["value_type"]; label?: string; source?: string; addMissingToWatch?: boolean }) {
     const expr = expression.trim();
@@ -1331,7 +1225,7 @@ function App() {
       const path = currentDashboardPath;
       if (!path) { await saveDashboardAs(); return; }
       const canvas = { ...dashboardCanvasRef.current, updatedAt: new Date().toISOString() };
-      await invoke("write_text_file", { path, contents: JSON.stringify(canvas, null, 2) });
+      await writeTextFile(path, JSON.stringify(canvas, null, 2));
       setDashboardCanvas(canvas);
       setDashboardDirty(false);
       setProfileMessage({ type: "success", text: language === "zh" ? "仪表盘已保存" : "Dashboard saved" });
@@ -1343,7 +1237,7 @@ function App() {
       const defaultName = `${sanitizeFileName(canvas.name)}.octolink.dashboard.json`;
       const selectedPath = await save({ title: language === "zh" ? "仪表盘另存为" : "Save Dashboard As", defaultPath: defaultName, filters: [{ name: "OctoLink Dashboard", extensions: ["octolink.dashboard.json"] }] }) as string | null;
       if (!selectedPath) return;
-      await invoke("write_text_file", { path: selectedPath, contents: JSON.stringify(canvas, null, 2) });
+      await writeTextFile(selectedPath, JSON.stringify(canvas, null, 2));
       setDashboardCanvas(canvas);
       setCurrentDashboardPath(selectedPath);
       setDashboardDirty(false);
@@ -1354,7 +1248,7 @@ function App() {
     try {
       const selectedPath = await open({ title: language === "zh" ? "打开仪表盘" : "Open Dashboard", filters: [{ name: "OctoLink Dashboard", extensions: ["octolink.dashboard.json"] }] }) as string | null;
       if (!selectedPath) return;
-      const contents = await invoke<string>("read_text_file", { path: selectedPath });
+      const contents = await readTextFile(selectedPath);
       const parsed = JSON.parse(contents);
       if (parsed.schemaVersion !== 1) { setProfileMessage({ type: "error", text: "Unsupported dashboard version" }); return; }
       setDashboardCanvas(parsed as DashboardCanvas);
@@ -1375,7 +1269,7 @@ function App() {
       const ctrl = e.ctrlKey || e.metaKey;
       if (dashboardMode === "dashboard") {
         if (ctrl && e.key === "z" && !e.shiftKey) { e.preventDefault(); undoCanvasChange(); }
-        else if (ctrl && e.key === "y" || (ctrl && e.key === "z" && e.shiftKey)) { e.preventDefault(); redoCanvasChange(); }
+        else if ((ctrl && e.key === "y") || (ctrl && e.key === "z" && e.shiftKey)) { e.preventDefault(); redoCanvasChange(); }
         else if (ctrl && e.key === "c") { e.preventDefault(); copySelectedWidgets(); }
         else if (ctrl && e.key === "v") { e.preventDefault(); pasteWidgets(); }
         else if (ctrl && e.key === "s") { e.preventDefault(); saveWorkspace(); }
@@ -1393,116 +1287,15 @@ function App() {
   }, [dashboardMode, selectedWidgetIds, dashboardCanvas, dashboardUndoStack, dashboardRedoStack]);
 
   // ── Symbol Cache ──────────────────────────────────────────────────────
-  interface SymbolCacheFile { kind: "octolink.symbol-cache"; schemaVersion: 1; elfPath: string; elfFingerprint: { size: number; modifiedMs: number }; createdAt: string; updatedAt: string; source: "offline-gdb"|"offline-gdb+nm"|"runtime-gdb"|"nm-fallback"|"workspace"; variables: GdbVariableSymbol[]; sourceFiles: string[]; typeInfoByExpression?: Record<string, GdbTypeInfo>; expandedByExpression?: Record<string, GdbExpandExpressionResult>; }
-  type SymbolLoadSource = "none"|"cache"|"offline-gdb"|"offline-gdb+nm"|"runtime-gdb"|"fallback-runtime"|"nm-fallback"|"error"|"workspace";
   const [symbolLoadSource, setSymbolLoadSource] = useState<SymbolLoadSource>("none");
   const [symbolLoadMessage, setSymbolLoadMessage] = useState("");
   const symbolCacheRef = useRef<SymbolCacheFile | null>(null);
   const lastSymbolListRef = useRef<GdbListVariablesResult | null>(null);
   const [symbolCacheStats, setSymbolCacheStats] = useState({ variables: 0, typeInfo: 0, expanded: 0 });
-  function getSymbolCachePath(elf: string): string { return elf + ".octolink.symbol-cache.json"; }
-  function isSymbolCacheValid(cache: SymbolCacheFile, fp: { size: number; modifiedMs: number }): boolean { return cache?.schemaVersion === 1 && cache?.kind === "octolink.symbol-cache" && cache?.elfFingerprint?.size === fp.size && cache?.elfFingerprint?.modifiedMs === fp.modifiedMs; }
-  async function readSymbolCache(elfPath: string): Promise<SymbolCacheFile|null> { try { const path = getSymbolCachePath(elfPath); const raw = await invoke<string>("read_text_file", { path }); const parsed = JSON.parse(raw); if (parsed?.kind === "octolink.symbol-cache" && parsed?.schemaVersion === 1) return parsed as SymbolCacheFile; return null; } catch { return null; } }
-  async function writeSymbolCache(cache: SymbolCacheFile): Promise<void> { try { const path = getSymbolCachePath(cache.elfPath); await invoke("write_text_file", { path, contents: JSON.stringify(cache, null, 2) }); } catch {} }
-  async function getValidSymbolCache(elfPath: string): Promise<SymbolCacheFile | null> {
-    try {
-      const fp = await invoke<{size:number;modifiedMs:number}>("get_file_fingerprint",{path:elfPath});
-      const cache = await readSymbolCache(elfPath);
-      if (cache && isSymbolCacheValid(cache, fp)) return cache;
-      return null;
-    } catch { return null; }
-  }
-  async function updateSymbolCache(mutator: (cache: SymbolCacheFile) => void): Promise<void> {
-    if (!elfPath) return;
-    try {
-      let cache = symbolCacheRef.current;
-      if (!cache) {
-        const fp = await invoke<{size:number;modifiedMs:number}>("get_file_fingerprint",{path:elfPath}).catch(()=>null);
-        if (!fp) return;
-        cache = await readSymbolCache(elfPath);
-        if (!cache || !isSymbolCacheValid(cache, fp)) {
-          const lr = lastSymbolListRef.current;
-          if (!lr || !lr.variables) return;
-          cache = { kind:"octolink.symbol-cache", schemaVersion:1, elfPath, elfFingerprint:fp, createdAt:new Date().toISOString(), updatedAt:new Date().toISOString(), source:"offline-gdb", variables:lr.variables, sourceFiles:lr.sourceFiles||[], typeInfoByExpression:{}, expandedByExpression:{} };
-        }
-      }
-      mutator(cache);
-      cache.updatedAt = new Date().toISOString();
-      await writeSymbolCache(cache);
-      symbolCacheRef.current = cache;
-      setSymbolCacheStats({ variables:cache.variables?.length||0, typeInfo:Object.keys(cache.typeInfoByExpression||{}).length, expanded:Object.keys(cache.expandedByExpression||{}).length });
-    } catch {}
-  }
-
-  function mergeVariableResults(
-    primary: GdbListVariablesResult | null,
-    secondary: GdbListVariablesResult | null
-  ): GdbListVariablesResult | null {
-    const vars = new Map<string, GdbVariableSymbol>();
-    const sourceFiles = new Set<string>();
-
-    const addResult = (r: GdbListVariablesResult | null) => {
-      if (!r?.variables) return;
-      for (const sf of r.sourceFiles || []) {
-        if (sf) sourceFiles.add(sf);
-      }
-      for (const v of r.variables) {
-        if (!v || !v.name || !v.expression) continue;
-        if (v.expression.startsWith("/") || v.expression.startsWith("\\")) continue;
-        const key = v.expression || v.name;
-        const existing = vars.get(key);
-        if (existing) {
-          // Merge metadata: keep existing主体，补全缺失字段
-          const mergedSourceFile = existing.sourceFile && existing.sourceFile !== "unknown"
-            ? existing.sourceFile
-            : v.sourceFile;
-          const mergedSourcePath = existing.sourcePath || v.sourcePath;
-          vars.set(key, {
-            ...existing,
-            sourceFile: mergedSourceFile,
-            sourcePath: mergedSourcePath,
-            declaration: existing.declaration || v.declaration,
-            typeText: existing.typeText || v.typeText,
-          });
-        } else {
-          vars.set(key, v);
-        }
-      }
-    };
-
-    addResult(primary);
-    addResult(secondary);
-
-    const mergedVars = Array.from(vars.values()).sort((a, b) =>
-      (a.expression || a.name).localeCompare(b.expression || b.name)
-    );
-
-    if (mergedVars.length === 0) return null;
-
-    return {
-      success: true,
-      variables: mergedVars,
-      sourceFiles: Array.from(sourceFiles),
-      rawResponse: [
-        primary?.rawResponse || "",
-        secondary?.rawResponse || "",
-      ].filter(Boolean).join("\n\n--- merged with nm ---\n\n"),
-      elapsedMs: (primary?.elapsedMs || 0) + (secondary?.elapsedMs || 0),
-      error: null,
-      diagnostics: {
-        gdbCount: primary?.variables?.length || 0,
-        nmCount: secondary?.variables?.length || 0,
-        mergedCount: mergedVars.length,
-        gdbError: primary?.error || null,
-        nmError: secondary?.error || null,
-      } as unknown,
-    };
-  }
-
   async function loadVariablesWithCache(forceReload: boolean) {
     setVariableTreeLoading(true); setVariableTreeError(""); setSymbolLoadSource("none"); setSymbolLoadMessage("");
-    const offlineGdbPath = resolveOfflineGdbPath();
-    const offlineNmPath = resolveOfflineNmPath();
+    const offlineGdbPath = resolveOfflineGdbPath(gdbExePath, toolchainBinDir);
+    const offlineNmPath = resolveOfflineNmPath(gdbExePath, toolchainBinDir);
     const loadErrors: string[] = [];
 
     // Reset picker view when loading a fresh dataset
@@ -1537,14 +1330,14 @@ function App() {
 
       if (variableProviderMode !== "nm") {
         try {
-          gdbResult = await invoke<GdbListVariablesResult>("offline_gdb_list_variables",{req:{elfPath,gdbPath:offlineGdbPath}});
+          gdbResult = await offlineGdbListVariables({elfPath,gdbPath:offlineGdbPath});
         } catch (e) { loadErrors.push(`offline-gdb: ${String(e)}`); }
         if (gdbResult && !gdbResult.success) { loadErrors.push(`offline-gdb: ${gdbResult.error || "no variables"}`); }
       }
 
       if (variableProviderMode !== "gdb") {
         try {
-          nmResult = await invoke<GdbListVariablesResult>("offline_nm_list_variables",{req:{elfPath,nmPath:offlineNmPath,gdbPath:offlineGdbPath}});
+          nmResult = await offlineNmListVariables({elfPath,nmPath:offlineNmPath,gdbPath:offlineGdbPath});
         } catch (e) { loadErrors.push(`nm: ${String(e)}`); }
         if (nmResult && !nmResult.success) { loadErrors.push(`nm: ${nmResult.error || "no variables"}`); }
       }
@@ -1586,7 +1379,7 @@ function App() {
           );
         }
 
-        const fp2 = await invoke<{size:number;modifiedMs:number}>("get_file_fingerprint",{path:elfPath}).catch(()=>null);
+        const fp2 = await getFileFingerprint(elfPath).catch(()=>null);
         if (fp2) {
           const prevCache = symbolCacheRef.current;
           await writeSymbolCache({
@@ -1682,7 +1475,7 @@ function App() {
   }
 
   function hasVariablePickerViewFilter(): boolean {
-    return normalizeSourceKey(selectedSourceFile) !== "all"
+    return normalizeSourceKey(selectedSourceFile, t.allFiles) !== "all"
       || variableSearch.trim().length > 0
       || Object.values(collapsedVariableFileGroups).some(Boolean);
   }
@@ -1734,36 +1527,17 @@ function App() {
     });
   }
 
-  // ── Watch Analytics helper ────────────────────────────────────────────
-  interface WatchStats { count: number; min: number | null; max: number | null; mean: number | null; latest: number | null; delta: number | null; slopePerSec: number | null; ageMs: number | null; }
-  function computeWatchStats(points: WatchSamplePoint[], windowMs?: number): WatchStats {
-    const now = Date.now();
-    const cutoff = windowMs ? now - windowMs : 0;
-    const windowed = windowMs ? points.filter(p => p.t >= cutoff) : points;
-    const count = windowed.length;
-    if (count === 0) return { count: 0, min: null, max: null, mean: null, latest: null, delta: null, slopePerSec: null, ageMs: null };
-    let min = Infinity, max = -Infinity, sum = 0;
-    for (const p of windowed) {
-      if (p.value < min) min = p.value;
-      if (p.value > max) max = p.value;
-      sum += p.value;
-    }
-    const latest = windowed[count - 1].value;
-    const mean = sum / count;
-    const delta = count >= 2 ? latest - windowed[0].value : null;
-    const dt = count >= 2 ? (windowed[count - 1].t - windowed[0].t) / 1000 : 0;
-    const slopePerSec = dt > 0 && delta !== null ? delta / dt : null;
-    const ageMs = now - windowed[count - 1].t;
-    return { count, min: min === Infinity ? null : min, max: max === -Infinity ? null : max, mean, latest, delta, slopePerSec, ageMs };
-  }
-
   // ── Session System ────────────────────────────────────────────────────
-  interface OctoLinkSession { schemaVersion: 1; name: string; startedAt: string; updatedAt: string; profileName: string; elfPath: string; markers: SessionMarker[]; watchVariables: { expression: string; valueType: string; visible: boolean }[]; layout: WorkspaceLayout; notes: string; }
   const [sessionName, setSessionName] = useState(() => `Session ${new Date().toLocaleDateString()}`);
   const [sessionNotes, setSessionNotes] = useState("");
   const [sessionStartedAt, setSessionStartedAt] = useState(() => new Date().toISOString());
   function buildSession(): OctoLinkSession {
-    return { schemaVersion: 1, name: sessionName, startedAt: sessionStartedAt, updatedAt: new Date().toISOString(), profileName: currentProfileName, elfPath, markers: sessionMarkers, watchVariables: watchVars.map(v => ({ expression: v.expression, valueType: v.value_type, visible: chartVisibleIds[v.id] === true })), layout: workspaceLayout, notes: sessionNotes };
+    return buildSessionFromParams({
+      name: sessionName, startedAt: sessionStartedAt,
+      profileName: currentProfileName, elfPath,
+      markers: sessionMarkers, watchVars, chartVisibleIds,
+      layout: workspaceLayout, notes: sessionNotes,
+    });
   }
   async function saveSession() {
     try {
@@ -1771,7 +1545,7 @@ function App() {
       const defaultName = `${sanitizeFileName(sessionName)}.octosession.json`;
       const selectedPath = await save({ title: "Save Session", defaultPath: defaultName, filters: [{ name: "OctoLink Session", extensions: ["octosession.json"] }] }) as string | null;
       if (!selectedPath) return;
-      await invoke("write_text_file", { path: selectedPath, contents: JSON.stringify(session, null, 2) });
+      await writeTextFile(selectedPath, JSON.stringify(session, null, 2));
       setProfileMessage({ type: "success", text: language === "zh" ? "会话已保存" : "Session saved" });
     } catch (e) { setProfileMessage({ type: "error", text: String(e) }); }
   }
@@ -1779,7 +1553,7 @@ function App() {
     try {
       const selectedPath = await open({ title: "Open Session", filters: [{ name: "OctoLink Session", extensions: ["octosession.json"] }] }) as string | null;
       if (!selectedPath) return;
-      const contents = await invoke<string>("read_text_file", { path: selectedPath });
+      const contents = await readTextFile(selectedPath);
       const session = JSON.parse(contents) as OctoLinkSession;
       if (session.schemaVersion !== 1) { setProfileMessage({ type: "error", text: "Unsupported session version" }); return; }
       setSessionName(session.name);
@@ -1863,8 +1637,6 @@ function App() {
   }, []);
 
   // ── Workspace resizable layout ──────────────────────────────────────────
-  interface WorkspaceLayout { leftWidth: number; rightWidth: number; consoleHeight: number; }
-  const DEFAULT_WORKSPACE_LAYOUT: WorkspaceLayout = { leftWidth: 300, rightWidth: 320, consoleHeight: 180 };
   const [workspaceLayout, setWorkspaceLayout] = useState<WorkspaceLayout>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem("octolink.workspaceLayout") || "");
@@ -1883,14 +1655,6 @@ function App() {
   }
 
   // ── Layout Presets ─────────────────────────────────────────────────────
-  const LAYOUT_PRESETS: Record<string, WorkspaceLayout> = {
-    balanced: { leftWidth: 300, rightWidth: 320, consoleHeight: 180 },
-    plot_focus: { leftWidth: 260, rightWidth: 280, consoleHeight: 90 },
-    watch_focus: { leftWidth: 260, rightWidth: 430, consoleHeight: 140 },
-    console_focus: { leftWidth: 300, rightWidth: 300, consoleHeight: 320 },
-    variable_work: { leftWidth: 360, rightWidth: 380, consoleHeight: 120 },
-  };
-  type LayoutPreset = keyof typeof LAYOUT_PRESETS;
   function applyLayoutPreset(preset: LayoutPreset) {
     const layout = LAYOUT_PRESETS[preset];
     if (layout) {
@@ -2016,7 +1780,7 @@ function App() {
   }, [workspaceDirty, dashboardCanvas, watchVars, streamVariables, _streamDataVersion, symbolLoadSource, symbolLoadMessage, symbolCacheStats, symbolTypeCache, selectedSourceFile, variableSearch, expandedVariableIds, selectedVariableNodeId, collapsedVariableFileGroups, collapsedSourceDirs, symbolSearch, includeFunctions, symbolTypeFilter, recentWatchExpressions, recentAddedExpressions, plotXZoom]);
   const serialDecodeBufferRef = useRef<number[]>([]);
   const serialLineBufferRef = useRef<string>("");
-  const decoderMetricsRef = useRef<DecoderMetrics>({ framesOk: 0, crcError: 0, invalidHeader: 0, invalidLength: 0, resyncDropBytes: 0, decodeBufferLen: 0, lastCrcLogMs: 0, crcErrorSinceLastLog: 0 });
+  const decoderMetricsRef = useRef<DecoderMetrics>({ ...DEFAULT_DECODER_METRICS });
   const streamHzTimestampsRef = useRef<Record<string, number[]>>({});
   const serialAutoOpenedRef = useRef(false);
   const serialDecoderModeRef = useRef<StreamDecoderMode>("raw");
@@ -2092,7 +1856,7 @@ function App() {
       const savedPath = localStorage.getItem("octolink.currentProfilePath");
       if (savedPath) {
         try {
-          const contents = await invoke<string>("read_text_file", { path: savedPath });
+          const contents = await readTextFile(savedPath);
           const parsed = JSON.parse(contents);
           const profile = validateProfile(parsed);
           applyProfile(profile);
@@ -2123,13 +1887,6 @@ function App() {
   const [runBeforeHaltMs, setRunBeforeHaltMs] = useState(100);
   const [skippedPolls, setSkippedPolls] = useState(0);
 
-  const OCD_NOISE_PATTERNS = [
-    "accepting 'telnet' connection", "dropped 'telnet' connection",
-    "error during read: Bad file descriptor", "accepting 'tcl' connection",
-    "dropped 'tcl' connection", "attempted 'gdb' connection rejected",
-    "rejected 'gdb' connection",
-  ];
-
   // ── Effects ─────────────────────────────────────────────────────────────
 
   useEffect(() => {
@@ -2138,11 +1895,11 @@ function App() {
   }, [elfPath]);
 
   useEffect(() => {
-    invoke<OpenOcdPreset[]>("get_openocd_presets").then(setPresets).catch(() => {});
+    getOpenOcdPresets().then(setPresets).catch(() => {});
   }, []);
 
   useEffect(() => {
-    const unlisten = listen<OpenOcdLogEvent>("openocd-log", (event) => {
+    const unlisten = safeListen<OpenOcdLogEvent>("openocd-log", (event) => {
       const { stream, line } = event.payload;
       if (!showVerboseLogs) {
         const lower = line.toLowerCase();
@@ -2155,17 +1912,17 @@ function App() {
 
   const lastOcdRefresh = useRef(0);
   useEffect(() => {
-    const unlisten = listen("openocd-status-updated", () => {
+    const unlisten = safeListen("openocd-status-updated", () => {
       const now = Date.now();
       if (now - lastOcdRefresh.current < 500) return;
       lastOcdRefresh.current = now;
-      invoke<OpenOcdStatus>("get_openocd_status").then(setOcdStatus).catch(() => {});
+      getOpenOcdStatus().then(setOcdStatus).catch(() => {});
     });
     return () => { unlisten.then((fn) => fn()); };
   }, []);
 
   useEffect(() => {
-    const unlisten = listen<GdbLogEvent>("gdb-log", (event) => {
+    const unlisten = safeListen<GdbLogEvent>("gdb-log", (event) => {
       const { stream, line } = event.payload;
       setGdbLogs((prev) => [...prev, `[${stream}] ${line}`].slice(-MAX_LOG_LINES));
     });
@@ -2187,54 +1944,15 @@ function App() {
   // ── Helpers ─────────────────────────────────────────────────────────────
 
   function buildOpenOcdConfig(): OpenOcdConfig {
-    if (ocdMode === "custom") {
-      return {
-        mode: "custom",
-        executablePath: ocdExePath || null,
-        scriptsDir: ocdScriptsDir || null,
-        cfgFiles: ocdCfgFile.trim() ? [ocdCfgFile.trim()] : null,
-        commands: ocdExtraCommands.trim()
-          ? ocdExtraCommands.split("\n").map((l) => l.trim()).filter(Boolean)
-          : null,
-        disableTelnetTcl,
-      };
-    }
-    return {
-      mode: "split",
-      interfaceCfg: interfaceCfg || null,
-      targetCfg: targetCfg || null,
-      adapterSpeed: parseInt(adapterSpeed, 10) || 10000,
-      disableTelnetTcl,
-    };
+    return buildOpenOcdConfigHelper({
+      mode: ocdMode, executablePath: ocdExePath, scriptsDir: ocdScriptsDir,
+      cfgFile: ocdCfgFile, interfaceCfg, targetCfg, adapterSpeed,
+      extraCommands: ocdExtraCommands, disableTelnetTcl,
+    });
   }
 
   function previewCommand(): string {
-    const cfg = buildOpenOcdConfig();
-    const exe = cfg.executablePath || "openocd";
-    const parts: string[] = [exe];
-    if (cfg.scriptsDir) parts.push(`-s ${cfg.scriptsDir}`);
-    if (cfg.mode === "custom" && cfg.cfgFiles) {
-      cfg.cfgFiles.forEach((f) => parts.push(`-f ${f}`));
-    } else {
-      if (cfg.interfaceCfg) parts.push(`-f interface/${cfg.interfaceCfg}`);
-      if (cfg.targetCfg) parts.push(`-f target/${cfg.targetCfg}`);
-    }
-    if (cfg.adapterSpeed) parts.push(`-c "adapter speed ${cfg.adapterSpeed}"`);
-    if (cfg.commands) cfg.commands.forEach((c) => parts.push(`-c "${c}"`));
-    if (cfg.disableTelnetTcl) parts.push(`-c "tcl_port disabled; telnet_port disabled"`);
-    return parts.join(" ");
-  }
-
-  function parseWatchNumericValue(value: string | null | undefined): number | null {
-    if (value == null) return null;
-    const trimmed = value.trim();
-    if (!trimmed) return null;
-    if (trimmed.startsWith("0x") || trimmed.startsWith("0X")) {
-      const n = parseInt(trimmed, 16);
-      return Number.isFinite(n) ? n : null;
-    }
-    const n = Number(trimmed);
-    return Number.isFinite(n) ? n : null;
+    return previewCommandHelper(buildOpenOcdConfig());
   }
 
   function scheduleChartUpdate() {
@@ -2283,7 +2001,7 @@ function App() {
     setOcdLoading(true);
     setOcdError("");
     try {
-      const result = await invoke<OpenOcdStatus>("stop_openocd");
+      const result = await stopOpenOcdApi();
       setOcdStatus(result);
     } catch (e) { setOcdError(String(e)); } finally { setOcdLoading(false); }
   }
@@ -2292,8 +2010,8 @@ function App() {
     if (!window.confirm("Kill ALL openocd.exe processes on this computer?")) return;
     setOcdLoading(true);
     try {
-      await invoke<string>("kill_all_openocd_processes");
-      const r = await invoke<OpenOcdStatus>("get_openocd_status");
+      await killAllOpenOcdProcesses();
+      const r = await getOpenOcdStatus();
       setOcdStatus(r);
     } catch (e) { setOcdError(String(e)); } finally { setOcdLoading(false); }
   }
@@ -2301,20 +2019,20 @@ function App() {
   // ── Inner helpers (no UI state) ───────────────────────────────────────────
 
   async function startOpenOcdInner(): Promise<OpenOcdStatus> {
-    return await invoke<OpenOcdStatus>("start_openocd", { config: buildOpenOcdConfig() });
+    return await startOpenOcdApi(buildOpenOcdConfig());
   }
   async function startGdbInner(): Promise<GdbStatus> {
-    return await invoke<GdbStatus>("start_gdb", { config: { elf_path: elfPath || null, gdb_path: gdbExePath || null } });
+    return await startGdbApi({ elf_path: elfPath || null, gdb_path: gdbExePath || null });
   }
   async function connectGdbInner(): Promise<ConnectGdbResult> {
-    return await invoke<ConnectGdbResult>("connect_gdb_to_openocd");
+    return await connectGdbToOpenOcd();
   }
   async function waitForOpenOcdReady(maxWaitMs = 6000): Promise<OpenOcdStatus> {
     const deadline = Date.now() + maxWaitMs;
-    let status = await invoke<OpenOcdStatus>("get_openocd_status");
+    let status = await getOpenOcdStatus();
     while (!status.gdb_server_ready && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 400));
-      status = await invoke<OpenOcdStatus>("get_openocd_status");
+      status = await getOpenOcdStatus();
     }
     return status;
   }
@@ -2367,8 +2085,8 @@ function App() {
     setConnectError("");
     setConnectStep("");
     stopWatchPolling();
-    try { await invoke<GdbStatus>("stop_gdb"); } catch { /* ignore */ }
-    try { await invoke<OpenOcdStatus>("stop_openocd"); } catch { /* ignore */ }
+    try { await stopGdbApi(); } catch { /* ignore */ }
+    try { await stopOpenOcd(); } catch { /* ignore */ }
     setGdbStatus({ running: false, pid: null, elf_path: null, connected_to_target: false, target_state: "unknown", last_stop_reason: null, last_exit_code: null, message: "GDB is not running" });
     setOcdStatus((prev) => ({ ...prev, running: false, gdb_server_ready: false, target_ready: false }));
     setDisconnectLoading(false);
@@ -2389,7 +2107,7 @@ function App() {
     setGdbLoading(true);
     setGdbError("");
     try {
-      const result = await invoke<GdbStatus>("stop_gdb");
+      const result = await stopGdbApi();
       setGdbStatus(result);
     } catch (e) { setGdbError(String(e)); } finally { setGdbLoading(false); }
   }
@@ -2410,32 +2128,32 @@ function App() {
   }
 
   async function refreshGdbStatus() {
-    try { setGdbStatus(await invoke<GdbStatus>("get_gdb_status")); } catch (e) { setGdbError(String(e)); }
+    try { setGdbStatus(await getGdbStatus()); } catch (e) { setGdbError(String(e)); }
   }
 
   // ── Target controls ─────────────────────────────────────────────────────
 
   async function continueTarget() {
     setGdbError("");
-    try { await invoke<GdbCommandResult>("continue_target"); setGdbStatus((p) => ({ ...p, target_state: "running" })); }
+    try { await continueTargetApi(); setGdbStatus((p) => ({ ...p, target_state: "running" })); }
     catch (e) { setGdbError(String(e)); }
   }
 
   async function interruptTarget() {
     setGdbError("");
-    try { await invoke<GdbCommandResult>("interrupt_target"); refreshGdbStatus(); }
+    try { await interruptTargetApi(); refreshGdbStatus(); }
     catch (e) { setGdbError(String(e)); }
   }
 
   async function resetHaltTarget() {
     setGdbError("");
-    try { await invoke<GdbCommandResult>("reset_halt_target"); setGdbStatus((p) => ({ ...p, target_state: "stopped" })); }
+    try { await resetHaltTargetApi(); setGdbStatus((p) => ({ ...p, target_state: "stopped" })); }
     catch (e) { setGdbError(String(e)); }
   }
 
   async function resetRunTarget() {
     setGdbError("");
-    try { await invoke<GdbCommandResult>("reset_run_target"); setGdbStatus((p) => ({ ...p, target_state: "running" })); }
+    try { await resetRunTargetApi(); setGdbStatus((p) => ({ ...p, target_state: "running" })); }
     catch (e) { setGdbError(String(e)); }
   }
 
@@ -2446,8 +2164,8 @@ function App() {
     if (enabled.length === 0) { setWatchError("No enabled watches to configure."); return; }
     setWatchError("");
     try {
-      const result = await invoke<DisplayWatchConfigResult>("configure_gdb_display_watch", {
-        request: { expressions: enabled.map((v) => v.expression) },
+      const result = await configureGdbDisplayWatch({
+        expressions: enabled.map((v) => v.expression),
       });
       if (result.success) displayMapRef.current = result.displayMap;
       else setWatchError(result.error ?? "Failed to configure display watch");
@@ -2459,7 +2177,7 @@ function App() {
     pollingRef.current = true;
     const pollStart = Date.now();
     try {
-      const result = await invoke<DisplayPollResult>("poll_gdb_display", { request: { timeoutMs: 500 } });
+      const result = await pollGdbDisplay({ timeoutMs: 500 });
       if (result.values.length > 0) {
         // Append to history for each successful numeric value
         for (const pv of result.values) {
@@ -2506,13 +2224,11 @@ function App() {
     try {
       const enabled = watchVars.filter((v) => v.enabled);
       if (enabled.length === 0) return;
-      const result = await invoke<WatchPollResult>("watch_poll", {
-        request: {
-          expressions: enabled.map((v) => v.expression),
-          timeout_ms: 500,
-          mode: watchMode,
-          run_before_halt_ms: runBeforeHaltMs,
-        },
+      const result = await watchPoll({
+        expressions: enabled.map((v) => v.expression),
+        timeout_ms: 500,
+        mode: watchMode,
+        run_before_halt_ms: runBeforeHaltMs,
       });
       if (result.batch && !result.error) {
         setWatchVars((prev) =>
@@ -2701,8 +2417,8 @@ function App() {
 
     setWatchWriteStatus((prev) => ({ ...prev, [v.id]: { state: "writing", message: language === "zh" ? "写入中" : "Writing" } }));
     try {
-      const result = await invoke<WriteGdbVariableResult>("write_gdb_variable", {
-        request: { expression: v.expression, value: draft, timeoutMs: 3000 },
+      const result = await writeGdbVariable({
+        expression: v.expression, value: draft, timeoutMs: 3000,
       });
       if (result.success && result.readBackValue != null) {
         setWatchVars((prev) => prev.map((item) => item.id === v.id ? {
@@ -2830,14 +2546,12 @@ function App() {
     setSymbolsLoading(true);
     setSymbolsError("");
     try {
-      const result = await invoke<ListElfSymbolsResult>("list_elf_symbols", {
-        request: {
-          elfPath,
-          toolchainBinDir: toolchainBinDir || null,
-          nmPath: null,
-          includeFunctions,
-          maxSymbols: 8000,
-        },
+      const result = await listElfSymbols({
+        elfPath,
+        toolchainBinDir: toolchainBinDir || null,
+        nmPath: null,
+        includeFunctions,
+        maxSymbols: 8000,
       });
       if (!result.success) {
         setSymbolsError(result.error || "Failed to load symbols");
@@ -2853,9 +2567,7 @@ function App() {
 
   async function queryGdbType(expression: string, includePtype = false): Promise<GdbTypeInfo | null> {
     try {
-      return await invoke<GdbTypeInfo>("gdb_query_type", {
-        request: { expression, includePtype },
-      });
+      return await gdbQueryType({ expression, includePtype });
     } catch (e) {
       setProfileMessage({ type: "error", text: String(e) });
       return null;
@@ -2882,13 +2594,11 @@ function App() {
     // Try offline GDB query
     if (elfPath) {
       try {
-        const info = await invoke<GdbTypeInfo>("offline_gdb_query_type", {
-          req: { elfPath, gdbPath: gdbExePath || null, expression: expr },
-        });
+        const info = await offlineGdbQueryType({ elfPath, gdbPath: gdbExePath || null, expression: expr });
         if (info) {
           setSymbolTypeCache((prev) => ({ ...prev, [expr]: info }));
           // Write to cache
-          await updateSymbolCache((c) => {
+          await updateSymbolCache({elfPath, symbolCacheRef, lastSymbolListRef, setSymbolCacheStats}, (c) => {
             if (!c.typeInfoByExpression) c.typeInfoByExpression = {};
             c.typeInfoByExpression[expr] = info;
           });
@@ -2922,23 +2632,6 @@ function App() {
     }
   }
 
-  function guessValueTypeFromSymbol(symbol: ElfSymbol): WatchVariable["value_type"] {
-    const name = symbol.name.toLowerCase();
-
-    if (name.includes("yaw") || name.includes("roll") || name.includes("pitch") ||
-        name.includes("angle") || name.includes("gyro") || name.includes("acc") ||
-        name.includes("temp") || name.includes("float")) return "float";
-
-    if (name.includes("tick") || name.includes("count") || name.includes("cnt") ||
-        name.includes("time") || name.includes("timestamp")) return "u32";
-
-    if (symbol.size === 4) return "u32";
-    if (symbol.size === 2) return "u16";
-    if (symbol.size === 1) return "u8";
-
-    return "u32";
-  }
-
   function addWatchFromSymbol(symbol: ElfSymbol) {
     const cached = symbolTypeCache[symbol.name];
     if (cached && cached.success) {
@@ -2963,29 +2656,18 @@ function App() {
 
   // ── Variable Picker helpers ─────────────────────────────────────────────
 
-  function isInvalidVariableNode(node: VariableTreeNode): boolean {
-    const name = node.name.trim();
-    const expr = node.expression.trim();
-    if (!name || !expr) return true;
-    if (name === "File" || expr === "File") return true;
-    if (name.endsWith("variables:") || expr.endsWith("variables:")) return true;
-    if (expr.startsWith("/") || expr.startsWith("\\")) return true;
-    if (expr.includes("gnu-tools") || expr.includes("newlib") || expr.includes("arm-none-eabi")) return true;
-    return false;
-  }
-
   async function loadGlobalVariables() {
     setVariableTreeLoading(true);
     setVariableTreeError("");
     try {
-      const result = await invoke<GdbListVariablesResult>("gdb_list_global_variables", {
-        request: { includeStatic: true, includeFunctions: false, maxVariables: 50000, includeSystemFiles: false },
+      const result = await gdbListGlobalVariables({
+        includeStatic: true, includeFunctions: false, maxVariables: 50000, includeSystemFiles: false,
       });
       if (!result.success) {
         setVariableTreeError(result.error || "Failed to list variables");
         return;
       }
-      const backendSourceFiles = uniqueSourceKeys(result.sourceFiles);
+      const backendSourceFiles = uniqueSourceKeys(result.sourceFiles, t.allFiles);
       setVariableSourceFiles(backendSourceFiles);
       const nodes: VariableTreeNode[] = result.variables
         .filter((v) => {
@@ -3020,25 +2702,6 @@ function App() {
     }
   }
 
-  function findNodeById(nodes: VariableTreeNode[], id: string): VariableTreeNode | null {
-    for (const n of nodes) {
-      if (n.id === id) return n;
-      if (n.children) {
-        const found = findNodeById(n.children, id);
-        if (found) return found;
-      }
-    }
-    return null;
-  }
-
-  function updateNodeInTree(nodes: VariableTreeNode[], id: string, updater: (n: VariableTreeNode) => VariableTreeNode): VariableTreeNode[] {
-    return nodes.map((n) => {
-      if (n.id === id) return updater(n);
-      if (n.children) return { ...n, children: updateNodeInTree(n.children, id, updater) };
-      return n;
-    });
-  }
-
   async function expandSymbolExpression(
     expression: string,
     maxArrayItems = 16,
@@ -3054,11 +2717,11 @@ function App() {
     // Try offline GDB expand
     if (elfPath) {
       try {
-        const result = await invoke<GdbExpandExpressionResult>("offline_gdb_expand_expression", {
-          req: { elfPath, gdbPath: gdbExePath || null, expression: expr, maxArrayItems },
+        const result = await offlineGdbExpandExpression({
+          elfPath, gdbPath: gdbExePath || null, expression: expr, maxArrayItems,
         });
         if (result?.success) {
-          await updateSymbolCache((c) => {
+          await updateSymbolCache({elfPath, symbolCacheRef, lastSymbolListRef, setSymbolCacheStats}, (c) => {
             if (!c.expandedByExpression) c.expandedByExpression = {};
             c.expandedByExpression[expr] = result;
           });
@@ -3069,8 +2732,8 @@ function App() {
     // Fallback to runtime GDB
     if (gdbStatus.running) {
       try {
-        const result = await invoke<GdbExpandExpressionResult>("gdb_expand_expression", {
-          request: { expression: expr, maxArrayItems },
+        const result = await gdbExpandExpression({
+          expression: expr, maxArrayItems,
         });
         if (result?.success) return result;
       } catch {}
@@ -3156,16 +2819,6 @@ function App() {
     addToRecentAdded(expr);
   }
 
-  function collectDrawableLeaves(node: VariableTreeNode): VariableTreeNode[] {
-    const result: VariableTreeNode[] = [];
-    function walk(n: VariableTreeNode) {
-      if (n.drawable && !n.expandable) result.push(n);
-      for (const c of n.children ?? []) walk(c);
-    }
-    walk(node);
-    return result;
-  }
-
   function batchAddDrawableChildren(parentNode: VariableTreeNode) {
     if (!parentNode.loadedChildren || !parentNode.children || parentNode.children.length === 0) {
       setProfileMessage({ type: "info", text: language === "zh" ? "请先展开节点" : "Expand the node first" });
@@ -3191,228 +2844,14 @@ function App() {
   }
 
   function getFilteredVariableTree(): VariableTreeNode[] {
-    let filtered = variableTree.filter((n) => !isInvalidVariableNode(n));
-    const selectedKey = normalizeSourceKey(selectedSourceFile);
-    if (selectedKey !== "all") {
-      filtered = filtered.filter((n) => normalizeSourceKey(getVariableNodeSourceKey(n)) === selectedKey);
-    }
-    if (variableSearch.trim()) {
-      const q = variableSearch.toLowerCase();
-      filtered = filtered.filter((n) =>
-        n.name.toLowerCase().includes(q)
-        || n.expression.toLowerCase().includes(q)
-        || (n.sourceFile || "").toLowerCase().includes(q)
-        || (n.sourcePath || "").toLowerCase().includes(q)
-      );
-    }
-    return filtered;
-  }
-
-  function normalizeSourceKey(key: string | null | undefined): string {
-    if (!key) return "unknown";
-    const trimmed = key.trim();
-    if (!trimmed) return "unknown";
-    if (trimmed === "all" || trimmed === t.allFiles) return "all";
-    return trimmed;
-  }
-
-  function getVariableNodeSourceKey(node: VariableTreeNode): string {
-    return node.sourcePath || node.sourceFile || "unknown";
-  }
-
-  function getVariableSymbolSourceKey(v: GdbVariableSymbol): string {
-    return v.sourcePath || v.sourceFile || "unknown";
-  }
-
-  // getNodeSourceKey alias removed — use getVariableNodeSourceKey directly
-
-  function uniqueSourceKeys(keys: string[]): string[] {
-    const seen = new Set<string>();
-    const result: string[] = [];
-    for (const raw of keys) {
-      const key = normalizeSourceKey(raw);
-      if (key === "unknown" || key === "all") continue;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      result.push(key);
-    }
-    return result;
-  }
-
-  // ── Path normalization & project root inference ─────────────────────────
-
-  function normalizeFsPath(path: string): string {
-    return path.replace(/\\/g, "/").replace(/\/+/g, "/");
-  }
-
-  function splitPath(path: string): string[] {
-    return normalizeFsPath(path).split("/").filter(Boolean);
-  }
-
-  function longestCommonPrefix(partsList: string[][]): string[] {
-    if (partsList.length === 0) return [];
-    const prefix: string[] = [];
-    for (let i = 0; ; i++) {
-      const first = partsList[0][i];
-      if (!first) break;
-      if (partsList.every((parts) => parts[i] === first)) {
-        prefix.push(first);
-      } else {
-        break;
-      }
-    }
-    return prefix;
-  }
-
-  function inferProjectRootFromSourceKeys(sourceKeys: string[]): string {
-    const valid = sourceKeys
-      .filter((k) => k !== "all" && k !== "unknown")
-      .map(normalizeFsPath)
-      .filter((p) => p.includes("/"));
-
-    if (valid.length === 0) return "";
-
-    const partsList = valid.map(splitPath);
-    let prefix = longestCommonPrefix(partsList);
-
-    // Don't eat meaningful project directories
-    const rootMarkers = new Set([
-      "Core", "User", "Drivers", "Middlewares", "USB_DEVICE",
-      "CommonTables", "Src", "task", "bsp", "components",
-      "application", "Application",
-    ]);
-
-    while (prefix.length > 0 && rootMarkers.has(prefix[prefix.length - 1])) {
-      prefix = prefix.slice(0, -1);
-    }
-
-    return prefix.join("/");
-  }
-
-  function getSourceDisplayPath(sourceKey: string, projectRoot: string): string {
-    const key = normalizeFsPath(normalizeSourceKey(sourceKey));
-    const root = normalizeFsPath(projectRoot);
-
-    if (key === "all") return t.allFiles;
-    if (key === "unknown") return t.unknownSource;
-
-    let relative = key;
-
-    if (root && key.toLowerCase().startsWith(root.toLowerCase() + "/")) {
-      relative = key.slice(root.length + 1);
-    }
-
-    // If no common root, try truncating from known project markers
-    const markers = [
-      "/Core/", "/User/", "/Drivers/", "/Middlewares/",
-      "/USB_DEVICE/", "/CommonTables/", "/Src/", "/task/",
-      "/bsp/", "/components/", "/application/", "/Application/",
-    ];
-
-    for (const marker of markers) {
-      const idx = relative.indexOf(marker);
-      if (idx >= 0) {
-        relative = relative.slice(idx + 1);
-        break;
-      }
-    }
-
-    // If still too long, keep only last 5 segments
-    const parts = relative.split("/").filter(Boolean);
-    if (parts.length > 5) {
-      relative = parts.slice(-5).join("/");
-    }
-
-    return relative || key;
-  }
-
-  // (stripProjectPrefix removed — all call sites now use getSourceDisplayPath with explicit projectRoot)
-
-  // ── Source File Tree builder ───────────────────────────────────────────
-
-  // (SourceFileTreeNode interface is defined at the top level near VariableTreeNode)
-
-  function buildSourceFileTree(sourceKeys: string[], nodes: VariableTreeNode[], projectRoot: string): SourceFileTreeNode[] {
-    const root: SourceFileTreeNode = { id: "root", name: "root", isFile: false, count: 0, children: [] };
-    const countByKey = new Map<string, number>();
-    for (const node of nodes) {
-      const key = getVariableNodeSourceKey(node);
-      countByKey.set(key, (countByKey.get(key) || 0) + 1);
-    }
-
-    for (const sourceKey of sourceKeys) {
-      if (sourceKey === "all" || sourceKey === "unknown") continue;
-      const displayPath = getSourceDisplayPath(sourceKey, projectRoot);
-      const parts = displayPath.split("/").filter(Boolean);
-      if (parts.length === 0) continue;
-
-      let cur = root;
-      let currentDisplayId = "";
-      for (let i = 0; i < parts.length; i++) {
-        const part = parts[i];
-        const isFile = i === parts.length - 1;
-        currentDisplayId = currentDisplayId ? `${currentDisplayId}/${part}` : part;
-        const childId = isFile
-          ? `file:${sourceKey}`
-          : `dir:${currentDisplayId}`;
-        let child = cur.children.find((c) => c.id === childId);
-        if (!child) {
-          child = {
-            id: childId,
-            name: part,
-            fullPath: isFile ? sourceKey : undefined,
-            displayPath: isFile ? displayPath : currentDisplayId,
-            isFile,
-            count: isFile ? (countByKey.get(sourceKey) || 0) : 0,
-            children: [],
-          };
-          cur.children.push(child);
-        }
-        cur = child;
-      }
-    }
-
-    function sortTree(node: SourceFileTreeNode) {
-      node.children.sort((a, b) => {
-        if (a.isFile !== b.isFile) return a.isFile ? 1 : -1;
-        return a.name.localeCompare(b.name);
-      });
-      node.children.forEach(sortTree);
-    }
-    function accumulateCount(node: SourceFileTreeNode): number {
-      if (node.isFile) return node.count;
-      node.count = node.children.reduce((sum, child) => sum + accumulateCount(child), 0);
-      return node.count;
-    }
-
-    sortTree(root);
-    accumulateCount(root);
-    return root.children;
+    return filterVariableTree(variableTree, selectedSourceFile, variableSearch, t.allFiles);
   }
 
   function getGroupedVariableTree(projectRoot: string): Record<string, VariableTreeNode[]> {
-    const nodes = getFilteredVariableTree();
-    const groups: Record<string, VariableTreeNode[]> = {};
-    for (const node of nodes) {
-      const key = normalizeSourceKey(getVariableNodeSourceKey(node));
-      if (key === "unknown") continue;
-      if (!groups[key]) groups[key] = [];
-      groups[key].push(node);
-    }
-    return Object.fromEntries(
-      Object.entries(groups).sort(([a], [b]) => getSourceDisplayPath(a, projectRoot).localeCompare(getSourceDisplayPath(b, projectRoot)))
-    );
+    return groupVariableTreeBySource(variableTree, selectedSourceFile, variableSearch, projectRoot, t.allFiles, t.unknownSource);
   }
 
-  const sourceFilesForSidebar: string[] = (() => {
-    const fromNodes = variableTree
-      .filter((n) => !isInvalidVariableNode(n))
-      .map(getVariableNodeSourceKey)
-      .map(normalizeSourceKey)
-      .filter((sf) => sf !== "unknown" && sf !== "all");
-    const cleaned = Array.from(new Set(fromNodes)).sort((a, b) => a.localeCompare(b));
-    return ["all", ...cleaned];
-  })();
+  const sourceFilesForSidebar = buildSourceFilesList(variableTree, t.allFiles);
 
   const projectRootForVariablePicker = useMemo(() => {
     return inferProjectRootFromSourceKeys(sourceFilesForSidebar.filter((k) => k !== "all"));
@@ -3421,22 +2860,21 @@ function App() {
   const sourceFileTree = buildSourceFileTree(
     sourceFilesForSidebar.filter((k) => k !== "all"),
     variableTree.filter((n) => !isInvalidVariableNode(n)),
-    projectRootForVariablePicker
+    projectRootForVariablePicker,
+    t.allFiles,
+    t.unknownSource,
   );
 
   // Reset selectedSourceFile if it's no longer in the sidebar list
   useEffect(() => {
-    const keys = new Set(sourceFilesForSidebar.map(normalizeSourceKey));
-    if (!keys.has(normalizeSourceKey(selectedSourceFile))) {
+    const keys = new Set(sourceFilesForSidebar.map((k) => normalizeSourceKey(k, t.allFiles)));
+    if (!keys.has(normalizeSourceKey(selectedSourceFile, t.allFiles))) {
       setSelectedSourceFile("all");
     }
   }, [sourceFilesForSidebar, selectedSourceFile]);
 
   // ── Command Palette helpers ──────────────────────────────────────────────
-
-  const GROUP_ICONS: Record<string, string> = {
-    Device: "◉", Watch: "◇", Variables: "⧉", Plot: "⌁", Profile: "◆", Tools: "⚙",
-  };
+  // (getCommandActions + runCommandAction extracted to src/app/commandActions.ts)
 
   function getFilteredCommandActions() {
     const actions = getCommandActions();
@@ -3450,133 +2888,29 @@ function App() {
     );
   }
 
-  function groupCommandActions(actions: CommandAction[]): Record<string, CommandAction[]> {
-    const groups: Record<string, CommandAction[]> = {};
-    for (const a of actions) {
-      if (!groups[a.group]) groups[a.group] = [];
-      groups[a.group].push(a);
-    }
-    return groups;
-  }
-
   // ── Watch Group helpers ──────────────────────────────────────────────────
 
   function getWatchGroupName(expr: string): string {
-    // ins_data.yaw -> ins_data
-    if (expr.includes(".")) return expr.split(".")[0];
-    // motor[0].speed -> motor[0]
-    const arrMatch = expr.match(/^(\w+\[\d+\])/);
-    if (arrMatch) return arrMatch[1];
-    return language === "zh" ? "全局" : "Global";
+    return getWatchGroupNameHelper(expr, language === "zh" ? "全局" : "Global");
   }
 
   // ── Agent Bridge / Snapshot helpers ──────────────────────────────────────
+  // (buildAgentSnapshot, buildAgentPromptFromSnapshot pure logic extracted to src/app/agentSnapshot.ts)
 
-  function buildAgentSnapshot() {
-    const errors: string[] = [];
-    if (connectError) errors.push(`connect: ${connectError}`);
-    if (watchError) errors.push(`watch: ${watchError}`);
-    if (gdbError) errors.push(`gdb: ${gdbError}`);
-    if (ocdError) errors.push(`ocd: ${ocdError}`);
-    if (variableTreeError) errors.push(`variables: ${variableTreeError}`);
-    if (symbolsError) errors.push(`symbols: ${symbolsError}`);
-    if (agentBridgeError) errors.push(`agent: ${agentBridgeError}`);
-    for (const v of watchVars) {
-      if (v.error) errors.push(`${v.expression}: ${v.error}`);
-      if (v.last_error) errors.push(`${v.expression}: ${v.last_error}`);
-    }
-
-    const okCount = watchVars.filter((v) => !v.stale && !v.error && v.last_update_ms != null).length;
-    const staleCount = watchVars.filter((v) => v.stale).length;
-    const latestValues = watchVars.slice(0, 5).map((v) => {
-      const val = v.value ?? "?";
-      return `${v.expression}=${val}`;
-    }).join(", ");
-
-    return {
-      schemaVersion: 1 as const,
-      kind: "octolink.agentSnapshot" as const,
-      generatedAt: new Date().toISOString(),
-      profile: {
-        name: currentProfileName,
-        path: currentProfilePath,
-        dirty: profileDirty,
-      },
-      project: {
-        elfPath,
-        deviceProfile,
-        openocdCfgFile: ocdCfgFile,
-      },
-      target: {
-        openocdRunning: ocdStatus.running,
-        gdbRunning: gdbStatus.running,
-        gdbConnected: gdbStatus.connected_to_target,
-        targetState: gdbStatus.target_state,
-        targetReady: ocdStatus.target_ready,
-      },
-      watch: {
-        running: watchRunning,
-        mode: watchMode,
-        intervalMs: watchInterval,
-        variables: watchVars.map((v) => ({
-          expression: v.expression,
-          group: getWatchGroupName(v.expression),
-          valueType: v.value_type,
-          value: v.value ?? null,
-          numericValue: parseWatchNumericValue(v.value),
-          status: (v.stale ? "stale" : v.error ? "error" : v.last_update_ms != null ? "ok" : "unknown") as "ok" | "error" | "stale" | "unknown",
-          plotVisible: plotChannelConfig[v.id]?.visible ?? chartVisibleIds[v.id] === true,
-          successCount: v.success_count,
-          errorCount: v.error_count,
-          lastUpdateMs: v.last_update_ms ?? null,
-          lastError: v.last_error ?? null,
-        })),
-      },
-      plot: {
-        xMode: plotXMode,
-        yScaleMode: plotYScaleMode,
-        windowSec: chartWindowSec,
-        visibleCount: watchVars.filter((v) => chartVisibleIds[v.id] === true).length,
-      },
-      markers: sessionMarkers.slice(-20),
-      dashboard: {
-        name: dashboardCanvas.name,
-        mode: dashboardMode,
-        widgetCount: dashboardCanvas.widgets.length,
-        widgets: dashboardCanvas.widgets.map(w => ({ id: w.id, type: w.type, title: w.title, bindings: w.bindings.map(b => b.expression) })),
-      },
-      variablePicker: {
-        loadedVariables: variableTree.length,
-        selectedSourceFile,
-        search: variableSearch,
-      },
-      logs: {
-        recentGdb: gdbLogs.slice(-50),
-        recentOpenOcd: ocdLogs.slice(-50),
-      },
-      errors,
-      summary: `Target ${gdbStatus.running ? "running" : "stopped"}. GDB ${gdbStatus.connected_to_target ? "connected" : "disconnected"}. ${watchVars.length} watch variables. ${okCount} OK, ${staleCount} stale. ${latestValues}`,
-    };
-  }
-
-  function buildAgentPromptFromSnapshot(snapshot: ReturnType<typeof buildAgentSnapshot>): string {
-    const lines = [
-      "# OctoLink Debug Snapshot",
-      "",
-      `**Profile:** ${snapshot.profile.name}${snapshot.profile.dirty ? " (modified)" : ""}`,
-      `**ELF:** ${snapshot.project.elfPath}`,
-      `**Target:** ${snapshot.target.targetState} | OpenOCD ${snapshot.target.openocdRunning ? "running" : "stopped"} | GDB ${snapshot.target.gdbConnected ? "connected" : "disconnected"}`,
-      "",
-      "## Watch Variables",
-      ...snapshot.watch.variables.map((v) => `- ${v.expression} = ${v.value ?? "?"} [${v.status}] (${v.group})`),
-      "",
-      "## Summary",
-      snapshot.summary,
-    ];
-    if (snapshot.errors.length > 0) {
-      lines.push("", "## Errors", ...snapshot.errors.map((e) => `- ${e}`));
-    }
-    return lines.join("\n");
+  function buildAgentSnapshot(): AgentSnapshot {
+    return buildAgentSnapshotPure({
+      profileName: currentProfileName, profilePath: currentProfilePath, profileDirty,
+      elfPath, deviceProfile, ocdCfgFile,
+      ocdStatus, gdbStatus,
+      watchRunning, watchMode, watchInterval, watchVars,
+      plotChannelConfig, chartVisibleIds,
+      plotXMode, plotYScaleMode, chartWindowSec,
+      sessionMarkers, dashboardCanvas, dashboardMode,
+      variableTree, selectedSourceFile, variableSearch,
+      gdbLogs, ocdLogs, getWatchGroupName,
+      connectError, watchError, gdbError, ocdError,
+      variableTreeError, symbolsError, agentBridgeError,
+    });
   }
 
   async function writeAgentSnapshot() {
@@ -3586,7 +2920,7 @@ function App() {
     }
     try {
       const snapshot = buildAgentSnapshot();
-      await invoke("write_text_file", { path: agentSnapshotPath, contents: JSON.stringify(snapshot, null, 2) });
+      await writeTextFile(agentSnapshotPath, JSON.stringify(snapshot, null, 2));
       setAgentLastWriteMs(Date.now());
       setAgentBridgeError("");
     } catch (e) {
@@ -3602,35 +2936,33 @@ function App() {
   }, [agentBridgeEnabled, agentSnapshotPath, agentSnapshotIntervalMs, watchVars, gdbStatus, ocdStatus]);
 
   // ── Command Palette ──────────────────────────────────────────────────────
+  // (isEditableTarget, normalizeKeyCombo, formatShortcut extracted to src/app/keyboardHelpers.ts)
 
-  function isEditableTarget(target: EventTarget | null): boolean {
-    const el = target as HTMLElement | null;
-    if (!el) return false;
-    const tag = el.tagName?.toLowerCase();
-    return tag === "input" || tag === "textarea" || tag === "select" || el.isContentEditable;
-  }
+  const commandActionsState: CommandActionsState = {
+    ocdStatus, gdbStatus, watchRunning, watchVars,
+    selectedWidgetIds, widgetClipboard, dashboardCanvas,
+    dashboardUndoStack, dashboardRedoStack, language,
+    variableTree, symbols, gdbConnected: gdbStatus.connected_to_target,
+  };
 
-  function normalizeKeyCombo(e: KeyboardEvent): string {
-    const parts: string[] = [];
-    if (e.ctrlKey || e.metaKey) parts.push("Ctrl");
-    if (e.altKey) parts.push("Alt");
-    if (e.shiftKey) parts.push("Shift");
-    let key = e.key;
-    if (key === " ") key = "Space";
-    else if (key.length === 1) key = key.toUpperCase();
-    else if (key.startsWith("Arrow")) key = key.replace("Arrow", "");
-    else key = key[0].toUpperCase() + key.slice(1);
-    parts.push(key);
-    return parts.join("+");
-  }
+  const commandActionsCallbacks: CommandActionsCallbacks = {
+    connectToDevice, disconnectDevice, startOpenOcd, stopOpenOcd, startGdb, connectToOpenOcd,
+    startWatchPolling, stopWatchPolling, clearChartHistory, clearWatch,
+    setAllVariablesVisible, setVariablePickerOpen, loadGlobalVariables,
+    setSymbolBrowserOpen, loadElfSymbols, exportWatchDataCsv,
+    setPlotXMode, setPlotYScaleMode, setChartVersion,
+    newProfile, openProfile, saveProfile, saveProfileAs,
+    setSettingsOpen, setDevToolsOpen, setDebugSnapshotOpen, setAgentBridgeOpen,
+    resetWorkspaceLayout, applyLayoutPreset,
+    newSession, saveSession, openSession,
+    setDashboardMode, setActiveLeftTab, saveDashboard, openDashboard, newDashboard,
+    undoCanvasChange, redoCanvasChange, copySelectedWidgets, pasteWidgets,
+    deleteSelectedWidgets, selectAllWidgets, duplicateSelectedWidgets,
+    saveWorkspace, openWorkspace,
+  };
 
-  function formatShortcut(shortcut: string): string {
-    const isMac = navigator.platform.toLowerCase().includes("mac");
-    return shortcut
-      .replace(/Ctrl/g, isMac ? "⌘" : "Ctrl")
-      .replace(/Shift/g, isMac ? "⇧" : "Shift")
-      .replace(/Alt/g, isMac ? "⌥" : "Alt")
-      .replace(/\+/g, " ");
+  function getCommandActions(): CommandAction[] {
+    return buildCommandActions(t, commandActionsState, commandActionsCallbacks);
   }
 
   function runCommandAction(action: CommandAction) {
@@ -3639,74 +2971,6 @@ function App() {
       console.error("[command action failed]", action.id, e);
       setProfileMessage({ type: "error", text: String(e) });
     });
-  }
-
-  function getCommandActions(): CommandAction[] {
-    return [
-      { id: "connect", title: t.connectToDevice, group: "Device", keywords: ["connect", "device", "openocd", "gdb"], enabled: true, run: connectToDevice },
-      { id: "disconnect", title: t.disconnect, group: "Device", keywords: ["disconnect", "stop"], enabled: ocdStatus.running || gdbStatus.running, run: disconnectDevice },
-      { id: "start-ocd", title: t.startOpenOcd, group: "Device", keywords: ["openocd", "start"], enabled: !ocdStatus.running, run: startOpenOcd },
-      { id: "stop-ocd", title: t.stopOpenOcd, group: "Device", keywords: ["openocd", "stop"], enabled: ocdStatus.running, run: stopOpenOcd },
-      { id: "start-gdb", title: t.startGdb, group: "Device", keywords: ["gdb", "start"], enabled: !gdbStatus.running, run: startGdb },
-      { id: "connect-gdb", title: t.connect, group: "Device", keywords: ["gdb", "connect"], enabled: gdbStatus.running && !gdbStatus.connected_to_target, run: connectToOpenOcd },
-      { id: "start-watch", title: t.startWatch, group: "Watch", keywords: ["watch", "start", "poll"], enabled: watchVars.length > 0 && !watchRunning && gdbStatus.connected_to_target, run: startWatchPolling },
-      { id: "stop-watch", title: t.stopWatch, group: "Watch", keywords: ["watch", "stop"], enabled: watchRunning, run: stopWatchPolling },
-      { id: "clear-history", title: t.clearHistory, group: "Watch", keywords: ["clear", "history"], enabled: true, run: clearChartHistory },
-      { id: "add-watch", title: t.addWatch, group: "Watch", keywords: ["add", "watch", "variable"], enabled: true, run: () => { const el = document.querySelector(".watch-input") as HTMLInputElement | null; if (el) el.focus(); } },
-      { id: "show-all", title: t.showAll, group: "Watch", keywords: ["show", "all", "visible"], enabled: true, run: () => setAllVariablesVisible(true) },
-      { id: "hide-all", title: t.hideAll, group: "Watch", keywords: ["hide", "all", "visible"], enabled: true, run: () => setAllVariablesVisible(false) },
-      { id: "var-picker", title: t.variablePicker, group: "Variables", keywords: ["variable", "picker", "browse", "global"], enabled: true, run: () => { setVariablePickerOpen(true); if (variableTree.length === 0 && gdbStatus.running) loadGlobalVariables(); } },
-      { id: "reload-vars", title: t.reloadVariables, group: "Variables", keywords: ["reload", "variables"], enabled: gdbStatus.running, run: loadGlobalVariables },
-      { id: "symbol-browser", title: t.symbolBrowser, group: "Variables", keywords: ["symbol", "browser", "nm"], enabled: true, run: () => { setSymbolBrowserOpen(true); if (symbols.length === 0) loadElfSymbols(); } },
-      { id: "export-csv", title: t.exportWatchDataCsv, group: "Plot", keywords: ["export", "csv", "data"], enabled: true, run: exportWatchDataCsv },
-      { id: "x-auto", title: `${t.xMode}: ${t.autoFit}`, group: "Plot", keywords: ["x", "mode", "auto", "fit"], enabled: true, run: () => { setPlotXMode("auto_fit"); setChartVersion((v) => v + 1); } },
-      { id: "x-rolling", title: `${t.xMode}: ${t.rollingWindow}`, group: "Plot", keywords: ["x", "mode", "rolling"], enabled: true, run: () => { setPlotXMode("rolling"); setChartVersion((v) => v + 1); } },
-      { id: "x-full", title: `${t.xMode}: ${t.fullHistory}`, group: "Plot", keywords: ["x", "mode", "full", "history"], enabled: true, run: () => { setPlotXMode("full_history"); setChartVersion((v) => v + 1); } },
-      { id: "y-global", title: `${t.yScaleMode}: ${t.globalScale}`, group: "Plot", keywords: ["y", "mode", "global"], enabled: true, run: () => setPlotYScaleMode("global") },
-      { id: "y-perchannel", title: `${t.yScaleMode}: ${t.perChannelScale}`, group: "Plot", keywords: ["y", "mode", "per", "channel"], enabled: true, run: () => setPlotYScaleMode("per_channel") },
-      { id: "y-stacked", title: `${t.yScaleMode}: ${t.stackedScale}`, group: "Plot", keywords: ["y", "mode", "stacked"], enabled: true, run: () => setPlotYScaleMode("stacked") },
-      { id: "new-profile", title: t.newProfile, group: "Profile", keywords: ["new", "profile"], enabled: true, run: newProfile },
-      { id: "open-profile", title: t.openProfile, group: "Profile", keywords: ["open", "profile"], enabled: true, run: openProfile },
-      { id: "save-profile", title: t.saveProfile, group: "Profile", keywords: ["save", "profile"], enabled: true, run: saveProfile },
-      { id: "save-profile-as", title: t.saveProfileAs, group: "Profile", keywords: ["save", "profile", "as"], enabled: true, run: saveProfileAs },
-      { id: "settings", title: t.settings, group: "Tools", keywords: ["settings", "config"], enabled: true, run: () => setSettingsOpen(true) },
-      { id: "dev-tools", title: t.developerTools, group: "Tools", keywords: ["dev", "tools", "debug"], enabled: true, run: () => setDevToolsOpen(true) },
-      { id: "debug-snapshot", title: t.debugSnapshot, group: "Tools", keywords: ["debug", "snapshot", "json"], enabled: true, run: () => setDebugSnapshotOpen(true) },
-      { id: "agent-bridge", title: t.agentBridge, group: "Tools", keywords: ["agent", "bridge", "snapshot"], enabled: true, run: () => setAgentBridgeOpen(true) },
-      { id: "reset-layout", title: t.resetLayout, group: "View", keywords: ["reset", "layout", "workspace"], enabled: true, run: resetWorkspaceLayout },
-      { id: "layout-balanced", title: `${t.layoutPreset}: ${t.balanced}`, group: "View", keywords: ["layout", "balanced"], enabled: true, run: () => applyLayoutPreset("balanced") },
-      { id: "layout-plot", title: `${t.layoutPreset}: ${t.plotFocus}`, group: "View", keywords: ["layout", "plot"], enabled: true, run: () => applyLayoutPreset("plot_focus") },
-      { id: "layout-watch", title: `${t.layoutPreset}: ${t.watchFocus}`, group: "View", keywords: ["layout", "watch"], enabled: true, run: () => applyLayoutPreset("watch_focus") },
-      { id: "layout-console", title: `${t.layoutPreset}: ${t.consoleFocus}`, group: "View", keywords: ["layout", "console"], enabled: true, run: () => applyLayoutPreset("console_focus") },
-      { id: "layout-varwork", title: `${t.layoutPreset}: ${t.variableWork}`, group: "View", keywords: ["layout", "variable"], enabled: true, run: () => applyLayoutPreset("variable_work") },
-      { id: "new-session", title: t.newSession, group: "Session", keywords: ["new", "session"], enabled: true, run: newSession },
-      { id: "save-session", title: t.saveSession, group: "Session", keywords: ["save", "session"], enabled: true, run: saveSession },
-      { id: "open-session", title: t.openSession, group: "Session", keywords: ["open", "session"], enabled: true, run: openSession },
-      { id: "dashboard-classic", title: language === "zh" ? "经典工作台" : "Classic Workspace", group: "Dashboard", keywords: ["classic", "workspace"], enabled: true, run: () => setDashboardMode("classic") },
-      { id: "dashboard-canvas", title: t.dashboardCanvas, group: "Dashboard", keywords: ["dashboard", "canvas"], enabled: true, run: () => setDashboardMode("dashboard") },
-      { id: "widget-palette", title: t.widgetPalette, group: "Dashboard", keywords: ["widget", "palette", "add"], enabled: true, run: () => setActiveLeftTab("widgets") },
-      { id: "save-dashboard", title: t.saveDashboard, group: "Dashboard", keywords: ["save", "dashboard"], enabled: true, run: saveDashboard },
-      { id: "open-dashboard", title: t.openDashboard, group: "Dashboard", keywords: ["open", "dashboard"], enabled: true, run: openDashboard },
-      { id: "new-dashboard", title: t.newDashboard, group: "Dashboard", keywords: ["new", "dashboard"], enabled: true, run: newDashboard },
-      // ── Edit commands ──
-      { id: "edit.undo", title: language === "zh" ? "撤销" : "Undo", group: "Edit", keywords: ["undo", "撤销"], enabled: dashboardUndoStack.length > 0, shortcut: "Ctrl+Z", run: undoCanvasChange },
-      { id: "edit.redo", title: language === "zh" ? "重做" : "Redo", group: "Edit", keywords: ["redo", "重做"], enabled: dashboardRedoStack.length > 0, shortcut: "Ctrl+Y", run: redoCanvasChange },
-      { id: "edit.copy", title: language === "zh" ? "复制组件" : "Copy Widget", group: "Edit", keywords: ["copy", "widget", "复制"], enabled: selectedWidgetIds.length > 0, shortcut: "Ctrl+C", run: copySelectedWidgets },
-      { id: "edit.paste", title: language === "zh" ? "粘贴组件" : "Paste Widget", group: "Edit", keywords: ["paste", "widget", "粘贴"], enabled: widgetClipboard.length > 0, shortcut: "Ctrl+V", run: pasteWidgets },
-      { id: "edit.cut", title: language === "zh" ? "剪切组件" : "Cut Widget", group: "Edit", keywords: ["cut", "widget", "剪切"], enabled: selectedWidgetIds.length > 0, shortcut: "Ctrl+X", run: () => { copySelectedWidgets(); deleteSelectedWidgets(); } },
-      { id: "edit.delete", title: language === "zh" ? "删除组件" : "Delete Widget", group: "Edit", keywords: ["delete", "remove", "删除"], enabled: selectedWidgetIds.length > 0, shortcut: "Delete", run: deleteSelectedWidgets },
-      { id: "edit.select-all", title: language === "zh" ? "全选组件" : "Select All Widgets", group: "Edit", keywords: ["select all", "全选"], enabled: dashboardCanvas.widgets.length > 0, shortcut: "Ctrl+A", run: selectAllWidgets },
-      { id: "edit.duplicate", title: language === "zh" ? "复制一份" : "Duplicate Widget", group: "Edit", keywords: ["duplicate", "copy", "复制一份"], enabled: selectedWidgetIds.length > 0, shortcut: "Ctrl+D", run: duplicateSelectedWidgets },
-      // ── Workspace commands ──
-      { id: "workspace.save", title: language === "zh" ? "保存工作区" : "Save Workspace", group: "Workspace", keywords: ["save", "workspace", "保存"], enabled: true, shortcut: "Ctrl+S", run: saveWorkspace },
-      { id: "workspace.open", title: language === "zh" ? "打开工作区" : "Open Workspace", group: "Workspace", keywords: ["open", "workspace", "打开"], enabled: true, shortcut: "Ctrl+O", run: openWorkspace },
-      // ── Tab commands ──
-      { id: "tab.device", title: language === "zh" ? "设备面板" : "Device Panel", group: "View", keywords: ["device", "tab", "设备"], enabled: true, shortcut: "Ctrl+1", run: () => setActiveLeftTab("device") },
-      { id: "tab.variables", title: language === "zh" ? "变量面板" : "Variables Panel", group: "View", keywords: ["variables", "tab", "变量"], enabled: true, shortcut: "Ctrl+2", run: () => setActiveLeftTab("variables") },
-      { id: "tab.watch", title: language === "zh" ? "监视面板" : "Watch Panel", group: "View", keywords: ["watch", "tab", "监视"], enabled: true, shortcut: "Ctrl+3", run: () => setActiveLeftTab("watch") },
-      { id: "tab.widgets", title: language === "zh" ? "组件面板" : "Widgets Panel", group: "View", keywords: ["widgets", "tab", "组件"], enabled: true, shortcut: "Ctrl+4", run: () => setActiveLeftTab("widgets") },
-      { id: "tab.stream", title: language === "zh" ? "串口面板" : "Stream Panel", group: "View", keywords: ["stream", "tab", "串口"], enabled: true, shortcut: "Ctrl+5", run: () => setActiveLeftTab("stream") },
-    ];
   }
 
   // ── Unified keyboard shortcut handler ───────────────────────────────
@@ -3790,43 +3054,43 @@ function App() {
   // ── DevTools handlers ───────────────────────────────────────────────────
 
   async function checkStatus() {
-    try { setStatus(await invoke<BackendStatus>("get_backend_status")); } catch { setStatus(null); }
+    try { setStatus(await getBackendStatus()); } catch { setStatus(null); }
   }
 
   async function checkToolchain() {
-    try { setTools(await invoke<ToolStatus[]>("check_toolchain")); } catch { setTools([]); }
+    try { setTools(await checkToolchainApi()); } catch { setTools([]); }
   }
 
   async function evaluateExpr() {
     setEvalLoading(true); setEvalError(""); setEvalResult(null);
     try {
-      setEvalResult(await invoke<EvaluateExpressionResult>("evaluate_expression", {
-        request: { expression, timeout_ms: 2000 },
+      setEvalResult(await evaluateExpression({
+        expression, timeout_ms: 2000,
       }));
     } catch (e) { setEvalError(String(e)); } finally { setEvalLoading(false); }
   }
 
   async function readCpuid() {
     setEvalLoading(true); setEvalError(""); setEvalResult(null); setMemBytesResult(null); setMonitorResult(null);
-    try { setEvalResult(await invoke<EvaluateExpressionResult>("read_memory_u32", { address: "0xE000ED00" })); }
+    try { setEvalResult(await readMemoryU32("0xE000ED00")); }
     catch (e) { setEvalError(String(e)); } finally { setEvalLoading(false); }
   }
 
   async function readCpuidByBytes() {
     setEvalLoading(true); setEvalError(""); setEvalResult(null); setMemBytesResult(null); setMonitorResult(null);
-    try { setMemBytesResult(await invoke<ReadMemoryBytesResult>("read_memory_bytes", { address: "0xE000ED00", length: 4 })); }
+    try { setMemBytesResult(await readMemoryBytes("0xE000ED00", 4)); }
     catch (e) { setEvalError(String(e)); } finally { setEvalLoading(false); }
   }
 
   async function readCpuidByMdw() {
     setEvalLoading(true); setEvalError(""); setEvalResult(null); setMemBytesResult(null); setMonitorResult(null);
-    try { setMonitorResult(await invoke<OpenOcdMonitorResult>("monitor_mdw", { address: "0xE000ED00", count: 1 })); }
+    try { setMonitorResult(await monitorMdw("0xE000ED00", 1)); }
     catch (e) { setEvalError(String(e)); } finally { setEvalLoading(false); }
   }
 
   async function sendCustomMiCommand() {
     setGdbError("");
-    try { await invoke<GdbCommandResult>("send_gdb_mi_command", { command: miCommand }); }
+    try { await sendGdbMiCommand(miCommand); }
     catch (e) { setGdbError(String(e)); }
   }
 
@@ -3838,12 +3102,12 @@ function App() {
 
   // ── Serial Commands ───────────────────────────────────────────────────
   async function refreshSerialPorts() {
-    try { const ports = await invoke<SerialPortInfo[]>("list_serial_ports"); setSerialPorts(ports); if (ports.length > 0 && !serialPortName) setSerialPortName(ports[0].portName); } catch (e) { setProfileMessage({ type: "error", text: String(e) }); }
+    try { const ports = await listSerialPorts(); setSerialPorts(ports); if (ports.length > 0 && !serialPortName) setSerialPortName(ports[0].portName); } catch (e) { setProfileMessage({ type: "error", text: String(e) }); }
   }
   async function openSerial() {
     if (!serialPortName) { pushToast("error", language === "zh" ? "未选择串口" : "No port selected"); return; }
     try {
-      const status = await invoke<SerialStatus>("open_serial", { request: { portName: serialPortName, baudRate: Number(serialBaudRate), dataBits: Number(serialDataBits), stopBits: Number(serialStopBits), parity: serialParity, flowControl: serialFlowControl, timeoutMs: 50 } });
+      const status = await openSerialApi({ portName: serialPortName, baudRate: Number(serialBaudRate), dataBits: Number(serialDataBits), stopBits: Number(serialStopBits), parity: serialParity, flowControl: serialFlowControl, timeoutMs: 50 });
       setSerialStatus(status);
       if (status.lastError) { pushToast("error", language === "zh" ? "串口打开失败" : "Serial open failed", status.lastError); return; }
       pushToast("success", language === "zh" ? "串口已打开" : "Serial opened", `${serialPortName} @ ${serialBaudRate}`);
@@ -3852,31 +3116,25 @@ function App() {
     } catch (e) { pushToast("error", language === "zh" ? "串口打开失败" : "Serial open failed", String(e)); }
   }
   async function closeSerial() {
-    try { const status = await invoke<SerialStatus>("close_serial"); setSerialStatus(status); serialAutoOpenedRef.current = false; pushToast("info", language === "zh" ? "串口已关闭" : "Serial closed"); } catch (e) { pushToast("error", language === "zh" ? "串口关闭失败" : "Serial close failed", String(e)); }
+    try { const status = await closeSerialApi(); setSerialStatus(status); serialAutoOpenedRef.current = false; pushToast("info", language === "zh" ? "串口已关闭" : "Serial closed"); } catch (e) { pushToast("error", language === "zh" ? "串口关闭失败" : "Serial close failed", String(e)); }
   }
   async function refreshSerialStatus() {
-    try { const status = await invoke<SerialStatus>("get_serial_status"); setSerialStatus(status); } catch {}
+    try { const status = await getSerialStatus(); setSerialStatus(status); } catch {}
   }
   async function handleTerminalSend(data: { text: string; mode: "text"|"hex"; newline: "none"|"lf"|"crlf" }) {
     try {
-      let bytes: number[];
-      if (data.mode === "hex") {
-        const hex = data.text.replace(/0x/gi, "").replace(/\s+/g, " ").trim();
-        bytes = hex.split(" ").filter(s => s.length > 0).map(s => parseInt(s, 16)).filter(n => !isNaN(n));
-      } else {
-        const withNewline = data.newline === "lf" ? data.text + "\n" : data.newline === "crlf" ? data.text + "\r\n" : data.text;
-        bytes = Array.from(new TextEncoder().encode(withNewline));
-      }
-      if (bytes.length === 0) return;
-      const status = await invoke<SerialStatus>("write_serial", { request: { data: bytes } });
+      const encoded = buildSerialTxBytes(data.text, data.mode, data.newline);
+      if (encoded.length === 0) return;
+      const bytes = Array.from(encoded);
+      const status = await writeSerial({ data: bytes });
       setSerialStatus(status);
       const hex = bytes.map(b => b.toString(16).padStart(2, "0").toUpperCase()).join(" ");
-      const text = new TextDecoder().decode(new Uint8Array(bytes));
+      const text = new TextDecoder().decode(encoded);
       appendTerminalLine("tx", text, hex, bytes);
     } catch (e) { appendTerminalLine("system", `TX Error: ${e}`, "", []); }
   }
   function appendTerminalLine(direction: "rx"|"tx"|"system", text: string, hex: string, bytes: number[]) {
-    const line: SerialTerminalLine = { id: `sl-${Date.now()}-${Math.random().toString(36).slice(2,6)}`, t: Date.now(), direction, text, hex, bytes };
+    const line = createTerminalLine(direction, text, hex, bytes, `sl-${Date.now()}-${Math.random().toString(36).slice(2,6)}`, Date.now());
     serialTerminalQueueRef.current.push(line);
     if (serialTerminalQueueRef.current.length > 2000) {
       serialTerminalQueueRef.current = serialTerminalQueueRef.current.slice(-1000);
@@ -3920,44 +3178,18 @@ function App() {
   }
 
   async function copySerialTerminal() {
-    const text = serialTerminalLines.map(l => `[${l.direction.toUpperCase()}] ${l.text}`).join("\n");
+    const text = copySerialTerminalText(serialTerminalLines);
     try { await navigator.clipboard.writeText(text); setProfileMessage({ type: "success", text: language === "zh" ? "已复制" : "Copied" }); } catch {}
   }
   async function saveSerialTerminal() {
     try {
-      const text = serialTerminalLines.map(l => `[${new Date(l.t).toISOString()}] [${l.direction.toUpperCase()}] ${l.text}\t${l.hex}`).join("\n");
-      const path = await save({ title: "Save Terminal Log", defaultPath: `serial_${new Date().toISOString().slice(0,10)}.log`, filters: [{ name: "Log", extensions: ["log", "txt"] }] }) as string | null;
-      if (path) { await invoke("write_text_file", { path, contents: text }); setProfileMessage({ type: "success", text: language === "zh" ? "已保存" : "Saved" }); }
+      const path = await saveSerialTerminalText(serialTerminalLines);
+      if (path) setProfileMessage({ type: "success", text: language === "zh" ? "已保存" : "Saved" });
     } catch {}
   }
 
 
   // ── Serial RX Handler ──────────────────────────────────────────────────
-  function isLikelyBinary(bytes: number[]): boolean {
-    if (bytes.length === 0) return false;
-    const sample = bytes.slice(0, Math.min(bytes.length, 128));
-    let bad = 0;
-    for (const b of sample) {
-      const printable = b === 9 || b === 10 || b === 13 || (b >= 32 && b <= 126);
-      if (!printable) bad++;
-    }
-    return bad / sample.length > 0.25;
-  }
-  function formatSerialRxForTerminal(event: SerialRxEvent): { text: string; hex: string; bytes: number[] } {
-    const bytes = event.bytes;
-    const maxPreview = 160;
-    const preview = bytes.slice(0, maxPreview);
-    const truncated = bytes.length > maxPreview;
-    const hex = preview.map(b => b.toString(16).padStart(2, "0").toUpperCase()).join(" ") + (truncated ? ` … +${bytes.length - maxPreview}B` : "");
-    let text: string;
-    if (isLikelyBinary(bytes)) {
-      text = `[binary ${bytes.length}B]`;
-    } else {
-      text = event.textLossy;
-      if (text.length > 300) text = text.slice(0, 300) + ` … +${text.length - 300} chars`;
-    }
-    return { text, hex, bytes: preview };
-  }
   function handleSerialRx(event: SerialRxEvent) {
     const mode = serialDecoderModeRef.current;
     // In binary mode, skip terminal line generation unless terminal is visible and not paused
@@ -3989,277 +3221,50 @@ function App() {
   }
 
   function decodeLineKV(text: string) {
-    serialLineBufferRef.current += text;
-    if (serialLineBufferRef.current.length > 8192) {
-      appendTerminalLine("system", "Line buffer overflow, clearing", "", []);
-      serialLineBufferRef.current = serialLineBufferRef.current.slice(-4096);
-    }
-    const parts = serialLineBufferRef.current.split(/[\r\n]+/);
-    serialLineBufferRef.current = parts.pop() || "";
-    for (const line of parts) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      const match = trimmed.match(/^(\w[\w.]*)\s*[:=,\s]\s*(-?[\d.]+(?:[eE][+-]?\d+)?)\s*$/);
-      if (match) {
-        const key = `stream:${match[1]}`;
-        const name = match[1];
-        const val = parseFloat(match[2]);
-        const vt: WatchVariable["value_type"] = Number.isInteger(val) ? (val >= 0 ? "u32" : "i32") : "float";
-        updateStreamVariable(key, name, vt, val, trimmed);
-      }
-    }
+    decodeLineKVPairs(text, serialLineBufferRef, (key, name, vt, val, raw) => {
+      updateStreamVariable(key, name, vt, val, raw);
+    }, appendSystemLine);
   }
 
   function decodeJsonLines(text: string) {
-    serialLineBufferRef.current += text;
-    if (serialLineBufferRef.current.length > 8192) {
-      appendTerminalLine("system", "Line buffer overflow, clearing", "", []);
-      serialLineBufferRef.current = serialLineBufferRef.current.slice(-4096);
-    }
-    const parts = serialLineBufferRef.current.split(/[\r\n]+/);
-    serialLineBufferRef.current = parts.pop() || "";
-    for (const line of parts) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      try {
-        const obj = JSON.parse(trimmed);
-        if (typeof obj !== "object" || !obj) continue;
-        const key = obj.id != null ? `stream:${obj.id}` : obj.name ? `stream:${obj.name}` : null;
-        if (!key) continue;
-        const name = obj.name || String(obj.id || key);
-        const vt = mapJsonTypeToValueType(obj.type);
-        const val = obj.value;
-        const shape = obj.shape;
-        updateStreamVariable(key, name, vt, val, trimmed, shape);
-      } catch {}
-    }
-  }
-
-  function mapJsonTypeToValueType(t?: string): WatchVariable["value_type"] {
-    if (!t) return "float";
-    const tl = t.toLowerCase();
-    if (tl.includes("float")) return "float";
-    if (tl.includes("u32") || tl.includes("uint32")) return "u32";
-    if (tl.includes("i32") || tl.includes("int32")) return "i32";
-    if (tl.includes("u16") || tl.includes("uint16")) return "u16";
-    if (tl.includes("i16") || tl.includes("int16")) return "i16";
-    if (tl.includes("u8") || tl.includes("uint8")) return "u8";
-    if (tl.includes("i8") || tl.includes("int8")) return "i8";
-    return "raw";
+    decodeJsonLinesPairs(text, serialLineBufferRef, (key, name, vt, val, raw, shape) => {
+      updateStreamVariable(key, name, vt, val, raw, shape);
+    }, appendSystemLine);
   }
 
   // ── OctoLink Binary Decoder ────────────────────────────────────────────
-  const OCTO_MAX_SHAPE_DIMS = 4;
-  const OCTO_MAX_PAYLOAD = 128;
-  const OCTO_MAX_FRAME_LEN = 142; // 2+1+2+1+1+4+2+128+1
-  const OCTO_DECODE_BUFFER_LIMIT = 8192;
 
-  const OCTO_VALUE_TYPE_SIZES: Record<number, number | null> = {
-    1: 4, 2: 4, 3: 4,  // i32, u32, f32
-    4: 2, 5: 2,         // i16, u16
-    6: 1, 7: 1,         // i8, u8
-    8: null,            // raw: any
-    9: null, 10: null, 11: null, // arrays: checked separately
-  };
-
-  function expectedPayloadOk(vt: number, payloadLen: number, shape: number[]): boolean {
-    if (payloadLen === 0) return false;
-    if (payloadLen > OCTO_MAX_PAYLOAD) return false;
-    switch (vt) {
-      case 1: case 2: case 3: return payloadLen === 4;
-      case 4: case 5: return payloadLen === 2;
-      case 6: case 7: return payloadLen === 1;
-      case 8: return payloadLen >= 1 && payloadLen <= OCTO_MAX_PAYLOAD; // raw
-      case 9: // f32 array
-        if (payloadLen % 4 !== 0) return false;
-        return shape.length >= 1 ? payloadLen === shape[0] * 4 : true;
-      case 10: // u16 array
-        if (payloadLen % 2 !== 0) return false;
-        return shape.length >= 1 ? payloadLen === shape[0] * 2 : true;
-      case 11: // u8 matrix
-        return shape.length >= 2 ? payloadLen === shape[0] * shape[1] : true;
-      default: return false;
-    }
-  }
-
-  function throttleCrcLog(metrics: DecoderMetrics) {
-    const now = Date.now();
-    if (now - metrics.lastCrcLogMs > 1000) {
-      if (metrics.crcErrorSinceLastLog > 0) {
-        appendTerminalLine("system", `[decoder] CRC errors: ${metrics.crcErrorSinceLastLog}, resync drops: ${metrics.resyncDropBytes}B, buf: ${metrics.decodeBufferLen}`, "", []);
-        metrics.crcErrorSinceLastLog = 0;
-        metrics.lastCrcLogMs = now;
-      }
-    }
-  }
+  function appendSystemLine(msg: string) { appendTerminalLine("system", msg, "", []); }
 
   function decodeOctolinkBinary() {
-    let buf = serialDecodeBufferRef.current;
     const m = decoderMetricsRef.current;
-    while (buf.length >= 10) {
-      // Find SOF
-      const sof = buf.indexOf(0xA5);
-      if (sof < 0) { buf = []; break; }
-      if (sof > 0) { m.resyncDropBytes += sof; buf = buf.slice(sof); }
-      if (buf.length < 10) break;
-      // Validate second byte
-      if (buf[1] !== 0x5A) { buf = buf.slice(1); continue; }
-      // Header: [0]=0xA5 [1]=0x5A [2]=version [3]=varIdLo [4]=varIdHi [5]=valueType [6]=shapeLen
-      const version = buf[2];
-      if (version !== 1) { m.invalidHeader++; buf = buf.slice(2); continue; }
-      const varId = buf[3] | (buf[4] << 8);
-      const valueType = buf[5];
-      const shapeLen = buf[6];
-      // Hard bound: shapeLen
-      if (shapeLen > OCTO_MAX_SHAPE_DIMS) { m.invalidLength++; buf = buf.slice(1); continue; }
-      // Validate valueType
-      if (!(valueType in OCTO_VALUE_TYPE_SIZES) && valueType !== 8 && valueType !== 9 && valueType !== 10 && valueType !== 11) { m.invalidHeader++; buf = buf.slice(1); continue; }
-      const shapeStart = 7;
-      const payloadLenIndex = shapeStart + shapeLen;
-      if (buf.length < payloadLenIndex + 2) break; // need more data, legitimate wait
-      const payloadLen = buf[payloadLenIndex] | (buf[payloadLenIndex + 1] << 8);
-      // Hard bound: payloadLen
-      if (payloadLen > OCTO_MAX_PAYLOAD) { m.invalidLength++; buf = buf.slice(1); continue; }
-      const payloadStart = payloadLenIndex + 2;
-      const crcIndex = payloadStart + payloadLen;
-      const totalLen = crcIndex + 1;
-      // Hard bound: totalLen
-      if (totalLen > OCTO_MAX_FRAME_LEN) { m.invalidLength++; buf = buf.slice(1); continue; }
-      if (buf.length < totalLen) break; // need more data, legitimate wait
-      // Extract shape and payload
-      const shape = shapeLen > 0 ? Array.from(buf.slice(shapeStart, shapeStart + shapeLen)) : [];
-      // Validate payload length matches expected for valueType
-      if (!expectedPayloadOk(valueType, payloadLen, shape)) { m.invalidLength++; buf = buf.slice(1); continue; }
-      const payload = buf.slice(payloadStart, payloadStart + payloadLen);
-      // CRC: XOR from index 2 (version) to last payload byte
-      let crc = 0;
-      for (let i = 2; i < crcIndex; i++) crc ^= buf[i];
-      const expectedCrc = buf[crcIndex];
-      if (crc !== expectedCrc) {
-        m.crcError++;
-        m.crcErrorSinceLastLog++;
-        // Resync: find next SOF instead of dropping 1 byte
-        const nextSof = buf.indexOf(0xA5, 1);
-        if (nextSof >= 0) {
-          m.resyncDropBytes += nextSof;
-          buf = buf.slice(nextSof);
-        } else {
-          buf = [];
-        }
-        throttleCrcLog(m);
-        continue;
-      }
-      // Frame OK
-      m.framesOk++;
-      const parsed = parseOctolinkPayload(valueType, payload, shape);
-      if (parsed.value !== null) {
-        updateStreamVariable(`stream:${varId}`, `var_${varId}`, parsed.vt, parsed.value, `bin:${varId}`, shape.length > 0 ? shape : undefined);
-      }
-      buf = buf.slice(totalLen);
+    const { frames, remaining } = decodeOctolinkFrames(serialDecodeBufferRef.current, m);
+    for (const f of frames) {
+      updateStreamVariable(`stream:${f.varId}`, `var_${f.varId}`, f.vt, f.value, `bin:${f.varId}`, f.shape);
     }
-    // Enforce buffer size limit
-    if (buf.length > OCTO_DECODE_BUFFER_LIMIT) {
-      const nextSof = buf.lastIndexOf(0xA5);
-      buf = nextSof > 0 ? buf.slice(nextSof) : buf.slice(-OCTO_DECODE_BUFFER_LIMIT / 2);
-    }
-    m.decodeBufferLen = buf.length;
-    serialDecodeBufferRef.current = buf;
-  }
-
-  function parseOctolinkPayload(valueType: number, payload: number[], _shape: number[]): { vt: WatchVariable["value_type"]; value: number | number[] | null } {
-    const dv = new DataView(new Uint8Array(payload).buffer);
-    const pl = payload.length;
-    switch (valueType) {
-      case 1: return { vt: "i32", value: pl >= 4 ? dv.getInt32(0, true) : null };
-      case 2: return { vt: "u32", value: pl >= 4 ? dv.getUint32(0, true) : null };
-      case 3: return { vt: "float", value: pl >= 4 ? dv.getFloat32(0, true) : null };
-      case 4: return { vt: "i16", value: pl >= 2 ? dv.getInt16(0, true) : null };
-      case 5: return { vt: "u16", value: pl >= 2 ? dv.getUint16(0, true) : null };
-      case 6: return { vt: "i8", value: pl >= 1 ? dv.getInt8(0) : null };
-      case 7: return { vt: "u8", value: pl >= 1 ? dv.getUint8(0) : null };
-      case 9: { // float32 array
-        const arr: number[] = [];
-        for (let i = 0; i + 3 < pl; i += 4) arr.push(dv.getFloat32(i, true));
-        return { vt: "float", value: arr };
-      }
-      case 10: { // u16 array
-        const arr: number[] = [];
-        for (let i = 0; i + 1 < pl; i += 2) arr.push(dv.getUint16(i, true));
-        return { vt: "u16", value: arr };
-      }
-      case 11: { // u8 matrix
-        const arr: number[] = [];
-        for (let i = 0; i < pl; i++) arr.push(dv.getUint8(i));
-        return { vt: "u8", value: arr };
-      }
-      default: return { vt: "raw", value: null };
-    }
-  }
-
-
-  function formatStreamDisplayValue(value: unknown): string {
-    if (typeof value === "number") return Number.isFinite(value) ? value.toFixed(3) : String(value);
-    if (Array.isArray(value)) return `[${value.slice(0, 8).join(", ")}${value.length > 8 ? ", ..." : ""}]`;
-    if (value == null) return "—";
-    return String(value);
+    serialDecodeBufferRef.current = remaining;
+    throttleCrcLog(m, appendSystemLine);
   }
 
   function updateStreamVariable(key: string, name: string, valueType: WatchVariable["value_type"], value: unknown, raw: string, shape?: number[]) {
     const now = Date.now();
     const existing = streamLatestRef.current[key];
-    let lastValue: number | string | number[] | null = null;
-    if (typeof value === "number" && Number.isFinite(value)) {
-      lastValue = value;
-      const point: StreamSamplePoint = { t: now, value, raw, source: "serial" };
-      if (!streamHistoryRef.current[key]) streamHistoryRef.current[key] = [];
-      streamHistoryRef.current[key].push(point);
-      if (streamHistoryRef.current[key].length > MAX_STREAM_HISTORY) streamHistoryRef.current[key] = streamHistoryRef.current[key].slice(-MAX_STREAM_HISTORY);
-    } else if (Array.isArray(value)) {
-      lastValue = value;
-      for (let i = 0; i < value.length; i++) {
-        if (typeof value[i] === "number") {
-          const ak = `${key}[${i}]`;
-          if (!streamHistoryRef.current[ak]) streamHistoryRef.current[ak] = [];
-          streamHistoryRef.current[ak].push({ t: now, value: value[i], raw: `${raw}[${i}]`, source: "serial" });
-          if (streamHistoryRef.current[ak].length > MAX_STREAM_HISTORY) streamHistoryRef.current[ak] = streamHistoryRef.current[ak].slice(-MAX_STREAM_HISTORY);
-        }
-      }
-      const firstNumber = value.find((x) => typeof x === "number" && Number.isFinite(x)) as number | undefined;
-      if (firstNumber !== undefined) {
-        if (!streamHistoryRef.current[key]) streamHistoryRef.current[key] = [];
-        streamHistoryRef.current[key].push({ t: now, value: firstNumber, raw, source: "serial" });
-        if (streamHistoryRef.current[key].length > MAX_STREAM_HISTORY) streamHistoryRef.current[key] = streamHistoryRef.current[key].slice(-MAX_STREAM_HISTORY);
-      }
-    } else {
-      lastValue = raw;
+    const lastValue = computeStreamLastValue(value, raw);
+    // Push history points
+    const patches = buildStreamHistoryPatches(key, value, raw, now);
+    for (const p of patches) {
+      if (!streamHistoryRef.current[p.key]) streamHistoryRef.current[p.key] = [];
+      streamHistoryRef.current[p.key].push(p.point);
+      if (streamHistoryRef.current[p.key].length > MAX_STREAM_HISTORY) streamHistoryRef.current[p.key] = streamHistoryRef.current[p.key].slice(-MAX_STREAM_HISTORY);
     }
     // Hz estimation: track last 20 timestamps per variable
-    let hz = existing?.hz ?? 0;
     if (!streamHzTimestampsRef.current[key]) streamHzTimestampsRef.current[key] = [];
     const tsArr = streamHzTimestampsRef.current[key];
     tsArr.push(now);
     if (tsArr.length > 20) tsArr.shift();
-    if (tsArr.length >= 2) {
-      const span = tsArr[tsArr.length - 1] - tsArr[0];
-      if (span > 0) hz = Math.round(((tsArr.length - 1) * 1000) / span);
-    }
+    const hz = estimateStreamHz(tsArr);
     const sampleCount = (existing?.sampleCount ?? 0) + 1;
-    const nextVar: StreamVariable = {
-      key,
-      name: existing?.name ?? name,
-      displayName: existing?.displayName ?? name,
-      varId: existing?.varId,
-      valueType: valueType || existing?.valueType || "float",
-      source: "serial",
-      unit: existing?.unit,
-      shape: shape ?? existing?.shape,
-      lastRaw: raw,
-      lastValue,
-      lastDisplayValue: formatStreamDisplayValue(lastValue),
-      lastUpdateMs: now,
-      sampleCount,
-      hz,
-    };
+    const nextVar = buildNextStreamVariable(existing, key, name, valueType, lastValue, raw, hz, sampleCount, now, shape);
     // In-place mutation instead of spread — flushSerialUi does the React state update
     streamLatestRef.current[key] = nextVar;
     streamDirtyRef.current = true;
@@ -4269,10 +3274,7 @@ function App() {
   function clearStreamData(options?: { clearTerminal?: boolean; keepMetadata?: boolean }) {
     const keepMetadata = options?.keepMetadata === true;
     if (keepMetadata) {
-      const metadataOnly: Record<string, StreamVariable> = {};
-      for (const sv of Object.values(streamLatestRef.current)) {
-        metadataOnly[sv.key] = { ...sv, lastRaw: null, lastValue: null, lastDisplayValue: "—", lastUpdateMs: null, sampleCount: 0, stale: true };
-      }
+      const metadataOnly = buildClearedStreamMetadata(streamLatestRef.current);
       streamLatestRef.current = metadataOnly;
       setStreamVariables({ ...metadataOnly });
     } else {
@@ -4283,7 +3285,7 @@ function App() {
     serialDecodeBufferRef.current = [];
     serialLineBufferRef.current = "";
     streamHzTimestampsRef.current = {};
-    decoderMetricsRef.current = { framesOk: 0, crcError: 0, invalidHeader: 0, invalidLength: 0, resyncDropBytes: 0, decodeBufferLen: 0, lastCrcLogMs: 0, crcErrorSinceLastLog: 0 };
+    decoderMetricsRef.current = { ...DEFAULT_DECODER_METRICS };
     setStreamDataVersion(v => v + 1);
     setWorkspaceDirty(true);
     if (options?.clearTerminal) {
@@ -4307,13 +3309,8 @@ function App() {
   }
 
   function injectDemoSerialData() {
-    const demos = [
-      "yaw=12.34", "roll=-1.23", "pitch=0.05", "uwTick=1234567",
-      '{"id":1,"name":"yaw","type":"float","value":12.34}', '{"id":2,"name":"roll","type":"float","value":-1.23}',
-    ];
-    for (const demo of demos) {
-      const bytes = Array.from(new TextEncoder().encode(demo + "\r\n"));
-      handleSerialRx({ portName: "demo", bytes, textLossy: demo + "\r\n", timestampMs: Date.now() });
+    for (const evt of buildDemoSerialEvents()) {
+      handleSerialRx(evt);
     }
     setProfileMessage({ type: "success", text: language === "zh" ? "已注入演示数据" : "Demo data injected" });
   }
@@ -4322,23 +3319,7 @@ function App() {
   type BindingResult = { found: boolean; valueRaw: string | null; numericValue: number | null; arrayValue?: number[] | null; displayValue?: string; valueType?: WatchVariable["value_type"]; status: "ok"|"missing"|"stale"|"error"|"no_data"; lastUpdateMs?: number | null; sourceName?: string; shape?: number[] };
 
   function getStreamValueByExpression(expression: string): BindingResult {
-    const sv = streamLatestRef.current[expression];
-    if (!sv) return { found: false, valueRaw: null, numericValue: null, status: "missing" };
-    const displayValue = sv.lastDisplayValue ?? formatStreamDisplayValue(sv.lastValue);
-    const sourceName = sv.displayName ?? sv.name;
-    if (sv.stale) {
-      const num = typeof sv.lastValue === "number" ? sv.lastValue : null;
-      const arr = Array.isArray(sv.lastValue) ? sv.lastValue : undefined;
-      return { found: true, valueRaw: displayValue, numericValue: num, arrayValue: arr, displayValue, valueType: sv.valueType, status: "stale", lastUpdateMs: sv.lastUpdateMs, sourceName, shape: sv.shape };
-    }
-    if (typeof sv.lastValue === "number") {
-      return { found: true, valueRaw: displayValue, numericValue: sv.lastValue, displayValue, valueType: sv.valueType, status: "ok", lastUpdateMs: sv.lastUpdateMs, sourceName, shape: sv.shape };
-    }
-    if (Array.isArray(sv.lastValue)) {
-      const first = sv.lastValue.length > 0 && typeof sv.lastValue[0] === "number" ? sv.lastValue[0] : null;
-      return { found: true, valueRaw: displayValue, numericValue: first, arrayValue: sv.lastValue, displayValue, valueType: sv.valueType, status: "ok", lastUpdateMs: sv.lastUpdateMs, sourceName, shape: sv.shape };
-    }
-    return { found: true, valueRaw: displayValue, numericValue: null, displayValue, valueType: sv.valueType, status: sv.lastValue != null ? "ok" : "no_data", lastUpdateMs: sv.lastUpdateMs, sourceName, shape: sv.shape };
+    return getStreamValueByExpr(expression, streamLatestRef.current);
   }
 
   function getBindingRuntimeValue(binding: WidgetBinding): BindingResult {
@@ -4444,8 +3425,8 @@ function App() {
   useEffect(() => {
     let unlistenRx: (() => void) | undefined;
     let unlistenStatus: (() => void) | undefined;
-    listen<SerialRxEvent>("serial-rx", (e) => { handleSerialRx(e.payload); }).then(fn => { unlistenRx = fn; });
-    listen("serial-status-updated", () => refreshSerialStatus()).then(fn => { unlistenStatus = fn; });
+    safeListen<SerialRxEvent>("serial-rx", (e) => { handleSerialRx(e.payload); }).then(fn => { unlistenRx = fn; });
+    safeListen("serial-status-updated", () => refreshSerialStatus()).then(fn => { unlistenStatus = fn; });
     return () => { unlistenRx?.(); unlistenStatus?.(); };
   }, []);
   // Cleanup flush timer on unmount
@@ -4674,15 +3655,17 @@ function App() {
             />
           </>)}
           {activeLeftTab === "widgets" && (<>
-            <div className="panel"><h3 className="panel-title">{t.canvasTab}</h3>
-              <div style={{marginBottom:8}}>
-                <button className="btn-sm btn-secondary" onClick={()=>setDashboardMode(dashboardMode==="dashboard"?"classic":"dashboard")}>{dashboardMode==="dashboard"?(language==="zh"?"经典":"Classic"):(language==="zh"?"仪表盘":"Dashboard")}</button>
-              </div>
-              <div style={{fontSize:"0.72em",color:"var(--muted)",marginBottom:4}}>{currentDashboardPath ? (currentDashboardPath.split(/[\\/]/).pop() || currentDashboardPath) : (language==="zh"?"未保存":"Unsaved")}{dashboardDirty ? " *" : ""}</div>
-              <div style={{fontSize:"0.72em",color:"var(--muted)",marginBottom:8}}>{dashboardCanvas.widgets.length} widgets · {dashboardCanvas.layout.cols}×{dashboardCanvas.layout.rowHeight}px</div>
-              {selectedWidgetId && (()=>{const w=dashboardCanvas.widgets.find(x=>x.id===selectedWidgetId);if(!w)return null;return <div><h4 style={{fontSize:"0.82em",margin:"0 0 4px"}}>{w.title} <span className="dashboard-widget-type-badge">{w.type}</span></h4><div style={{fontSize:"0.72em",color:"var(--muted)"}}>Layout: x={w.layout.x} y={w.layout.y} w={w.layout.w} h={w.layout.h}</div></div>;})()}
-              {!selectedWidgetId && <div style={{color:"var(--muted)",fontSize:"0.82em"}}>{t.selectWidgetHint}</div>}
-            </div>
+            <CanvasInfoPanel
+              language={language}
+              canvasTab={t.canvasTab}
+              selectWidgetHint={t.selectWidgetHint}
+              dashboardMode={dashboardMode}
+              onToggleDashboardMode={() => setDashboardMode(dashboardMode === "dashboard" ? "classic" : "dashboard")}
+              currentDashboardPath={currentDashboardPath}
+              dashboardDirty={dashboardDirty}
+              dashboardCanvas={dashboardCanvas}
+              selectedWidgetId={selectedWidgetId}
+            />
           </>)}
           {activeLeftTab === "stream" && (<>
             <StreamTabPanel
@@ -4715,15 +3698,14 @@ function App() {
             />
           </>)}
           {activeLeftTab === "device" && (<>
-            <div className="panel"><h3 className="panel-title">{t.toolsTab}</h3>
-              <div style={{display:"flex",flexDirection:"column",gap:4}}>
-                <button className="btn-sm btn-secondary" onClick={()=>setDebugSnapshotOpen(true)}>{t.debugSnapshot}</button>
-                <button className="btn-sm btn-secondary" onClick={()=>setAgentBridgeOpen(true)}>{t.agentBridge}</button>
-                <button className="btn-sm btn-secondary" onClick={()=>setDevToolsOpen(true)}>{t.developerTools}</button>
-                <button className="btn-sm btn-secondary" onClick={()=>setCommandPaletteOpen(true)}>{t.commandPalette}</button>
-                <button className="btn-sm btn-secondary" onClick={() => exportWatchDataCsv()}>{t.exportWatchDataCsv}</button>
-              </div>
-            </div>
+            <DeviceToolsPanel
+              t={t as I18nDict}
+              onOpenDebugSnapshot={() => setDebugSnapshotOpen(true)}
+              onOpenAgentBridge={() => setAgentBridgeOpen(true)}
+              onOpenDevTools={() => setDevToolsOpen(true)}
+              onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+              onExportCsv={() => exportWatchDataCsv()}
+            />
           </>)}
           </div>{/* side-panel-body */}
         </aside>{/* active-side-panel */}
@@ -4735,52 +3717,50 @@ function App() {
         <main className="center-stage" style={{ gridTemplateRows: `minmax(0, 1fr) 6px ${showLogs ? Math.max(120, workspaceLayout.consoleHeight) : 38}px` }}>
 
           {dashboardMode === "dashboard" ? (<>
-            <div className="dashboard-canvas">
-              <div className="dashboard-canvas-header">
-                <h2>{t.dashboardCanvas}</h2>
-                <span style={{fontSize:"0.75em",color:"var(--muted)"}}>{dashboardCanvas.widgets.length} widgets</span>
-              </div>
-              <div className="dashboard-canvas-grid" ref={dashboardGridRef} style={{ gridAutoRows: dashboardCanvas.layout.rowHeight }}
-                onPointerDown={beginCanvasMarquee}
-                onContextMenu={onCanvasContext}
-                onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = "copy"; }}
-                onDrop={(e) => { e.preventDefault(); e.stopPropagation(); const rawWidget = e.dataTransfer.getData("application/octolink-widget-type") || e.dataTransfer.getData("text/plain"); const type = WIDGET_CATALOG.some(c => c.type === rawWidget) ? rawWidget as DashboardWidgetType : null; if (type) { const pos = clientPointToGrid(e.clientX, e.clientY, type); addWidgetAt(type, pos); return; } const rawExpr = e.dataTransfer.getData("application/octolink-expression"); if (rawExpr) { handleCanvasExpressionDrop(e); } }}
-              >
-                {paletteDropPreview && (
-                  <div className="dashboard-drop-preview" style={{ gridColumn: `${paletteDropPreview.x + 1} / span ${paletteDropPreview.w}`, gridRow: `${paletteDropPreview.y + 1} / span ${paletteDropPreview.h}` }} />
-                )}
-                {dashboardCanvas.widgets.map((widget) => (
-                  <div key={widget.id}
-                    data-dashboard-widget-id={widget.id}
-                    className={`dashboard-widget${isPrimaryWidget(widget.id) ? " primary-selected" : ""}${isWidgetSelected(widget.id) && !isPrimaryWidget(widget.id) ? " multi-selected" : ""}${draggingWidgetId === widget.id ? " dragging" : ""}${bindingDropTargetId === widget.id ? " binding-drop-target" : ""}`}
-                    style={{ gridColumn: `${widget.layout.x + 1} / span ${widget.layout.w}`, gridRow: `${widget.layout.y + 1} / span ${widget.layout.h}` }}
-                    onClick={(e) => { e.stopPropagation(); if (e.ctrlKey || e.metaKey) toggleWidgetSelection(widget.id); else setSingleWidgetSelection(widget.id); }}
-                    onContextMenu={(e) => onDashboardWidgetContext(e, widget.id)}
-                    onDragOver={(e) => handleWidgetExpressionDragOver(e, widget.id)}
-                    onDragLeave={() => setBindingDropTargetId(null)}
-                    onDrop={(e) => handleWidgetExpressionDrop(e, widget.id)}
-                  >
-                    <div className="dashboard-widget-header" onPointerDown={(e) => beginWidgetMove(e, widget)}>
-                      <span className="dashboard-widget-title">{widget.title}</span>
-                      {(() => { const s = getWidgetBindingSummary(widget, dashboardRuntimeVars); return <span className={`widget-binding-status ${s.status}`} title={s.label}>{s.label}</span>; })()}
-                      <span className="dashboard-widget-type-badge">{widget.type}</span>
-                    </div>
-                    <div className="dashboard-widget-body">
-                      {renderDashboardWidget(widget, dashboardRuntimeVars, dashboardRuntimeHistoryRef, dashboardRuntimeVisibleIds, dashboardRuntimePlotConfig, chartWindowSec, chartVersion + _streamDataVersion, autoScaleY, chartYZoom, plotYScaleMode, plotXMode, plotXZoom, selectedWatchId, language, sessionMarkers, (wid, patch) => {
-                        setDashboardCanvas(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: prev.widgets.map(w => w.id === wid ? { ...w, config: { ...w.config, ...patch } } : w) }));
-                        setWorkspaceDirty(true);
-                      })}
-                    </div>
-                    <div className="dashboard-widget-resize-handle" onPointerDown={(e) => beginWidgetResize(e, widget)} />
-                  </div>
-                ))}
-                {dashboardCanvas.widgets.length === 0 && (
-                  <div style={{ gridColumn: "1 / -1", padding: 40, textAlign: "center", color: "var(--muted)" }}>{t.noWidgetData}</div>
-                )}
-                {/* Marquee overlay */}
-                {marqueeSelection?.active && (() => { const r = { left: Math.min(marqueeSelection.startX, marqueeSelection.currentX), top: Math.min(marqueeSelection.startY, marqueeSelection.currentY), width: Math.abs(marqueeSelection.currentX - marqueeSelection.startX), height: Math.abs(marqueeSelection.currentY - marqueeSelection.startY) }; return <div className="dashboard-marquee" style={{ left: r.left, top: r.top, width: r.width, height: r.height }} />; })()}
-              </div>
-            </div>
+            <DashboardCanvasPanel
+              dashboardCanvas={dashboardCanvas}
+              dashboardGridRef={dashboardGridRef}
+              paletteDropPreview={paletteDropPreview}
+              draggingWidgetId={draggingWidgetId}
+              bindingDropTargetId={bindingDropTargetId}
+              marqueeSelection={marqueeSelection}
+              t={t}
+              language={language}
+              selectedWatchId={selectedWatchId}
+              chartWindowSec={chartWindowSec}
+              chartVersion={chartVersion}
+              streamDataVersion={_streamDataVersion}
+              autoScaleY={autoScaleY}
+              chartYZoom={chartYZoom}
+              plotYScaleMode={plotYScaleMode}
+              plotXMode={plotXMode}
+              plotXZoom={plotXZoom}
+              sessionMarkers={sessionMarkers}
+              dashboardRuntimeVars={dashboardRuntimeVars}
+              dashboardRuntimeHistoryRef={dashboardRuntimeHistoryRef}
+              dashboardRuntimeVisibleIds={dashboardRuntimeVisibleIds}
+              dashboardRuntimePlotConfig={dashboardRuntimePlotConfig}
+              isPrimaryWidget={isPrimaryWidget}
+              isWidgetSelected={isWidgetSelected}
+              getWidgetBindingSummary={getWidgetBindingSummary}
+              beginCanvasMarquee={beginCanvasMarquee}
+              onCanvasContext={onCanvasContext}
+              handleWidgetExpressionDragOver={handleWidgetExpressionDragOver}
+              handleWidgetExpressionDrop={handleWidgetExpressionDrop}
+              handleCanvasExpressionDrop={handleCanvasExpressionDrop}
+              clientPointToGrid={clientPointToGrid}
+              addWidgetAt={addWidgetAt}
+              beginWidgetMove={beginWidgetMove}
+              beginWidgetResize={beginWidgetResize}
+              setSingleWidgetSelection={setSingleWidgetSelection}
+              toggleWidgetSelection={toggleWidgetSelection}
+              setBindingDropTargetId={setBindingDropTargetId}
+              onDashboardWidgetContext={onDashboardWidgetContext}
+              onWidgetConfigPatch={(wid, patch) => {
+                setDashboardCanvas(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: prev.widgets.map(w => w.id === wid ? { ...w, config: { ...w.config, ...patch } } : w) }));
+                setWorkspaceDirty(true);
+              }}
+            />
           {/* Resizer: plot | console */}
           <div className="workspace-resizer horizontal" onPointerDown={handleWsResizerDown("console")} />
           {/* ── Console (Logs) ─────────────────────────────────── */}
@@ -5127,7 +4107,7 @@ function App() {
           onBatchAddDrawableChildren={batchAddDrawableChildren}
           onGetFilteredVariableTree={getFilteredVariableTree}
           onGetGroupedVariableTree={getGroupedVariableTree}
-          onNormalizeSourceKey={normalizeSourceKey}
+          onNormalizeSourceKey={(k) => normalizeSourceKey(k, t.allFiles)}
           onHasVariablePickerViewFilter={hasVariablePickerViewFilter}
           onGetValidVariableCount={getValidVariableCount}
           onResetVariablePickerViewState={resetVariablePickerViewState}
@@ -5286,7 +4266,7 @@ function App() {
         x={paletteDrag?.x ?? 0}
         y={paletteDrag?.y ?? 0}
         type={paletteDrag?.type ?? "numeric_card"}
-        title={paletteDrag ? getWidgetTitle(paletteDrag.type) : ""}
+        title={paletteDrag ? getWidgetTitle(paletteDrag.type, WIDGET_CATALOG, t as Record<string, string>) : ""}
       />
 
       {/* ── Toast Stack (bottom-right) ──────────────────────────────── */}

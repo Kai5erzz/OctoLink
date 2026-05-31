@@ -1,5 +1,5 @@
-import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
+import { writeTextFile } from "../../app/tauriApi";
 import type { I18nDict } from "../../app/i18n";
 
 export type DebugSnapshotTab = "json" | "prompt" | "errors" | "watch";
@@ -33,7 +33,7 @@ export function DebugSnapshotModal({
           <h2>{t.debugSnapshot}</h2>
           <div style={{ display: "flex", gap: 8 }}>
             <button className="btn-sm btn-secondary" onClick={() => { navigator.clipboard.writeText(JSON.stringify(snapshot, null, 2)); onSetProfileMessage({ type: "success", text: t.copied }); }}>{t.copyJson}</button>
-            <button className="btn-sm btn-secondary" onClick={async () => { try { const p = await save({ filters: [{ name: "JSON", extensions: ["json"] }] }) as string | null; if (p) await invoke("write_text_file", { path: p, contents: JSON.stringify(snapshot, null, 2) }); onSetProfileMessage({ type: "success", text: t.profileSaved }); } catch (e) { onSetProfileMessage({ type: "error", text: String(e) }); } }}>{t.saveJson}</button>
+            <button className="btn-sm btn-secondary" onClick={async () => { try { const p = await save({ filters: [{ name: "JSON", extensions: ["json"] }] }) as string | null; if (p) await writeTextFile(p, JSON.stringify(snapshot, null, 2)); onSetProfileMessage({ type: "success", text: t.profileSaved }); } catch (e) { onSetProfileMessage({ type: "error", text: String(e) }); } }}>{t.saveJson}</button>
             <button className="settings-close" onClick={onClose}>&times;</button>
           </div>
         </div>
