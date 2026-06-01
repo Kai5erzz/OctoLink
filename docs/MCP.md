@@ -62,7 +62,8 @@ The JSON-RPC method `ping` is also supported directly and returns `{}`. It is no
 | Tool | Description | Required params |
 |------|-------------|-----------------|
 | `gdb_evaluate_expression` | Evaluate a single GDB expression on halted target | `expression` |
-| `gdb_evaluate_expressions` | Batch-evaluate 1..32 GDB expressions (single lock acquisition, single alive check) | `expressions` |
+| `gdb_evaluate_expressions` | Batch-evaluate 1..256 GDB expressions. The server auto-chunks internally at 32 expressions per chunk. | `expressions` |
+| `gdb_read_expressions_safe` | Agent-friendly batch read. Can halt a running target before reading and optionally resume afterward. | `expressions` |
 | `gdb_send_mi_command` | Send a raw GDB/MI command (see safety blocklist below) | `command` |
 | `gdb_list_breakpoints` | List all current breakpoints (read-only, sends `-break-list`) | - |
 | `read_memory_u32` | Read a single 32-bit word from target memory | `address` |
@@ -82,7 +83,7 @@ The JSON-RPC method `ping` is also supported directly and returns `{}`. It is no
 | Tool | Description | Required params |
 |------|-------------|-----------------|
 | `target_continue` | Resume target execution | `confirm` |
-| `target_interrupt` | Halt the running target | - |
+| `target_interrupt` | Halt the running target. Returns structured status/warning JSON even if GDB does not report a fresh stopped event. | - |
 | `target_reset_halt` | Reset and halt immediately | `confirm` |
 | `target_reset_run` | Reset and let target run | `confirm` |
 | `target_step` | Step one line into function calls (`-exec-step`) | `confirm` |
@@ -108,6 +109,37 @@ Tools with a `confirm` required param require `"confirm": true`. `target_interru
 Use the dedicated tools for target control instead.
 
 Several GDB tools also accept optional `timeoutMs` parameters. Defaults are tuned for localhost debug sessions.
+
+### Agent-Friendly Variable Reads
+
+For agents, prefer `gdb_read_expressions_safe` when the target may be running:
+
+```json
+{
+  "expressions": ["imu_data.roll", "imu_data.pitch", "imu_data.yaw"],
+  "timeoutMs": 2000,
+  "haltIfRunning": true,
+  "resumeAfterRead": true,
+  "allowReadWhileRunning": false
+}
+```
+
+The tool returns:
+
+- `target_state_before` / `target_state_after`
+- `halted` and `resumed`
+- `read_attempted` — `false` if halt failed and `allowReadWhileRunning=false` (no expressions were read)
+- `success` — `false` if halt failed early or any expression failed
+- `count` and `chunk_count`
+- per-expression `results` (empty array when `read_attempted=false`)
+- `warnings` for non-fatal halt/resume problems
+- `haltSucceeded` — whether the target was already safe to read or was halted by this call
+- `recommendedNextTool` — `"target_reset_halt"` when halt failed early, otherwise `null`
+- `recommendedNextArgs` — for example `{ "confirm": true }` when reset-halt is recommended
+
+When halt fails and `allowReadWhileRunning=false` (default), the tool returns immediately with `readAttempted=false` instead of attempting reads that will likely timeout. Set `allowReadWhileRunning=true` to degrade gracefully and attempt reads anyway.
+
+Use `resumeAfterRead:false` when the user wants the target to stay halted for follow-up inspection.
 
 ## Sample Tool Call
 

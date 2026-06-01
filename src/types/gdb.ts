@@ -224,3 +224,23 @@ export interface McpServerStatus {
   message: string;
   port?: number | null;
 }
+
+export interface SetupClaudeProjectRequest {
+  projectPath: string;
+  port?: number;
+  mcpHost?: string;
+  proxyPath?: string;
+  installSkill?: boolean;
+  configName?: string;
+}
+
+export interface SetupClaudeProjectResult {
+  success: boolean;
+  projectPath: string;
+  proxyPath: string;
+  mcpHost: string;
+  port: number;
+  configName: string;
+  filesGenerated: string[];
+  error?: string | null;
+}

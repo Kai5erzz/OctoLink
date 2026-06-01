@@ -6,14 +6,21 @@ use tauri::{AppHandle, Manager};
 use crate::commands::backend::get_backend_status;
 use crate::commands::offline_symbols::get_offline_symbol_status_inner;
 use crate::commands::openocd::get_openocd_status_inner;
-use crate::commands::serial::{clear_serial_counters_inner, close_serial_inner, list_serial_ports, open_serial_inner};
+use crate::commands::serial::{
+    clear_serial_counters_inner, close_serial_inner, list_serial_ports, open_serial_inner,
+};
 use crate::gdb::eval::evaluate_expression_inner;
 use crate::gdb::mi::send_gdb_mi_command_wait;
 use crate::gdb::process::get_gdb_status_from_state;
 use crate::gdb::target::{continue_target_inner, interrupt_target_inner};
 use crate::serial::port::make_serial_status;
-use crate::state::{GdbProcessState, OfflineSymbolIndexerState, OpenOcdProcessState, SerialPortState};
-use crate::types::{EvaluateExpressionResult, GdbCommandResult, ReadMemoryBytesResult, SerialOpenRequest, WriteGdbVariableResult};
+use crate::state::{
+    GdbProcessState, OfflineSymbolIndexerState, OpenOcdProcessState, SerialPortState,
+};
+use crate::types::{
+    EvaluateExpressionResult, GdbCommandResult, GdbReadSafeResult, ReadMemoryBytesResult,
+    SerialOpenRequest, WatchExpressionResult, WriteGdbVariableResult,
+};
 use crate::utils::mi::{escape_mi_string, extract_mi_string_field};
 use crate::utils::process::check_child_alive;
 use crate::utils::time::timestamp_ms;
@@ -66,7 +73,10 @@ fn extract_opt_u32(args: &Value, key: &str) -> Option<u32> {
 }
 
 fn require_confirm(args: &Value, tool_name: &str) -> Result<(), ToolResult> {
-    let confirmed = args.get("confirm").and_then(|v| v.as_bool()).unwrap_or(false);
+    let confirmed = args
+        .get("confirm")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     if !confirmed {
         Err(ToolResult::error(format!(
             "This operation requires \"confirm\": true in arguments. Set confirm to true to execute {}.",
@@ -175,7 +185,7 @@ pub fn tool_definitions() -> Vec<Tool> {
         },
         Tool {
             name: "gdb_evaluate_expressions".to_string(),
-            description: "Evaluate multiple GDB expressions on the halted target in a single batch. Acquires the GDB lock once and evaluates each expression sequentially. Returns a summary with per-expression results. Read-only, no confirm required."
+            description: "Evaluate multiple GDB expressions on the halted target in a single batch. Acquires the GDB lock once and evaluates each expression sequentially. Supports up to 256 expressions; the server auto-chunks internally (32 per chunk). Returns chunk_count, count, and per-expression results. Read-only, no confirm required."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
@@ -183,11 +193,43 @@ pub fn tool_definitions() -> Vec<Tool> {
                     "expressions": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Array of GDB expressions to evaluate (1..32 items, each non-empty and single-line)"
+                        "description": "Array of GDB expressions to evaluate (1..256 items, each non-empty and single-line). Server auto-chunks at 32 internally."
                     },
                     "timeoutMs": {
                         "type": "integer",
                         "description": "Timeout in milliseconds per expression (default 2000)"
+                    }
+                },
+                "required": ["expressions"]
+            }),
+        },
+        Tool {
+            name: "gdb_read_expressions_safe".to_string(),
+            description: "Safely batch-read GDB expressions with automatic halt/resume. If the target is running and haltIfRunning=true, it will be halted first; if halted by this call and resumeAfterRead=true, it will be resumed after reading. If halt fails and allowReadWhileRunning=false (default), returns immediately with readAttempted=false instead of attempting reads that will likely timeout. Read-only on variables, no confirm required. Returns GdbReadSafeResult JSON."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "expressions": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Array of GDB expressions to evaluate (1..256 items, each non-empty and single-line). Server auto-chunks at 32 internally."
+                    },
+                    "timeoutMs": {
+                        "type": "integer",
+                        "description": "Timeout in milliseconds per expression (default 2000)"
+                    },
+                    "haltIfRunning": {
+                        "type": "boolean",
+                        "description": "If true and target is running, halt it before reading (default true)"
+                    },
+                    "resumeAfterRead": {
+                        "type": "boolean",
+                        "description": "If true and this call halted the target, resume it after reading (default false)"
+                    },
+                    "allowReadWhileRunning": {
+                        "type": "boolean",
+                        "description": "If false (default), when halt fails the tool returns immediately with readAttempted=false. If true, attempts expression reads even if halt failed (may timeout per-expression)."
                     }
                 },
                 "required": ["expressions"]
@@ -562,15 +604,13 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
             }
         }
-        "list_serial_ports" => {
-            match list_serial_ports() {
-                Ok(ports) => match serde_json::to_string_pretty(&ports) {
-                    Ok(json) => ToolResult::text(json),
-                    Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
-                },
-                Err(e) => ToolResult::error(e),
-            }
-        }
+        "list_serial_ports" => match list_serial_ports() {
+            Ok(ports) => match serde_json::to_string_pretty(&ports) {
+                Ok(json) => ToolResult::text(json),
+                Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+            },
+            Err(e) => ToolResult::error(e),
+        },
         "get_offline_symbol_status" => {
             let state = app.state::<OfflineSymbolIndexerState>();
             let status = get_offline_symbol_status_inner(&state);
@@ -626,8 +666,10 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }
         }
 
-        // ── gdb_evaluate_expressions (batch) ─────────────────────────────
+        // ── gdb_evaluate_expressions (batch, auto-chunked) ───────────────
         "gdb_evaluate_expressions" => {
+            const MAX_EXPRS: usize = 256;
+            const CHUNK_SIZE: usize = 32;
             let expressions_val = match args.get("expressions") {
                 Some(v) => v,
                 None => return ToolResult::error("Missing 'expressions'".to_string()),
@@ -636,36 +678,35 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 Some(a) => a,
                 None => return ToolResult::error("'expressions' must be an array".to_string()),
             };
-            if expressions_arr.is_empty() || expressions_arr.len() > 32 {
-                return ToolResult::error("'expressions' must contain 1..32 items".to_string());
+            if expressions_arr.is_empty() {
+                return ToolResult::error("'expressions' must contain at least 1 item".to_string());
+            }
+            if expressions_arr.len() > MAX_EXPRS {
+                return ToolResult::error(format!(
+                    "'expressions' must contain at most {} items, got {}",
+                    MAX_EXPRS,
+                    expressions_arr.len()
+                ));
             }
             let mut expressions: Vec<String> = Vec::with_capacity(expressions_arr.len());
             for (i, v) in expressions_arr.iter().enumerate() {
                 let s = match v.as_str() {
                     Some(s) => s,
                     None => {
-                        return ToolResult::error(format!(
-                            "'expressions[{}]' must be a string",
-                            i
-                        ))
+                        return ToolResult::error(format!("'expressions[{}]' must be a string", i))
                     }
                 };
                 if s.is_empty() {
-                    return ToolResult::error(format!(
-                        "'expressions[{}]' is empty",
-                        i
-                    ));
+                    return ToolResult::error(format!("'expressions[{}]' is empty", i));
                 }
                 if s.contains('\n') || s.contains('\r') {
-                    return ToolResult::error(format!(
-                        "'expressions[{}]' must be single-line",
-                        i
-                    ));
+                    return ToolResult::error(format!("'expressions[{}]' must be single-line", i));
                 }
                 expressions.push(s.to_string());
             }
             let timeout = extract_opt_u64(args, "timeoutMs").unwrap_or(2000);
             let count = expressions.len();
+            let chunk_count = (count + CHUNK_SIZE - 1) / CHUNK_SIZE;
             let state = app.state::<GdbProcessState>();
             let _lock = match state.command_lock.lock() {
                 Ok(g) => g,
@@ -687,25 +728,213 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }
             let mut results: Vec<Value> = Vec::with_capacity(count);
             let mut all_success = true;
-            for expr in &expressions {
-                let r: EvaluateExpressionResult =
-                    evaluate_expression_inner(expr, timeout, &state, Some(app), false);
-                if !r.success {
-                    all_success = false;
+            for chunk in expressions.chunks(CHUNK_SIZE) {
+                for expr in chunk {
+                    let r: EvaluateExpressionResult =
+                        evaluate_expression_inner(expr, timeout, &state, Some(app), false);
+                    if !r.success {
+                        all_success = false;
+                    }
+                    results.push(json!({
+                        "expression": r.expression,
+                        "success": r.success,
+                        "value": r.value,
+                        "error": r.error,
+                    }));
                 }
-                results.push(json!({
-                    "expression": r.expression,
-                    "success": r.success,
-                    "value": r.value,
-                    "error": r.error,
-                }));
             }
             let output = json!({
                 "success": all_success,
                 "count": count,
+                "chunk_count": chunk_count,
                 "results": results,
             });
             match serde_json::to_string_pretty(&output) {
+                Ok(json) => ToolResult::text(json),
+                Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+            }
+        }
+
+        // ── gdb_read_expressions_safe ───────────────────────────────────
+        "gdb_read_expressions_safe" => {
+            const MAX_EXPRS: usize = 256;
+            const CHUNK_SIZE: usize = 32;
+            let start_ts = timestamp_ms();
+            let expressions_val = match args.get("expressions") {
+                Some(v) => v,
+                None => return ToolResult::error("Missing 'expressions'".to_string()),
+            };
+            let expressions_arr = match expressions_val.as_array() {
+                Some(a) => a,
+                None => return ToolResult::error("'expressions' must be an array".to_string()),
+            };
+            if expressions_arr.is_empty() {
+                return ToolResult::error("'expressions' must contain at least 1 item".to_string());
+            }
+            if expressions_arr.len() > MAX_EXPRS {
+                return ToolResult::error(format!(
+                    "'expressions' must contain at most {} items, got {}",
+                    MAX_EXPRS,
+                    expressions_arr.len()
+                ));
+            }
+            let mut expressions: Vec<String> = Vec::with_capacity(expressions_arr.len());
+            for (i, v) in expressions_arr.iter().enumerate() {
+                let s = match v.as_str() {
+                    Some(s) => s,
+                    None => {
+                        return ToolResult::error(format!("'expressions[{}]' must be a string", i))
+                    }
+                };
+                if s.is_empty() {
+                    return ToolResult::error(format!("'expressions[{}]' is empty", i));
+                }
+                if s.contains('\n') || s.contains('\r') {
+                    return ToolResult::error(format!("'expressions[{}]' must be single-line", i));
+                }
+                expressions.push(s.to_string());
+            }
+            let timeout = extract_opt_u64(args, "timeoutMs").unwrap_or(2000);
+            let halt_if_running = args
+                .get("haltIfRunning")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let resume_after_read = args
+                .get("resumeAfterRead")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let allow_read_while_running = args
+                .get("allowReadWhileRunning")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let count = expressions.len();
+            let chunk_count = (count + CHUNK_SIZE - 1) / CHUNK_SIZE;
+            let state = app.state::<GdbProcessState>();
+            let _lock = match state.command_lock.lock() {
+                Ok(g) => g,
+                Err(e) => return ToolResult::error(e.to_string()),
+            };
+            // Verify GDB is alive
+            {
+                let mut guard = match state.child.lock() {
+                    Ok(g) => g,
+                    Err(e) => return ToolResult::error(e.to_string()),
+                };
+                if let Some(child) = guard.as_mut() {
+                    if !check_child_alive(child) {
+                        return ToolResult::error("GDB is not running".to_string());
+                    }
+                } else {
+                    return ToolResult::error("GDB is not running".to_string());
+                }
+            }
+            // Read target state before
+            let target_state_before = match state.target_state.lock() {
+                Ok(g) => g.clone(),
+                Err(_) => "unknown".to_string(),
+            };
+            let mut warnings: Vec<String> = Vec::new();
+            let mut halted_by_us = false;
+            // If running and haltIfRunning, try to halt
+            if target_state_before == "running" && halt_if_running {
+                match interrupt_target_inner(app, &state, false) {
+                    Ok(()) => {
+                        halted_by_us = true;
+                    }
+                    Err(e) => {
+                        let halt_err = format!("Failed to halt running target: {}", e);
+                        if !allow_read_while_running {
+                            // Early return: halt failed and caller opted out of reading while running
+                            warnings.push(halt_err);
+                            let target_state_after = match state.target_state.lock() {
+                                Ok(g) => g.clone(),
+                                Err(_) => "unknown".to_string(),
+                            };
+                            let result = GdbReadSafeResult {
+                                target_state_before,
+                                target_state_after,
+                                halted: false,
+                                resumed: false,
+                                success: false,
+                                read_attempted: false,
+                                halt_succeeded: false,
+                                count,
+                                chunk_count,
+                                results: Vec::new(),
+                                warnings,
+                                recommended_next_tool: Some("target_reset_halt".to_string()),
+                                recommended_next_args: Some(json!({ "confirm": true })),
+                                elapsed_ms: timestamp_ms() - start_ts,
+                            };
+                            return match serde_json::to_string_pretty(&result) {
+                                Ok(json) => ToolResult::text(json),
+                                Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+                            };
+                        }
+                        // allow_read_while_running == true: degrade gracefully
+                        warnings.push(halt_err);
+                        warnings.push(
+                            "allowReadWhileRunning=true: attempting reads while target state is still running; per-expression timeouts are possible."
+                                .to_string(),
+                        );
+                    }
+                }
+            }
+            // Evaluate expressions in chunks
+            let mut results: Vec<WatchExpressionResult> = Vec::with_capacity(count);
+            let mut all_success = true;
+            for chunk in expressions.chunks(CHUNK_SIZE) {
+                for expr in chunk {
+                    let r: EvaluateExpressionResult =
+                        evaluate_expression_inner(expr, timeout, &state, Some(app), false);
+                    if !r.success {
+                        all_success = false;
+                    }
+                    results.push(WatchExpressionResult {
+                        expression: r.expression,
+                        success: r.success,
+                        value: r.value,
+                        error: r.error,
+                        raw_response: r.raw_response,
+                        timestamp_ms: timestamp_ms(),
+                    });
+                }
+            }
+            // Resume if we halted and resumeAfterRead is true
+            let mut resumed = false;
+            if halted_by_us && resume_after_read {
+                match continue_target_inner(app, &state, false) {
+                    Ok(()) => {
+                        resumed = true;
+                    }
+                    Err(e) => {
+                        warnings.push(format!("Failed to resume target after read: {}", e));
+                    }
+                }
+            }
+            // Read target state after
+            let target_state_after = match state.target_state.lock() {
+                Ok(g) => g.clone(),
+                Err(_) => "unknown".to_string(),
+            };
+            let halt_succeeded = target_state_before != "running" || halted_by_us;
+            let result = GdbReadSafeResult {
+                target_state_before,
+                target_state_after,
+                halted: halted_by_us,
+                resumed,
+                success: all_success,
+                read_attempted: true,
+                halt_succeeded,
+                count,
+                chunk_count,
+                results,
+                warnings,
+                recommended_next_tool: None,
+                recommended_next_args: None,
+                elapsed_ms: timestamp_ms() - start_ts,
+            };
+            match serde_json::to_string_pretty(&result) {
                 Ok(json) => ToolResult::text(json),
                 Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
             }
@@ -811,10 +1040,12 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                         let bytes = contents.as_deref().map(hex_to_bytes);
                         let u32_le = bytes.as_ref().and_then(|b| {
                             if b.len() >= 4 {
-                                Some(b[0] as u32
-                                    | ((b[1] as u32) << 8)
-                                    | ((b[2] as u32) << 16)
-                                    | ((b[3] as u32) << 24))
+                                Some(
+                                    b[0] as u32
+                                        | ((b[1] as u32) << 8)
+                                        | ((b[2] as u32) << 16)
+                                        | ((b[3] as u32) << 24),
+                                )
                             } else {
                                 None
                             }
@@ -905,19 +1136,53 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 Ok(g) => g,
                 Err(e) => return ToolResult::error(e.to_string()),
             };
+            let state_before = state
+                .target_state
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_else(|_| "unknown".to_string());
             match interrupt_target_inner(app, &state, false) {
                 Ok(()) => {
-                    let result = GdbCommandResult {
-                        sent: true,
-                        command: "-exec-interrupt".to_string(),
-                        message: "Target interrupted and stopped".to_string(),
-                    };
+                    let state_after = state
+                        .target_state
+                        .lock()
+                        .map(|g| g.clone())
+                        .unwrap_or_else(|_| "unknown".to_string());
+                    let result = json!({
+                        "sent": true,
+                        "command": "-exec-interrupt",
+                        "success": true,
+                        "target_state_before": state_before,
+                        "target_state_after": state_after,
+                        "message": "Target interrupt requested and GDB reported a stopped event"
+                    });
                     match serde_json::to_string_pretty(&result) {
                         Ok(json) => ToolResult::text(json),
                         Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
                     }
                 }
-                Err(e) => ToolResult::error(e),
+                Err(e) => {
+                    let state_after = state
+                        .target_state
+                        .lock()
+                        .map(|g| g.clone())
+                        .unwrap_or_else(|_| "unknown".to_string());
+                    let stopped_seq = state.target_stopped_seq.lock().map(|g| *g).unwrap_or(0);
+                    let result = json!({
+                        "sent": true,
+                        "command": "-exec-interrupt",
+                        "success": false,
+                        "target_state_before": state_before,
+                        "target_state_after": state_after,
+                        "stopped_seq": stopped_seq,
+                        "warning": e,
+                        "next_suggestion": "Try gdb_read_expressions_safe for reads, or gdb_send_mi_command with -interpreter-exec console \"interrupt\" if manual recovery is needed."
+                    });
+                    match serde_json::to_string_pretty(&result) {
+                        Ok(json) => ToolResult::text(json),
+                        Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+                    }
+                }
             }
         }
 
@@ -1014,7 +1279,11 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             if val.is_empty() {
                 return ToolResult::error("Value is empty".to_string());
             }
-            if expr.contains('\n') || expr.contains('\r') || val.contains('\n') || val.contains('\r') {
+            if expr.contains('\n')
+                || expr.contains('\r')
+                || val.contains('\n')
+                || val.contains('\r')
+            {
                 return ToolResult::error("Expression and value must be single-line".to_string());
             }
             let timeout = extract_opt_u64(args, "timeoutMs").unwrap_or(2500);
@@ -1058,9 +1327,8 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                             error: Some(msg),
                         }
                     } else {
-                        let read_back = evaluate_expression_inner(
-                            &expr, timeout, &state, Some(app), false,
-                        );
+                        let read_back =
+                            evaluate_expression_inner(&expr, timeout, &state, Some(app), false);
                         let verified = read_back.success && read_back.value.is_some();
                         WriteGdbVariableResult {
                             expression: expr,
@@ -1163,10 +1431,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 flags.push_str(" -h");
             }
             let escaped_location = escape_mi_string(location);
-            let command_body = format!(
-                "-break-insert{} \"{}\"",
-                flags, escaped_location
-            );
+            let command_body = format!("-break-insert{} \"{}\"", flags, escaped_location);
             let state = app.state::<GdbProcessState>();
             let _lock = match state.command_lock.lock() {
                 Ok(g) => g,
@@ -1416,9 +1681,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                         Err(e) => Err(e),
                     }
                 } else {
-                    return ToolResult::error(
-                        "Serial port writer is not available.".to_string(),
-                    );
+                    return ToolResult::error("Serial port writer is not available.".to_string());
                 }
             };
             if let Err(e) = write_result {
@@ -1476,8 +1739,14 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 baud_rate,
                 data_bits,
                 stop_bits,
-                parity: args.get("parity").and_then(|v| v.as_str()).map(|s| s.to_string()),
-                flow_control: args.get("flowControl").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                parity: args
+                    .get("parity")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string()),
+                flow_control: args
+                    .get("flowControl")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string()),
                 timeout_ms: extract_opt_u64(args, "timeoutMs"),
             };
             let state = app.state::<SerialPortState>();

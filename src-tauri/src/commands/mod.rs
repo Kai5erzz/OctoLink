@@ -8,3 +8,4 @@ pub mod memory;
 pub mod symbols;
 pub mod offline_symbols;
 pub mod serial;
+pub mod setup;

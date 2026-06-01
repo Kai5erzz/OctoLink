@@ -10,6 +10,7 @@ import type {
   DisplayWatchConfigResult, DisplayPollResult, WatchPollResult,
   EvaluateExpressionResult, WriteGdbVariableResult,
   ReadMemoryBytesResult, OpenOcdMonitorResult, McpServerStatus,
+  SetupClaudeProjectRequest, SetupClaudeProjectResult,
 } from "../types/gdb";
 import type {
   ListElfSymbolsResult, GdbTypeInfo, GdbListVariablesResult,
@@ -245,6 +246,14 @@ export async function stopMcpServer(): Promise<McpServerStatus> {
 
 export async function getMcpStatus(): Promise<McpServerStatus> {
   return invoke<McpServerStatus>("get_mcp_status");
+}
+
+// ── Claude Project Setup ─────────────────────────────────────────────────
+
+export async function setupClaudeOctolinkProject(
+  request: SetupClaudeProjectRequest,
+): Promise<SetupClaudeProjectResult> {
+  return invoke<SetupClaudeProjectResult>("setup_claude_octolink_project", { request });
 }
 
 // ── Backend ───────────────────────────────────────────────────────────────

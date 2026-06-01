@@ -22,6 +22,44 @@ The binary lands at `src-tauri/target/debug/octolink-mcp-proxy` (or `.exe` on Wi
 
 ---
 
+## One-Click Project Setup (Claude Code)
+
+A setup script configures a target project directory with OctoLink MCP and skill in one step. It writes only to the target project — no global config is touched.
+
+```powershell
+# Basic: configure a project with defaults (port 48731, localhost)
+pwsh scripts/setup-claude-octolink.ps1 -ProjectPath C:\path\to\my-embedded-project
+
+# Build the proxy first, then configure
+pwsh scripts/setup-claude-octolink.ps1 -ProjectPath ./my-project -BuildProxy
+
+# Install skill to .claude/skills/ for auto-discovery
+pwsh scripts/setup-claude-octolink.ps1 -ProjectPath ./my-project -InstallSkill
+
+# Custom port and config name
+pwsh scripts/setup-claude-octolink.ps1 -ProjectPath ./my-project -Port 50000 -ConfigName my-octolink
+```
+
+The script generates:
+
+| File | Purpose |
+|------|---------|
+| `claude-octolink-mcp.json` | Standalone MCP config (reference / other clients) |
+| `.mcp.json` | Project-scoped MCP server entry for Claude Code |
+| `.claude/skills/octolink-mcp/SKILL.md` | Skill for Claude Code auto-discovery (`-InstallSkill`) |
+| `docs/octolink-mcp-skill.md` | Human-readable skill copy (always created) |
+| `CLAUDE_OCTOLINK.md` | Quick-start guide for Claude in this project |
+
+After setup, open the target project in Claude Code — the `octolink` MCP tools appear automatically when the OctoLink GUI MCP server is running.
+
+You can also start Claude explicitly with the generated standalone config:
+
+```powershell
+claude --mcp-config .\claude-octolink-mcp.json
+```
+
+---
+
 ## Claude Desktop
 
 Add an entry to `claude_desktop_config.json`:
@@ -43,6 +81,14 @@ Add an entry to `claude_desktop_config.json`:
 On Windows use the full `.exe` path, e.g. `C:\Users\you\path\to\octolink-mcp-proxy.exe`.
 
 Restart Claude Desktop after saving. The OctoLink tools should appear in the tools list.
+
+For better Claude behavior, also give it the project skill at:
+
+```text
+docs/skills/octolink-mcp/SKILL.md
+```
+
+The skill tells Claude to prefer `get_debug_context`, `gdb_read_expressions_safe`, and `write_gdb_variable` with `confirm:true` for safe hardware debugging workflows.
 
 ---
 

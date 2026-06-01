@@ -178,6 +178,25 @@ pub struct BatchEvaluateResult {
     pub elapsed_ms: u128,
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GdbReadSafeResult {
+    pub target_state_before: String,
+    pub target_state_after: String,
+    pub halted: bool,
+    pub resumed: bool,
+    pub success: bool,
+    pub read_attempted: bool,
+    pub halt_succeeded: bool,
+    pub count: usize,
+    pub chunk_count: usize,
+    pub results: Vec<WatchExpressionResult>,
+    pub warnings: Vec<String>,
+    pub recommended_next_tool: Option<String>,
+    pub recommended_next_args: Option<serde_json::Value>,
+    pub elapsed_ms: u128,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct WatchPollRequest {
     pub expressions: Vec<String>,
@@ -552,6 +571,39 @@ pub struct McpServerStatus {
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
+}
+
+// ── Claude Project Setup ─────────────────────────────────────────────────
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetupClaudeProjectRequest {
+    pub project_path: String,
+    #[serde(default)]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub mcp_host: Option<String>,
+    #[serde(default)]
+    pub proxy_path: Option<String>,
+    #[serde(default)]
+    pub install_skill: Option<bool>,
+    #[serde(default)]
+    pub config_name: Option<String>,
+    #[serde(default)]
+    pub build_proxy: Option<bool>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetupClaudeProjectResult {
+    pub success: bool,
+    pub project_path: String,
+    pub proxy_path: String,
+    pub mcp_host: String,
+    pub port: u16,
+    pub config_name: String,
+    pub files_generated: Vec<String>,
+    pub error: Option<String>,
 }
 
 // ── Serial Port ───────────────────────────────────────────────────────────

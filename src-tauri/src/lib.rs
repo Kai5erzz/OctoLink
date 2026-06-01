@@ -79,7 +79,8 @@ pub fn run() {
             commands::window::octolink_window_close,
             mcp::start_mcp_server,
             mcp::stop_mcp_server,
-            mcp::get_mcp_status
+            mcp::get_mcp_status,
+            commands::setup::setup_claude_octolink_project
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

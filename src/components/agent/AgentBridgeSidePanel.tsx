@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import { save } from "@tauri-apps/plugin-dialog";
+import { save, open } from "@tauri-apps/plugin-dialog";
 import type { I18nDict } from "../../app/i18n";
-import type { McpServerStatus } from "../../types/gdb";
-import { getMcpStatus, startMcpServer, stopMcpServer } from "../../app/tauriApi";
+import type { McpServerStatus, SetupClaudeProjectResult } from "../../types/gdb";
+import { getMcpStatus, startMcpServer, stopMcpServer, setupClaudeOctolinkProject } from "../../app/tauriApi";
 
 interface AgentBridgeSidePanelProps {
   enabled: boolean;
@@ -38,6 +38,11 @@ export function AgentBridgeSidePanel({
   const [mcpStatus, setMcpStatus] = useState<McpServerStatus | null>(null);
   const [mcpPort, setMcpPort] = useState(48731);
 
+  const [setupProjectPath, setSetupProjectPath] = useState("");
+  const [setupInstallSkill, setSetupInstallSkill] = useState(true);
+  const [setupResult, setSetupResult] = useState<SetupClaudeProjectResult | null>(null);
+  const [setupLoading, setSetupLoading] = useState(false);
+
   const proxyCommand = `src-tauri/target/debug/octolink-mcp-proxy.exe --port ${mcpPort}`;
   const smokeCommand = "powershell scripts/mcp-proxy-smoke.ps1 -Build";
 
@@ -65,6 +70,40 @@ export function AgentBridgeSidePanel({
     try {
       setMcpStatus(await stopMcpServer());
     } catch {}
+  }, []);
+
+  const handleSetupProject = useCallback(async () => {
+    if (!setupProjectPath) return;
+    setSetupLoading(true);
+    setSetupResult(null);
+    try {
+      const result = await setupClaudeOctolinkProject({
+        projectPath: setupProjectPath,
+        port: mcpPort,
+        installSkill: setupInstallSkill,
+      });
+      setSetupResult(result);
+    } catch (err) {
+      setSetupResult({
+        success: false,
+        projectPath: setupProjectPath,
+        proxyPath: "",
+        mcpHost: "",
+        port: 0,
+        configName: "",
+        filesGenerated: [],
+        error: String(err),
+      });
+    } finally {
+      setSetupLoading(false);
+    }
+  }, [setupProjectPath, mcpPort, setupInstallSkill]);
+
+  const handleBrowseProjectDir = useCallback(async () => {
+    try {
+      const result = await open({ directory: true }) as string | null;
+      if (typeof result === "string") setSetupProjectPath(result);
+    } catch { /* user cancelled */ }
   }, []);
 
   return (
@@ -161,6 +200,59 @@ export function AgentBridgeSidePanel({
           <code>{smokeCommand}</code>
           <button className="btn-sm btn-secondary" onClick={() => navigator.clipboard.writeText(smokeCommand)}>Copy</button>
         </div>
+      </section>
+
+      <section className="agent-side-section">
+        <div className="agent-side-section-title">{t.claudeProjectSetup}</div>
+        <p className="agent-side-desc">
+          {t.claudeProjectSetupHint}
+        </p>
+        <div className="agent-side-field">
+          <label>{t.claudeProjectPath}</label>
+          <div className="agent-side-path-row path-input-row">
+            <input
+              type="text"
+              value={setupProjectPath}
+              onChange={(e) => setSetupProjectPath(e.target.value)}
+              placeholder={t.claudeProjectPathPlaceholder}
+            />
+            <button className="browse-button" onClick={handleBrowseProjectDir}>{t.browse}</button>
+          </div>
+        </div>
+        <label className="agent-side-toggle">
+          <input
+            type="checkbox"
+            checked={setupInstallSkill}
+            onChange={(e) => setSetupInstallSkill(e.target.checked)}
+          />
+          <span>{t.claudeInstallSkill}</span>
+        </label>
+        <div className="agent-side-actions">
+          <button
+            className="btn-sm btn-accent"
+            onClick={handleSetupProject}
+            disabled={!setupProjectPath || setupLoading}
+          >
+            {setupLoading ? t.claudeConfiguring : t.claudeConfigureProject}
+          </button>
+        </div>
+        {setupResult && (
+          <div className={"agent-side-mcp-status" + (setupResult.success ? " running" : "")}>
+            <span className="agent-side-mcp-dot" />
+            <span>{setupResult.success ? t.claudeSetupSuccess : t.claudeSetupFailed}</span>
+          </div>
+        )}
+        {setupResult?.success && (
+          <div style={{ fontSize: "11px", opacity: 0.8, marginTop: 4 }}>
+            <strong>{t.generatedFiles}</strong>
+            {setupResult.filesGenerated.map((f) => (
+              <div key={f}>{f}</div>
+            ))}
+          </div>
+        )}
+        {setupResult?.error && (
+          <div className="error" style={{ marginTop: 4 }}>{setupResult.error}</div>
+        )}
       </section>
 
       <button className="btn-sm btn-secondary agent-side-open-modal" onClick={onOpenModal}>
