@@ -1,19 +1,22 @@
+use std::io::Write;
+
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
 use crate::commands::backend::get_backend_status;
 use crate::commands::offline_symbols::get_offline_symbol_status_inner;
 use crate::commands::openocd::get_openocd_status_inner;
-use crate::commands::serial::list_serial_ports;
+use crate::commands::serial::{clear_serial_counters_inner, close_serial_inner, list_serial_ports, open_serial_inner};
 use crate::gdb::eval::evaluate_expression_inner;
 use crate::gdb::mi::send_gdb_mi_command_wait;
 use crate::gdb::process::get_gdb_status_from_state;
 use crate::gdb::target::{continue_target_inner, interrupt_target_inner};
 use crate::serial::port::make_serial_status;
 use crate::state::{GdbProcessState, OfflineSymbolIndexerState, OpenOcdProcessState, SerialPortState};
-use crate::types::{EvaluateExpressionResult, GdbCommandResult, ReadMemoryBytesResult, WriteGdbVariableResult};
+use crate::types::{EvaluateExpressionResult, GdbCommandResult, ReadMemoryBytesResult, SerialOpenRequest, WriteGdbVariableResult};
 use crate::utils::mi::{escape_mi_string, extract_mi_string_field};
 use crate::utils::process::check_child_alive;
+use crate::utils::time::timestamp_ms;
 
 use super::protocol::{Tool, ToolResult};
 
@@ -140,6 +143,16 @@ pub fn tool_definitions() -> Vec<Tool> {
                 "required": []
             }),
         },
+        Tool {
+            name: "get_debug_context".to_string(),
+            description: "Returns a single snapshot of all debug subsystems: backend, OpenOCD, GDB, serial, and offline symbols, plus a timestamp."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "required": []
+            }),
+        },
         // ── New debug tools ─────────────────────────────────────────────
         Tool {
             name: "gdb_evaluate_expression".to_string(),
@@ -158,6 +171,26 @@ pub fn tool_definitions() -> Vec<Tool> {
                     }
                 },
                 "required": ["expression"]
+            }),
+        },
+        Tool {
+            name: "gdb_evaluate_expressions".to_string(),
+            description: "Evaluate multiple GDB expressions on the halted target in a single batch. Acquires the GDB lock once and evaluates each expression sequentially. Returns a summary with per-expression results. Read-only, no confirm required."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "expressions": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Array of GDB expressions to evaluate (1..32 items, each non-empty and single-line)"
+                    },
+                    "timeoutMs": {
+                        "type": "integer",
+                        "description": "Timeout in milliseconds per expression (default 2000)"
+                    }
+                },
+                "required": ["expressions"]
             }),
         },
         Tool {
@@ -295,6 +328,199 @@ pub fn tool_definitions() -> Vec<Tool> {
                 "required": ["expression", "value", "confirm"]
             }),
         },
+        // ── Breakpoint / stepping tools ─────────────────────────────────
+        Tool {
+            name: "gdb_list_breakpoints".to_string(),
+            description: "List all current breakpoints (read-only). Sends -break-list to GDB and returns the parsed breakpoint table."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "required": []
+            }),
+        },
+        Tool {
+            name: "gdb_set_breakpoint".to_string(),
+            description: "Set a breakpoint at a location (function name, file:line, address, etc.). Sends -break-insert with optional -t (temporary) and -h (hardware) flags. Requires confirm:true."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "location": {
+                        "type": "string",
+                        "description": "Breakpoint location: function name, file:line, *address, etc."
+                    },
+                    "temporary": {
+                        "type": "boolean",
+                        "description": "If true, breakpoint is deleted after first hit (-t flag). Default: false."
+                    },
+                    "hardware": {
+                        "type": "boolean",
+                        "description": "If true, use hardware breakpoint (-h flag). Default: false."
+                    },
+                    "confirm": {
+                        "type": "boolean",
+                        "description": "Must be true to execute. Acknowledges a breakpoint will be set."
+                    }
+                },
+                "required": ["location", "confirm"]
+            }),
+        },
+        Tool {
+            name: "gdb_delete_breakpoint".to_string(),
+            description: "Delete a breakpoint by its numeric ID. Sends -break-delete. Requires confirm:true."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "breakpointId": {
+                        "type": "string",
+                        "description": "Breakpoint number (digits only, e.g. '1') or dotted number (e.g. '1.2')."
+                    },
+                    "confirm": {
+                        "type": "boolean",
+                        "description": "Must be true to execute. Acknowledges the breakpoint will be deleted."
+                    }
+                },
+                "required": ["breakpointId", "confirm"]
+            }),
+        },
+        Tool {
+            name: "target_step".to_string(),
+            description: "Step one source line, stepping into function calls. Sends -exec-step. Requires confirm:true."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "confirm": {
+                        "type": "boolean",
+                        "description": "Must be true to execute. Acknowledges the target will step into a function."
+                    }
+                },
+                "required": ["confirm"]
+            }),
+        },
+        Tool {
+            name: "target_next".to_string(),
+            description: "Step one source line, stepping over function calls. Sends -exec-next. Requires confirm:true."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "confirm": {
+                        "type": "boolean",
+                        "description": "Must be true to execute. Acknowledges the target will step over a function."
+                    }
+                },
+                "required": ["confirm"]
+            }),
+        },
+        // ── Serial write (state-changing, requires confirm) ──────────────
+        Tool {
+            name: "serial_write".to_string(),
+            description: "Write data to the currently-open serial port. Supports text (UTF-8) or hex encoding, with optional CR/LF append. Requires confirm:true."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "data": {
+                        "type": "string",
+                        "description": "Data to send. For text encoding this is a UTF-8 string. For hex encoding, pairs of hex digits (spaces, commas, and 0x prefixes are tolerated)."
+                    },
+                    "encoding": {
+                        "type": "string",
+                        "enum": ["text", "hex"],
+                        "description": "How to interpret 'data'. Default: text."
+                    },
+                    "appendNewline": {
+                        "type": "string",
+                        "enum": ["none", "lf", "crlf"],
+                        "description": "Append a line ending after the encoded payload. Default: none."
+                    },
+                    "confirm": {
+                        "type": "boolean",
+                        "description": "Must be true to execute. Acknowledges data will be sent to the serial port."
+                    }
+                },
+                "required": ["data", "confirm"]
+            }),
+        },
+        // ── Serial open (state-changing, requires confirm) ───────────────
+        Tool {
+            name: "serial_open".to_string(),
+            description: "Open a serial port with the given parameters. Closes any previously-open port first. Requires confirm:true."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "portName": {
+                        "type": "string",
+                        "description": "Serial port name, e.g. COM3 or /dev/ttyUSB0"
+                    },
+                    "baudRate": {
+                        "type": "integer",
+                        "description": "Baud rate, e.g. 115200"
+                    },
+                    "dataBits": {
+                        "type": "integer",
+                        "description": "Data bits: 5, 6, 7, or 8. Default: 8."
+                    },
+                    "stopBits": {
+                        "type": "integer",
+                        "description": "Stop bits: 1 or 2. Default: 1."
+                    },
+                    "parity": {
+                        "type": "string",
+                        "description": "Parity mode: none, even, odd. Default: none."
+                    },
+                    "flowControl": {
+                        "type": "string",
+                        "description": "Flow control: none, hardware, software. Default: none."
+                    },
+                    "timeoutMs": {
+                        "type": "integer",
+                        "description": "Read timeout in milliseconds. Default: 50."
+                    },
+                    "confirm": {
+                        "type": "boolean",
+                        "description": "Must be true to execute. Acknowledges a serial port will be opened."
+                    }
+                },
+                "required": ["portName", "baudRate", "confirm"]
+            }),
+        },
+        // ── Serial close (state-changing, requires confirm) ──────────────
+        Tool {
+            name: "serial_close".to_string(),
+            description: "Close the currently-open serial port. Safe to call even if no port is open. Requires confirm:true."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "confirm": {
+                        "type": "boolean",
+                        "description": "Must be true to execute. Acknowledges the serial port will be closed."
+                    }
+                },
+                "required": ["confirm"]
+            }),
+        },
+        // ── Serial clear counters (state-changing, requires confirm) ─────
+        Tool {
+            name: "serial_clear_counters".to_string(),
+            description: "Reset RX/TX byte counters and clear the last serial error. Requires confirm:true."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "confirm": {
+                        "type": "boolean",
+                        "description": "Must be true to execute. Acknowledges counters will be reset."
+                    }
+                },
+                "required": ["confirm"]
+            }),
+        },
     ]
 }
 
@@ -353,6 +579,29 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
             }
         }
+        "get_debug_context" => {
+            let backend = get_backend_status();
+            let openocd_state = app.state::<OpenOcdProcessState>();
+            let openocd = get_openocd_status_inner(&openocd_state);
+            let gdb_state = app.state::<GdbProcessState>();
+            let gdb = get_gdb_status_from_state(&gdb_state);
+            let serial_state = app.state::<SerialPortState>();
+            let serial = make_serial_status(&serial_state);
+            let offline_state = app.state::<OfflineSymbolIndexerState>();
+            let offline_symbols = get_offline_symbol_status_inner(&offline_state);
+            let result = json!({
+                "backend": backend,
+                "openocd": openocd,
+                "gdb": gdb,
+                "serial": serial,
+                "offlineSymbols": offline_symbols,
+                "generatedAtMs": timestamp_ms(),
+            });
+            match serde_json::to_string_pretty(&result) {
+                Ok(json) => ToolResult::text(json),
+                Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+            }
+        }
 
         // ── gdb_evaluate_expression ─────────────────────────────────────
         "gdb_evaluate_expression" => {
@@ -372,6 +621,91 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             let result: EvaluateExpressionResult =
                 evaluate_expression_inner(&expression, timeout, &state, Some(app), false);
             match serde_json::to_string_pretty(&result) {
+                Ok(json) => ToolResult::text(json),
+                Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+            }
+        }
+
+        // ── gdb_evaluate_expressions (batch) ─────────────────────────────
+        "gdb_evaluate_expressions" => {
+            let expressions_val = match args.get("expressions") {
+                Some(v) => v,
+                None => return ToolResult::error("Missing 'expressions'".to_string()),
+            };
+            let expressions_arr = match expressions_val.as_array() {
+                Some(a) => a,
+                None => return ToolResult::error("'expressions' must be an array".to_string()),
+            };
+            if expressions_arr.is_empty() || expressions_arr.len() > 32 {
+                return ToolResult::error("'expressions' must contain 1..32 items".to_string());
+            }
+            let mut expressions: Vec<String> = Vec::with_capacity(expressions_arr.len());
+            for (i, v) in expressions_arr.iter().enumerate() {
+                let s = match v.as_str() {
+                    Some(s) => s,
+                    None => {
+                        return ToolResult::error(format!(
+                            "'expressions[{}]' must be a string",
+                            i
+                        ))
+                    }
+                };
+                if s.is_empty() {
+                    return ToolResult::error(format!(
+                        "'expressions[{}]' is empty",
+                        i
+                    ));
+                }
+                if s.contains('\n') || s.contains('\r') {
+                    return ToolResult::error(format!(
+                        "'expressions[{}]' must be single-line",
+                        i
+                    ));
+                }
+                expressions.push(s.to_string());
+            }
+            let timeout = extract_opt_u64(args, "timeoutMs").unwrap_or(2000);
+            let count = expressions.len();
+            let state = app.state::<GdbProcessState>();
+            let _lock = match state.command_lock.lock() {
+                Ok(g) => g,
+                Err(e) => return ToolResult::error(e.to_string()),
+            };
+            // Verify GDB is alive once
+            {
+                let mut guard = match state.child.lock() {
+                    Ok(g) => g,
+                    Err(e) => return ToolResult::error(e.to_string()),
+                };
+                if let Some(child) = guard.as_mut() {
+                    if !check_child_alive(child) {
+                        return ToolResult::error("GDB is not running".to_string());
+                    }
+                } else {
+                    return ToolResult::error("GDB is not running".to_string());
+                }
+            }
+            let mut results: Vec<Value> = Vec::with_capacity(count);
+            let mut all_success = true;
+            for expr in &expressions {
+                let r: EvaluateExpressionResult =
+                    evaluate_expression_inner(expr, timeout, &state, Some(app), false);
+                if !r.success {
+                    all_success = false;
+                }
+                results.push(json!({
+                    "expression": r.expression,
+                    "success": r.success,
+                    "value": r.value,
+                    "error": r.error,
+                }));
+            }
+            let output = json!({
+                "success": all_success,
+                "count": count,
+                "results": results,
+            });
+            match serde_json::to_string_pretty(&output) {
                 Ok(json) => ToolResult::text(json),
                 Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
             }
@@ -600,15 +934,17 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             let escaped = escape_mi_string("monitor reset halt");
             let cmd_body = format!("-interpreter-exec console \"{}\"", escaped);
             let result = send_gdb_mi_command_wait(&cmd_body, 3000, &state, Some(app), false);
-            if let Ok(mut ts) = state.target_state.lock() {
-                *ts = "stopped".to_string();
-            }
             let cmd_result = match result {
-                Ok((_token, raw)) => GdbCommandResult {
-                    sent: true,
-                    command: "monitor reset halt".to_string(),
-                    message: format!("Reset halt sent. {}", raw.lines().next().unwrap_or("")),
-                },
+                Ok((_token, raw)) => {
+                    if let Ok(mut ts) = state.target_state.lock() {
+                        *ts = "stopped".to_string();
+                    }
+                    GdbCommandResult {
+                        sent: true,
+                        command: "monitor reset halt".to_string(),
+                        message: format!("Reset halt sent. {}", raw.lines().next().unwrap_or("")),
+                    }
+                }
                 Err(e) => GdbCommandResult {
                     sent: true,
                     command: "monitor reset halt".to_string(),
@@ -634,15 +970,17 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             let escaped = escape_mi_string("monitor reset run");
             let cmd_body = format!("-interpreter-exec console \"{}\"", escaped);
             let result = send_gdb_mi_command_wait(&cmd_body, 3000, &state, Some(app), false);
-            if let Ok(mut ts) = state.target_state.lock() {
-                *ts = "running".to_string();
-            }
             let cmd_result = match result {
-                Ok((_token, raw)) => GdbCommandResult {
-                    sent: true,
-                    command: "monitor reset run".to_string(),
-                    message: format!("Reset run sent. {}", raw.lines().next().unwrap_or("")),
-                },
+                Ok((_token, raw)) => {
+                    if let Ok(mut ts) = state.target_state.lock() {
+                        *ts = "running".to_string();
+                    }
+                    GdbCommandResult {
+                        sent: true,
+                        command: "monitor reset run".to_string(),
+                        message: format!("Reset run sent. {}", raw.lines().next().unwrap_or("")),
+                    }
+                }
                 Err(e) => GdbCommandResult {
                     sent: true,
                     command: "monitor reset run".to_string(),
@@ -753,11 +1091,448 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }
         }
 
+        // ── gdb_list_breakpoints ───────────────────────────────────────
+        "gdb_list_breakpoints" => {
+            let state = app.state::<GdbProcessState>();
+            let _lock = match state.command_lock.lock() {
+                Ok(g) => g,
+                Err(e) => return ToolResult::error(e.to_string()),
+            };
+            {
+                let mut guard = match state.child.lock() {
+                    Ok(g) => g,
+                    Err(e) => return ToolResult::error(e.to_string()),
+                };
+                if let Some(child) = guard.as_mut() {
+                    if !check_child_alive(child) {
+                        return ToolResult::error("GDB is not running".to_string());
+                    }
+                } else {
+                    return ToolResult::error("GDB is not running".to_string());
+                }
+            }
+            match send_gdb_mi_command_wait("-break-list", 3000, &state, Some(app), false) {
+                Ok((_token, raw)) => {
+                    let success = raw.contains("^done");
+                    let result = json!({
+                        "command": "-break-list",
+                        "success": success,
+                        "rawResponse": raw,
+                        "message": if success { "Breakpoint list retrieved" } else { "Failed to list breakpoints" }
+                    });
+                    match serde_json::to_string_pretty(&result) {
+                        Ok(json) => ToolResult::text(json),
+                        Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+                    }
+                }
+                Err(e) => ToolResult::error(format!("GDB/MI command failed: {}", e)),
+            }
+        }
+
+        // ── gdb_set_breakpoint ─────────────────────────────────────────
+        "gdb_set_breakpoint" => {
+            if let Err(e) = require_confirm(args, "gdb_set_breakpoint") {
+                return e;
+            }
+            let location = match extract_string_arg(args, "location") {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            let location = location.trim();
+            if location.is_empty() {
+                return ToolResult::error("Location is empty".to_string());
+            }
+            if location.contains('\n') || location.contains('\r') {
+                return ToolResult::error(
+                    "Location must not contain newline characters".to_string(),
+                );
+            }
+            let temporary = args
+                .get("temporary")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let hardware = args
+                .get("hardware")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let mut flags = String::new();
+            if temporary {
+                flags.push_str(" -t");
+            }
+            if hardware {
+                flags.push_str(" -h");
+            }
+            let escaped_location = escape_mi_string(location);
+            let command_body = format!(
+                "-break-insert{} \"{}\"",
+                flags, escaped_location
+            );
+            let state = app.state::<GdbProcessState>();
+            let _lock = match state.command_lock.lock() {
+                Ok(g) => g,
+                Err(e) => return ToolResult::error(e.to_string()),
+            };
+            {
+                let mut guard = match state.child.lock() {
+                    Ok(g) => g,
+                    Err(e) => return ToolResult::error(e.to_string()),
+                };
+                if let Some(child) = guard.as_mut() {
+                    if !check_child_alive(child) {
+                        return ToolResult::error("GDB is not running".to_string());
+                    }
+                } else {
+                    return ToolResult::error("GDB is not running".to_string());
+                }
+            }
+            match send_gdb_mi_command_wait(&command_body, 3000, &state, Some(app), false) {
+                Ok((_token, raw)) => {
+                    let success = raw.contains("^done");
+                    let message = if success {
+                        format!("Breakpoint set at '{}'", location)
+                    } else {
+                        format!("Failed to set breakpoint at '{}'", location)
+                    };
+                    let result = json!({
+                        "command": command_body,
+                        "success": success,
+                        "rawResponse": raw,
+                        "message": message
+                    });
+                    match serde_json::to_string_pretty(&result) {
+                        Ok(json) => ToolResult::text(json),
+                        Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+                    }
+                }
+                Err(e) => ToolResult::error(format!("GDB/MI command failed: {}", e)),
+            }
+        }
+
+        // ── gdb_delete_breakpoint ──────────────────────────────────────
+        "gdb_delete_breakpoint" => {
+            if let Err(e) = require_confirm(args, "gdb_delete_breakpoint") {
+                return e;
+            }
+            let bp_id = match extract_string_arg(args, "breakpointId") {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            let bp_id = bp_id.trim();
+            if bp_id.is_empty() {
+                return ToolResult::error("breakpointId is empty".to_string());
+            }
+            if !is_valid_breakpoint_id(bp_id) {
+                return ToolResult::error(format!(
+                    "Invalid breakpointId '{}'. Must be digits or dotted digits (e.g. '1' or '1.2').",
+                    bp_id
+                ));
+            }
+            let command_body = format!("-break-delete {}", bp_id);
+            let state = app.state::<GdbProcessState>();
+            let _lock = match state.command_lock.lock() {
+                Ok(g) => g,
+                Err(e) => return ToolResult::error(e.to_string()),
+            };
+            {
+                let mut guard = match state.child.lock() {
+                    Ok(g) => g,
+                    Err(e) => return ToolResult::error(e.to_string()),
+                };
+                if let Some(child) = guard.as_mut() {
+                    if !check_child_alive(child) {
+                        return ToolResult::error("GDB is not running".to_string());
+                    }
+                } else {
+                    return ToolResult::error("GDB is not running".to_string());
+                }
+            }
+            match send_gdb_mi_command_wait(&command_body, 3000, &state, Some(app), false) {
+                Ok((_token, raw)) => {
+                    let success = raw.contains("^done");
+                    let message = if success {
+                        format!("Breakpoint {} deleted", bp_id)
+                    } else {
+                        format!("Failed to delete breakpoint {}", bp_id)
+                    };
+                    let result = json!({
+                        "command": command_body,
+                        "success": success,
+                        "rawResponse": raw,
+                        "message": message
+                    });
+                    match serde_json::to_string_pretty(&result) {
+                        Ok(json) => ToolResult::text(json),
+                        Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+                    }
+                }
+                Err(e) => ToolResult::error(format!("GDB/MI command failed: {}", e)),
+            }
+        }
+
+        // ── target_step ────────────────────────────────────────────────
+        "target_step" => {
+            if let Err(e) = require_confirm(args, "target_step") {
+                return e;
+            }
+            let state = app.state::<GdbProcessState>();
+            let _lock = match state.command_lock.lock() {
+                Ok(g) => g,
+                Err(e) => return ToolResult::error(e.to_string()),
+            };
+            {
+                let mut guard = match state.child.lock() {
+                    Ok(g) => g,
+                    Err(e) => return ToolResult::error(e.to_string()),
+                };
+                if let Some(child) = guard.as_mut() {
+                    if !check_child_alive(child) {
+                        return ToolResult::error("GDB is not running".to_string());
+                    }
+                } else {
+                    return ToolResult::error("GDB is not running".to_string());
+                }
+            }
+            match send_gdb_mi_command_wait("-exec-step", 3000, &state, Some(app), false) {
+                Ok((_token, raw)) => {
+                    let success = raw.contains("^done") || raw.contains("*running");
+                    let result = json!({
+                        "command": "-exec-step",
+                        "success": success,
+                        "rawResponse": raw,
+                        "message": "Step into executed"
+                    });
+                    match serde_json::to_string_pretty(&result) {
+                        Ok(json) => ToolResult::text(json),
+                        Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+                    }
+                }
+                Err(e) => ToolResult::error(format!("GDB/MI command failed: {}", e)),
+            }
+        }
+
+        // ── target_next ────────────────────────────────────────────────
+        "target_next" => {
+            if let Err(e) = require_confirm(args, "target_next") {
+                return e;
+            }
+            let state = app.state::<GdbProcessState>();
+            let _lock = match state.command_lock.lock() {
+                Ok(g) => g,
+                Err(e) => return ToolResult::error(e.to_string()),
+            };
+            {
+                let mut guard = match state.child.lock() {
+                    Ok(g) => g,
+                    Err(e) => return ToolResult::error(e.to_string()),
+                };
+                if let Some(child) = guard.as_mut() {
+                    if !check_child_alive(child) {
+                        return ToolResult::error("GDB is not running".to_string());
+                    }
+                } else {
+                    return ToolResult::error("GDB is not running".to_string());
+                }
+            }
+            match send_gdb_mi_command_wait("-exec-next", 3000, &state, Some(app), false) {
+                Ok((_token, raw)) => {
+                    let success = raw.contains("^done") || raw.contains("*running");
+                    let result = json!({
+                        "command": "-exec-next",
+                        "success": success,
+                        "rawResponse": raw,
+                        "message": "Step over executed"
+                    });
+                    match serde_json::to_string_pretty(&result) {
+                        Ok(json) => ToolResult::text(json),
+                        Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+                    }
+                }
+                Err(e) => ToolResult::error(format!("GDB/MI command failed: {}", e)),
+            }
+        }
+
+        // ── serial_write ────────────────────────────────────────────────
+        "serial_write" => {
+            if let Err(e) = require_confirm(args, "serial_write") {
+                return e;
+            }
+            let data = match extract_string_arg(args, "data") {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            let encoding = args
+                .get("encoding")
+                .and_then(|v| v.as_str())
+                .unwrap_or("text");
+            let append_newline = args
+                .get("appendNewline")
+                .and_then(|v| v.as_str())
+                .unwrap_or("none");
+            let state = app.state::<SerialPortState>();
+            // Check port is open
+            if !state.running.load(std::sync::atomic::Ordering::SeqCst) {
+                return ToolResult::error(
+                    "Serial port is not open. Open a port before writing.".to_string(),
+                );
+            }
+            // Encode payload
+            let mut payload: Vec<u8> = match encoding {
+                "hex" => match parse_hex_data(&data) {
+                    Ok(bytes) => bytes,
+                    Err(e) => return ToolResult::error(e),
+                },
+                "text" => data.as_bytes().to_vec(),
+                _ => {
+                    return ToolResult::error(format!(
+                        "Invalid encoding '{}'. Use 'text' or 'hex'.",
+                        encoding
+                    ))
+                }
+            };
+            // Append line ending
+            match append_newline {
+                "lf" => payload.push(0x0A),
+                "crlf" => {
+                    payload.push(0x0D);
+                    payload.push(0x0A);
+                }
+                "none" => {}
+                _ => {
+                    return ToolResult::error(format!(
+                        "Invalid appendNewline '{}'. Use 'none', 'lf', or 'crlf'.",
+                        append_newline
+                    ))
+                }
+            }
+            // Write to serial port
+            let write_result = {
+                let mut guard = match state.writer.lock() {
+                    Ok(g) => g,
+                    Err(e) => return ToolResult::error(e.to_string()),
+                };
+                if let Some(port) = guard.as_mut() {
+                    match port.write_all(&payload) {
+                        Ok(()) => port.flush(),
+                        Err(e) => Err(e),
+                    }
+                } else {
+                    return ToolResult::error(
+                        "Serial port writer is not available.".to_string(),
+                    );
+                }
+            };
+            if let Err(e) = write_result {
+                return ToolResult::error(format!("Serial write failed: {}", e));
+            }
+            // Update tx counter
+            {
+                let mut tx = match state.tx_bytes.lock() {
+                    Ok(g) => g,
+                    Err(e) => return ToolResult::error(e.to_string()),
+                };
+                *tx += payload.len() as u64;
+            }
+            // Return current serial status
+            let status = make_serial_status(&state);
+            match serde_json::to_string_pretty(&status) {
+                Ok(json) => ToolResult::text(json),
+                Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+            }
+        }
+
+        // ── serial_open ────────────────────────────────────────────────
+        "serial_open" => {
+            if let Err(e) = require_confirm(args, "serial_open") {
+                return e;
+            }
+            let port_name = match extract_string_arg(args, "portName") {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            let port_name = port_name.trim().to_string();
+            if port_name.is_empty() {
+                return ToolResult::error("portName is empty".to_string());
+            }
+            if port_name.contains('\n') || port_name.contains('\r') {
+                return ToolResult::error("portName must be single-line".to_string());
+            }
+            let baud_rate = match args.get("baudRate").and_then(|v| v.as_u64()) {
+                Some(b) if b > 0 && b <= u32::MAX as u64 => b as u32,
+                Some(_) => return ToolResult::error("baudRate must be 1..4294967295".to_string()),
+                None => return ToolResult::error("Missing or invalid 'baudRate'".to_string()),
+            };
+            let data_bits = match args.get("dataBits").and_then(|v| v.as_u64()) {
+                Some(n @ 5..=8) => Some(n as u8),
+                Some(_) => return ToolResult::error("dataBits must be 5, 6, 7, or 8".to_string()),
+                None => None,
+            };
+            let stop_bits = match args.get("stopBits").and_then(|v| v.as_u64()) {
+                Some(n @ 1..=2) => Some(n as u8),
+                Some(_) => return ToolResult::error("stopBits must be 1 or 2".to_string()),
+                None => None,
+            };
+            let request = SerialOpenRequest {
+                port_name,
+                baud_rate,
+                data_bits,
+                stop_bits,
+                parity: args.get("parity").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                flow_control: args.get("flowControl").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                timeout_ms: extract_opt_u64(args, "timeoutMs"),
+            };
+            let state = app.state::<SerialPortState>();
+            match open_serial_inner(request, app, &state) {
+                Ok(status) => match serde_json::to_string_pretty(&status) {
+                    Ok(json) => ToolResult::text(json),
+                    Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+                },
+                Err(e) => ToolResult::error(e),
+            }
+        }
+
+        // ── serial_close ───────────────────────────────────────────────
+        "serial_close" => {
+            if let Err(e) = require_confirm(args, "serial_close") {
+                return e;
+            }
+            let state = app.state::<SerialPortState>();
+            match close_serial_inner(&state) {
+                Ok(status) => match serde_json::to_string_pretty(&status) {
+                    Ok(json) => ToolResult::text(json),
+                    Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+                },
+                Err(e) => ToolResult::error(e),
+            }
+        }
+
+        // ── serial_clear_counters ──────────────────────────────────────
+        "serial_clear_counters" => {
+            if let Err(e) = require_confirm(args, "serial_clear_counters") {
+                return e;
+            }
+            let state = app.state::<SerialPortState>();
+            match clear_serial_counters_inner(&state) {
+                Ok(status) => match serde_json::to_string_pretty(&status) {
+                    Ok(json) => ToolResult::text(json),
+                    Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+                },
+                Err(e) => ToolResult::error(e),
+            }
+        }
+
         _ => ToolResult::error(format!("Unknown tool: {}", name)),
     }
 }
 
 // ── Private helpers (copied from commands/memory.rs) ───────────────────────
+
+/// Validate a breakpoint ID: digits only, or dotted digits like "1.2".
+fn is_valid_breakpoint_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .split('.')
+            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+}
 
 fn validate_address(addr: &str) -> Result<String, String> {
     let trimmed = addr.trim();
@@ -788,4 +1563,88 @@ fn hex_to_bytes(hex: &str) -> Vec<u8> {
         i += 2;
     }
     bytes
+}
+
+/// Parse a hex string that may contain spaces, commas, and 0x prefixes.
+/// Returns an error if the cleaned string contains non-hex characters or has an odd length.
+fn parse_hex_data(raw: &str) -> Result<Vec<u8>, String> {
+    let mut cleaned = String::new();
+    for token in raw.split(|c: char| c.is_ascii_whitespace() || c == ',') {
+        if token.is_empty() {
+            continue;
+        }
+        cleaned.push_str(
+            token
+                .strip_prefix("0x")
+                .or_else(|| token.strip_prefix("0X"))
+                .unwrap_or(token),
+        );
+    }
+    if cleaned.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !cleaned.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!(
+            "Invalid hex data: non-hex characters found after cleanup. Cleaned string: '{}'",
+            cleaned
+        ));
+    }
+    if cleaned.len() % 2 != 0 {
+        return Err(format!(
+            "Invalid hex data: odd number of hex digits ({}) after cleanup.",
+            cleaned.len()
+        ));
+    }
+    Ok(hex_to_bytes(&cleaned))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_hex_data_mixed_format() {
+        let result = parse_hex_data("0x01 02,0Xff").unwrap();
+        assert_eq!(result, vec![1, 2, 255]);
+    }
+
+    #[test]
+    fn parse_hex_data_rejects_odd_length() {
+        assert!(parse_hex_data("0x012").is_err());
+    }
+
+    #[test]
+    fn parse_hex_data_rejects_non_hex() {
+        assert!(parse_hex_data("0xGG").is_err());
+    }
+
+    #[test]
+    fn parse_hex_data_empty_is_ok() {
+        assert_eq!(parse_hex_data("  ,  ").unwrap(), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn is_valid_breakpoint_id_accepts_digits() {
+        assert!(is_valid_breakpoint_id("1"));
+    }
+
+    #[test]
+    fn is_valid_breakpoint_id_accepts_dotted() {
+        assert!(is_valid_breakpoint_id("1.2"));
+    }
+
+    #[test]
+    fn is_valid_breakpoint_id_rejects_empty() {
+        assert!(!is_valid_breakpoint_id(""));
+    }
+
+    #[test]
+    fn is_valid_breakpoint_id_rejects_trailing_dot() {
+        assert!(!is_valid_breakpoint_id("1."));
+    }
+
+    #[test]
+    fn is_valid_breakpoint_id_rejects_alpha() {
+        assert!(!is_valid_breakpoint_id("abc"));
+    }
 }

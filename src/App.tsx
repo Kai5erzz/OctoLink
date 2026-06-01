@@ -40,6 +40,7 @@ import { useDebugSnapshot } from "./app/useDebugSnapshot";
 import { useCommandPalette } from "./app/useCommandPalette";
 import { useDevTools } from "./app/useDevTools";
 import { useAgentBridge } from "./app/useAgentBridge";
+import { buildAgentPromptFromSnapshot } from "./app/agentSnapshot";
 import { useSession } from "./app/useSession";
 import { useWatchGroupMode } from "./app/useWatchGroupMode";
 import { usePlotDisplayConfig } from "./app/usePlotDisplayConfig";
@@ -982,6 +983,29 @@ function App() {
             onOpenDevTools: () => setDevToolsOpen(true),
             onOpenCommandPalette: () => setCommandPaletteOpen(true),
             onExportCsv: () => exportWatchDataCsv(),
+          }}
+          agent={{
+            enabled: agentBridgeEnabled,
+            onEnabledChange: setAgentBridgeEnabled,
+            snapshotPath: agentSnapshotPath,
+            onSnapshotPathChange: setAgentSnapshotPath,
+            snapshotIntervalMs: agentSnapshotIntervalMs,
+            onSnapshotIntervalMsChange: setAgentSnapshotIntervalMs,
+            lastWriteMs: agentLastWriteMs,
+            error: agentBridgeError,
+            onOpenModal: () => setAgentBridgeOpen(true),
+            onWriteOnce: writeAgentSnapshot,
+            onCopyJson: () => {
+              const s = buildAgentSnapshot();
+              navigator.clipboard.writeText(JSON.stringify(s, null, 2));
+              setProfileMessage({ type: "success", text: t.copied });
+            },
+            onCopyAgentPrompt: () => {
+              const s = buildAgentSnapshot();
+              const p = buildAgentPromptFromSnapshot(s);
+              navigator.clipboard.writeText(p);
+              setProfileMessage({ type: "success", text: t.agentPromptCopied });
+            },
           }}
         />
 

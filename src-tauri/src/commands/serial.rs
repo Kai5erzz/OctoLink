@@ -45,11 +45,11 @@ pub fn list_serial_ports() -> Result<Vec<SerialPortInfoDto>, String> {
     }).collect())
 }
 
-#[tauri::command]
-pub fn open_serial(
+/// Inner open logic shared by the Tauri command and MCP tool.
+pub fn open_serial_inner(
     request: SerialOpenRequest,
-    app: AppHandle,
-    state: tauri::State<'_, SerialPortState>,
+    app: &AppHandle,
+    state: &SerialPortState,
 ) -> Result<SerialStatus, String> {
     {
         let mut w = state.writer.lock().map_err(|e| e.to_string())?;
@@ -169,7 +169,16 @@ pub fn open_serial(
 }
 
 #[tauri::command]
-pub fn close_serial(state: tauri::State<'_, SerialPortState>) -> Result<SerialStatus, String> {
+pub fn open_serial(
+    request: SerialOpenRequest,
+    app: AppHandle,
+    state: tauri::State<'_, SerialPortState>,
+) -> Result<SerialStatus, String> {
+    open_serial_inner(request, &app, &state)
+}
+
+/// Inner close logic shared by the Tauri command and MCP tool.
+pub fn close_serial_inner(state: &SerialPortState) -> Result<SerialStatus, String> {
     state.running.store(false, Ordering::SeqCst);
     {
         let mut w = state.writer.lock().map_err(|e| e.to_string())?;
@@ -184,6 +193,11 @@ pub fn close_serial(state: tauri::State<'_, SerialPortState>) -> Result<SerialSt
         *br = None;
     }
     Ok(make_serial_status(&state))
+}
+
+#[tauri::command]
+pub fn close_serial(state: tauri::State<'_, SerialPortState>) -> Result<SerialStatus, String> {
+    close_serial_inner(&state)
 }
 
 #[tauri::command]
@@ -206,10 +220,15 @@ pub fn write_serial(
     Ok(make_serial_status(&state))
 }
 
-#[tauri::command]
-pub fn clear_serial_counters(state: tauri::State<'_, SerialPortState>) -> Result<SerialStatus, String> {
+/// Inner clear-counters logic shared by the Tauri command and MCP tool.
+pub fn clear_serial_counters_inner(state: &SerialPortState) -> Result<SerialStatus, String> {
     if let Ok(mut rx) = state.rx_bytes.lock() { *rx = 0; }
     if let Ok(mut tx) = state.tx_bytes.lock() { *tx = 0; }
     if let Ok(mut le) = state.last_error.lock() { *le = None; }
     Ok(make_serial_status(&state))
+}
+
+#[tauri::command]
+pub fn clear_serial_counters(state: tauri::State<'_, SerialPortState>) -> Result<SerialStatus, String> {
+    clear_serial_counters_inner(&state)
 }

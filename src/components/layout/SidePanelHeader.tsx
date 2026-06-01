@@ -9,6 +9,7 @@ interface SidePanelHeaderProps {
 
 const TITLE_MAP: Record<LeftWorkbenchTab, (lang: string, t: I18nDict) => string> = {
   device: (_lang, t) => t.deviceTab,
+  agent: (_lang, t) => t.agentBridge,
   variables: (lang) => (lang === "zh" ? "变量" : "Variables"),
   watch: (lang) => (lang === "zh" ? "监视" : "Watch"),
   widgets: (_lang, t) => t.widgetsTab,
@@ -17,6 +18,7 @@ const TITLE_MAP: Record<LeftWorkbenchTab, (lang: string, t: I18nDict) => string>
 
 const SUBTITLE_MAP: Record<LeftWorkbenchTab, (lang: string) => string> = {
   device: (lang) => (lang === "zh" ? "连接、路径、状态" : "Connect, Paths, Status"),
+  agent: (lang) => (lang === "zh" ? "AI 代理桥接控制" : "Agent Bridge Control Hub"),
   variables: (lang) => (lang === "zh" ? "ELF 变量树与符号" : "ELF Variable Tree & Symbols"),
   watch: (lang) => (lang === "zh" ? "监视表达式与采样" : "Watch Expressions & Sampling"),
   widgets: (lang) => (lang === "zh" ? "仪表盘组件配置" : "Dashboard Widget Config"),

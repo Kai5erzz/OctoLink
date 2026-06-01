@@ -116,10 +116,10 @@ export function createDefaultWorkspace(): OctoLinkWorkspace {
 
 // ── Tab migration ───────────────────────────────────────────────────────
 
-export type LeftWorkbenchTab = "device" | "variables" | "watch" | "widgets" | "stream";
+export type LeftWorkbenchTab = "device" | "agent" | "variables" | "watch" | "widgets" | "stream";
 
 export function coerceLeftTab(tab: unknown): LeftWorkbenchTab {
-  if (tab === "device" || tab === "variables" || tab === "watch" || tab === "widgets" || tab === "stream") return tab;
+  if (tab === "device" || tab === "agent" || tab === "variables" || tab === "watch" || tab === "widgets" || tab === "stream") return tab;
   if (tab === "canvas") return "widgets";
   if (tab === "logs" || tab === "tools" || tab === "settings") return "device";
   return "device";

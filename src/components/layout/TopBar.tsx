@@ -2,7 +2,7 @@ import type { OpenOcdStatus, GdbStatus } from "../../types/gdb";
 import type { LogTab } from "../../types/serial";
 
 type TopMenu = "file" | "view" | "variables" | "tools" | "settings" | null;
-type LeftWorkbenchTab = "device" | "variables" | "watch" | "widgets" | "stream";
+type LeftWorkbenchTab = "device" | "agent" | "variables" | "watch" | "widgets" | "stream";
 type LayoutPreset = string;
 
 interface TopBarProps {

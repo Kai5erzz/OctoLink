@@ -158,6 +158,7 @@ export function buildCommandActions(
     { id: "workspace.open", title: language === "zh" ? "打开工作区" : "Open Workspace", group: "Workspace", keywords: ["open", "workspace", "打开"], enabled: true, shortcut: "Ctrl+O", run: actions.openWorkspace },
     // Tab
     { id: "tab.device", title: language === "zh" ? "设备面板" : "Device Panel", group: "View", keywords: ["device", "tab", "设备"], enabled: true, shortcut: "Ctrl+1", run: () => actions.setActiveLeftTab("device") },
+    { id: "tab.agent", title: language === "zh" ? "代理面板" : "Agent Panel", group: "View", keywords: ["agent", "bridge", "mcp", "代理"], enabled: true, shortcut: "Ctrl+6", run: () => actions.setActiveLeftTab("agent") },
     { id: "tab.variables", title: language === "zh" ? "变量面板" : "Variables Panel", group: "View", keywords: ["variables", "tab", "变量"], enabled: true, shortcut: "Ctrl+2", run: () => actions.setActiveLeftTab("variables") },
     { id: "tab.watch", title: language === "zh" ? "监视面板" : "Watch Panel", group: "View", keywords: ["watch", "tab", "监视"], enabled: true, shortcut: "Ctrl+3", run: () => actions.setActiveLeftTab("watch") },
     { id: "tab.widgets", title: language === "zh" ? "组件面板" : "Widgets Panel", group: "View", keywords: ["widgets", "tab", "组件"], enabled: true, shortcut: "Ctrl+4", run: () => actions.setActiveLeftTab("widgets") },

@@ -17,6 +17,7 @@ import SidePanelHeader from "./SidePanelHeader";
 import { WatchTabPanel } from "../watch/WatchTabPanel";
 import { VariablesTabPanel } from "../variables/VariablesTabPanel";
 import { WidgetGalleryPanel } from "../dashboard/WidgetGalleryPanel";
+import { AgentBridgeSidePanel } from "../agent/AgentBridgeSidePanel";
 
 import { DeviceConnectionPanel } from "../device/DeviceConnectionPanel";
 import { DeviceToolsPanel } from "../device/DeviceToolsPanel";
@@ -83,6 +84,21 @@ interface DeviceToolsProps {
   onExportCsv: () => void;
 }
 
+export interface AgentPanelProps {
+  enabled: boolean;
+  onEnabledChange: (v: boolean) => void;
+  snapshotPath: string;
+  onSnapshotPathChange: (v: string) => void;
+  snapshotIntervalMs: number;
+  onSnapshotIntervalMsChange: (v: number) => void;
+  lastWriteMs: number | null;
+  error: string;
+  onOpenModal: () => void;
+  onWriteOnce: () => void;
+  onCopyJson: () => void;
+  onCopyAgentPrompt: () => void;
+}
+
 export interface SidePanelContentProps {
   activeLeftTab: LeftWorkbenchTab;
   language: AppLanguage;
@@ -93,9 +109,10 @@ export interface SidePanelContentProps {
   widgets: WidgetPanelProps;
   stream: Omit<StreamTabPanelProps, "language" | "t">;
   tools: DeviceToolsProps;
+  agent: AgentPanelProps;
 }
 
-export function SidePanelContent({ activeLeftTab, language, t, device, watch, variables, widgets, stream, tools }: SidePanelContentProps) {
+export function SidePanelContent({ activeLeftTab, language, t, device, watch, variables, widgets, stream, tools, agent }: SidePanelContentProps) {
   return (
     <aside className="active-side-panel">
       <SidePanelHeader activeLeftTab={activeLeftTab} language={language} t={t} />
@@ -103,6 +120,24 @@ export function SidePanelContent({ activeLeftTab, language, t, device, watch, va
 
       {activeLeftTab === "device" && (
         <DeviceConnectionPanel language={language} t={t} {...device} />
+      )}
+
+      {activeLeftTab === "agent" && (
+        <AgentBridgeSidePanel
+          enabled={agent.enabled}
+          onEnabledChange={agent.onEnabledChange}
+          snapshotPath={agent.snapshotPath}
+          onSnapshotPathChange={agent.onSnapshotPathChange}
+          snapshotIntervalMs={agent.snapshotIntervalMs}
+          onSnapshotIntervalMsChange={agent.onSnapshotIntervalMsChange}
+          lastWriteMs={agent.lastWriteMs}
+          error={agent.error}
+          t={t}
+          onOpenModal={agent.onOpenModal}
+          onWriteOnce={agent.onWriteOnce}
+          onCopyJson={agent.onCopyJson}
+          onCopyAgentPrompt={agent.onCopyAgentPrompt}
+        />
       )}
       {activeLeftTab === "watch" && (
         <WatchTabPanel

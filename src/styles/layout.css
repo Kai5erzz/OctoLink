@@ -297,8 +297,285 @@ body.octolink-resizing * {
 .panel-label { margin-bottom: 4px; }
 .panel-row { margin-bottom: 4px; }
 
+/* Agent Bridge Side Panel */
+.agent-side-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 10px 6px 14px;
+  font-size: 13px;
+}
+.agent-side-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.agent-side-hero {
+  border-left: 3px solid var(--accent);
+}
+.agent-side-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.agent-side-title {
+  font-weight: 700;
+  font-size: 14px;
+  color: var(--text);
+}
+.agent-side-pill {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--surface-3);
+  color: var(--muted);
+}
+.agent-side-pill.active {
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+.agent-side-desc {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+  margin: 0;
+}
+.agent-side-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+  cursor: pointer;
+}
+.agent-side-toggle input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--accent);
+}
+.agent-side-section-title {
+  font-weight: 700;
+  font-size: 12px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.agent-side-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.agent-side-field > label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.agent-side-field input[type="text"],
+.agent-side-field input[type="number"] {
+  width: 100%;
+  box-sizing: border-box;
+  height: 36px;
+  min-width: 0;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  line-height: 36px;
+  outline: none;
+}
+.agent-side-field input[type="text"]:focus,
+.agent-side-field input[type="number"]:focus,
+.agent-side-mcp-controls input[type="number"]:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.agent-side-path-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.agent-side-path-row input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  margin: 0;
+  font-size: 12px;
+  border-radius: 8px;
+}
+.agent-side-path-row button {
+  flex: 0 0 auto;
+  height: 32px;
+}
+.agent-side-snapshot-meta {
+  display: grid;
+  grid-template-columns: minmax(96px, 120px) minmax(0, 1fr);
+  gap: 12px;
+  align-items: end;
+}
+.agent-side-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.agent-side-row .agent-side-field,
+.agent-side-snapshot-meta .agent-side-field {
+  flex: 0 0 auto;
+}
+.agent-side-row .agent-side-field input[type="number"],
+.agent-side-snapshot-meta .agent-side-field input[type="number"] {
+  width: 100%;
+}
+.agent-side-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 0 3px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.agent-side-meta strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.agent-side-actions {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 7px;
+}
+.agent-side-actions button {
+  min-width: 0;
+  justify-content: center;
+  white-space: nowrap;
+  height: 34px;
+}
+.agent-side-mcp-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  min-height: 34px;
+  padding: 0 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+.agent-side-mcp-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex-shrink: 0;
+}
+.agent-side-mcp-status.running .agent-side-mcp-dot {
+  background: #22c55e;
+  box-shadow: 0 0 6px rgba(34, 197, 94, 0.4);
+}
+.agent-side-mcp-status code {
+  font-size: 11px;
+  color: var(--muted);
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-side-mcp-controls {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+.agent-side-mcp-controls label {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.agent-side-mcp-controls input[type="number"] {
+  width: 100%;
+  box-sizing: border-box;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  outline: none;
+}
+.agent-side-mcp-buttons {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.agent-side-mcp-buttons button {
+  height: 34px;
+  min-width: 0;
+  justify-content: center;
+}
+.agent-side-tool-tags {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.agent-side-tool-tags span {
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: var(--surface-3);
+  color: var(--muted);
+  font-weight: 500;
+}
+.agent-side-command {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 8px;
+  font-size: 12px;
+  padding: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+.agent-side-command-label {
+  grid-column: 1 / -1;
+  font-weight: 600;
+  color: var(--muted);
+}
+.agent-side-command code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--text);
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+}
+.agent-side-command button {
+  height: 30px;
+  min-width: 42px;
+  padding: 0 8px;
+}
+.agent-side-open-modal {
+  width: 100%;
+  margin-top: 4px;
+}
 
-/* ── Right Rail Scroll Fix ────────────────────────────────────────────── */
+
+/* Right Rail Scroll Fix */
 .right-rail { overflow-y: auto; min-height: 0; }
 
 /* ── UI Animations ────────────────────────────────────────────────────── */

@@ -20,8 +20,8 @@ import {
 
 export type BindingResult = { found: boolean; valueRaw: string | null; numericValue: number | null; arrayValue?: number[] | null; displayValue?: string; valueType?: WatchVariable["value_type"]; status: "ok"|"missing"|"stale"|"error"|"no_data"; lastUpdateMs?: number | null; sourceName?: string; shape?: number[] };
 
-const MAX_TERMINAL_LINES = 2000;
-const MAX_TERMINAL_APPEND_PER_FLUSH = 60;
+const MAX_TERMINAL_LINES = 600;
+const MAX_TERMINAL_APPEND_PER_FLUSH = 40;
 const SERIAL_UI_FLUSH_MS = 50;
 
 export function useSerialHandlers(deps: {
@@ -170,7 +170,7 @@ export function useSerialHandlers(deps: {
   function handleSerialRx(event: SerialRxEvent) {
     const mode = serialDecoderModeRef.current;
     const isBinaryMode = mode === "octolink_binary";
-    const shouldShowTerminal = !isBinaryMode || (!serialTerminalPausedRef.current && showLogsRef.current && logTabRef.current === "serial");
+    const shouldShowTerminal = !serialTerminalPausedRef.current && showLogsRef.current && logTabRef.current === "serial";
     if (shouldShowTerminal) {
       const formatted = formatSerialRxForTerminal(event);
       appendTerminalLine("rx", formatted.text, formatted.hex, formatted.bytes);
