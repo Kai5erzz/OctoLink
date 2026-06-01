@@ -1168,19 +1168,37 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                         .map(|g| g.clone())
                         .unwrap_or_else(|_| "unknown".to_string());
                     let stopped_seq = state.target_stopped_seq.lock().map(|g| *g).unwrap_or(0);
-                    let result = json!({
-                        "sent": true,
-                        "command": "-exec-interrupt",
-                        "success": false,
-                        "target_state_before": state_before,
-                        "target_state_after": state_after,
-                        "stopped_seq": stopped_seq,
-                        "warning": e,
-                        "next_suggestion": "Try gdb_read_expressions_safe for reads, or gdb_send_mi_command with -interpreter-exec console \"interrupt\" if manual recovery is needed."
-                    });
-                    match serde_json::to_string_pretty(&result) {
-                        Ok(json) => ToolResult::text(json),
-                        Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+                    // If target is actually stopped, treat as success with warning
+                    if state_after == "stopped" {
+                        let result = json!({
+                            "sent": true,
+                            "command": "-exec-interrupt",
+                            "success": true,
+                            "warning": format!("No fresh *stopped event but target state is stopped: {}", e),
+                            "target_state_before": state_before,
+                            "target_state_after": state_after,
+                            "stopped_seq": stopped_seq,
+                            "message": "Target is stopped (may have already been halted)"
+                        });
+                        match serde_json::to_string_pretty(&result) {
+                            Ok(json) => ToolResult::text(json),
+                            Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+                        }
+                    } else {
+                        let result = json!({
+                            "sent": true,
+                            "command": "-exec-interrupt",
+                            "success": false,
+                            "target_state_before": state_before,
+                            "target_state_after": state_after,
+                            "stopped_seq": stopped_seq,
+                            "warning": e,
+                            "next_suggestion": "Try gdb_read_expressions_safe for reads, or gdb_send_mi_command with -interpreter-exec console \"interrupt\" if manual recovery is needed."
+                        });
+                        match serde_json::to_string_pretty(&result) {
+                            Ok(json) => ToolResult::text(json),
+                            Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+                        }
                     }
                 }
             }
@@ -1196,29 +1214,62 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 Ok(g) => g,
                 Err(e) => return ToolResult::error(e.to_string()),
             };
+            let state_before = state.target_state.lock().map(|g| g.clone()).unwrap_or_else(|_| "unknown".to_string());
             let escaped = escape_mi_string("monitor reset halt");
             let cmd_body = format!("-interpreter-exec console \"{}\"", escaped);
             let result = send_gdb_mi_command_wait(&cmd_body, 3000, &state, Some(app), false);
-            let cmd_result = match result {
+            match result {
                 Ok((_token, raw)) => {
                     if let Ok(mut ts) = state.target_state.lock() {
                         *ts = "stopped".to_string();
                     }
-                    GdbCommandResult {
-                        sent: true,
-                        command: "monitor reset halt".to_string(),
-                        message: format!("Reset halt sent. {}", raw.lines().next().unwrap_or("")),
+                    let state_after = state.target_state.lock().map(|g| g.clone()).unwrap_or_else(|_| "unknown".to_string());
+                    let result = json!({
+                        "sent": true,
+                        "command": "monitor reset halt",
+                        "success": true,
+                        "target_state_before": state_before,
+                        "target_state_after": state_after,
+                        "message": format!("Reset halt sent. {}", raw.lines().next().unwrap_or(""))
+                    });
+                    match serde_json::to_string_pretty(&result) {
+                        Ok(json) => ToolResult::text(json),
+                        Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
                     }
                 }
-                Err(e) => GdbCommandResult {
-                    sent: true,
-                    command: "monitor reset halt".to_string(),
-                    message: format!("Reset halt sent (timeout/ack): {}", e),
-                },
-            };
-            match serde_json::to_string_pretty(&cmd_result) {
-                Ok(json) => ToolResult::text(json),
-                Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+                Err(e) => {
+                    // Check actual state after timeout
+                    let state_after = state.target_state.lock().map(|g| g.clone()).unwrap_or_else(|_| "unknown".to_string());
+                    if state_after == "stopped" {
+                        let result = json!({
+                            "sent": true,
+                            "command": "monitor reset halt",
+                            "success": true,
+                            "warning": format!("Command timed out but target state is stopped: {}", e),
+                            "target_state_before": state_before,
+                            "target_state_after": state_after,
+                            "message": "Reset halt completed; target is stopped"
+                        });
+                        match serde_json::to_string_pretty(&result) {
+                            Ok(json) => ToolResult::text(json),
+                            Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+                        }
+                    } else {
+                        let result = json!({
+                            "sent": true,
+                            "command": "monitor reset halt",
+                            "success": false,
+                            "target_state_before": state_before,
+                            "target_state_after": state_after,
+                            "error": e,
+                            "next_suggestion": "GDB may be unresponsive. Try restarting GDB and OpenOCD, then use target_reset_halt again."
+                        });
+                        match serde_json::to_string_pretty(&result) {
+                            Ok(json) => ToolResult::text(json),
+                            Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+                        }
+                    }
+                }
             }
         }
 
@@ -1305,6 +1356,26 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 } else {
                     return ToolResult::error("GDB is not running".to_string());
                 }
+            }
+            let target_state = state
+                .target_state
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_else(|_| "unknown".to_string());
+            if target_state == "running" {
+                let result = json!({
+                    "expression": expr,
+                    "requested_value": val,
+                    "success": false,
+                    "verified": false,
+                    "target_state": target_state,
+                    "error": "Target is running; refusing to write a GDB variable because the command is likely to timeout or produce an unsafe partial state.",
+                    "next_suggestion": "Halt the target first. For normal inspection use gdb_read_expressions_safe; for a deliberate reset-halt call target_reset_halt with confirm:true, then retry write_gdb_variable."
+                });
+                return match serde_json::to_string_pretty(&result) {
+                    Ok(json) => ToolResult::text(json),
+                    Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+                };
             }
             let console_cmd = format!("set var {} = {}", expr, val);
             let escaped = escape_mi_string(&console_cmd);
@@ -1557,12 +1628,20 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                     return ToolResult::error("GDB is not running".to_string());
                 }
             }
+            let state_before = state.target_state.lock().map(|g| g.clone()).unwrap_or_else(|_| "unknown".to_string());
+            let seq_before = *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
             match send_gdb_mi_command_wait("-exec-step", 3000, &state, Some(app), false) {
                 Ok((_token, raw)) => {
                     let success = raw.contains("^done") || raw.contains("*running");
+                    let state_after = state.target_state.lock().map(|g| g.clone()).unwrap_or_else(|_| "unknown".to_string());
+                    let seq_after = *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
                     let result = json!({
                         "command": "-exec-step",
                         "success": success,
+                        "target_state_before": state_before,
+                        "target_state_after": state_after,
+                        "seq_before": seq_before,
+                        "seq_after": seq_after,
                         "rawResponse": raw,
                         "message": "Step into executed"
                     });
@@ -1571,7 +1650,44 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                         Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
                     }
                 }
-                Err(e) => ToolResult::error(format!("GDB/MI command failed: {}", e)),
+                Err(e) => {
+                    let state_after = state.target_state.lock().map(|g| g.clone()).unwrap_or_else(|_| "unknown".to_string());
+                    let seq_after = *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
+                    // If target is actually stopped, treat as success with warning
+                    if state_after == "stopped" {
+                        let result = json!({
+                            "command": "-exec-step",
+                            "sent": true,
+                            "success": true,
+                            "warning": format!("Command timed out but target state is stopped: {}", e),
+                            "target_state_before": state_before,
+                            "target_state_after": state_after,
+                            "seq_before": seq_before,
+                            "seq_after": seq_after,
+                            "message": "Step may have completed; target is stopped"
+                        });
+                        match serde_json::to_string_pretty(&result) {
+                            Ok(json) => ToolResult::text(json),
+                            Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+                        }
+                    } else {
+                        let result = json!({
+                            "command": "-exec-step",
+                            "sent": true,
+                            "success": false,
+                            "target_state_before": state_before,
+                            "target_state_after": state_after,
+                            "seq_before": seq_before,
+                            "seq_after": seq_after,
+                            "error": e,
+                            "next_suggestion": "Check if GDB is responsive. Try gdb_read_expressions_safe or target_reset_halt if needed."
+                        });
+                        match serde_json::to_string_pretty(&result) {
+                            Ok(json) => ToolResult::text(json),
+                            Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+                        }
+                    }
+                }
             }
         }
 
@@ -1598,12 +1714,20 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                     return ToolResult::error("GDB is not running".to_string());
                 }
             }
+            let state_before = state.target_state.lock().map(|g| g.clone()).unwrap_or_else(|_| "unknown".to_string());
+            let seq_before = *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
             match send_gdb_mi_command_wait("-exec-next", 3000, &state, Some(app), false) {
                 Ok((_token, raw)) => {
                     let success = raw.contains("^done") || raw.contains("*running");
+                    let state_after = state.target_state.lock().map(|g| g.clone()).unwrap_or_else(|_| "unknown".to_string());
+                    let seq_after = *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
                     let result = json!({
                         "command": "-exec-next",
                         "success": success,
+                        "target_state_before": state_before,
+                        "target_state_after": state_after,
+                        "seq_before": seq_before,
+                        "seq_after": seq_after,
                         "rawResponse": raw,
                         "message": "Step over executed"
                     });
@@ -1612,7 +1736,44 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                         Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
                     }
                 }
-                Err(e) => ToolResult::error(format!("GDB/MI command failed: {}", e)),
+                Err(e) => {
+                    let state_after = state.target_state.lock().map(|g| g.clone()).unwrap_or_else(|_| "unknown".to_string());
+                    let seq_after = *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
+                    // If target is actually stopped, treat as success with warning
+                    if state_after == "stopped" {
+                        let result = json!({
+                            "command": "-exec-next",
+                            "sent": true,
+                            "success": true,
+                            "warning": format!("Command timed out but target state is stopped: {}", e),
+                            "target_state_before": state_before,
+                            "target_state_after": state_after,
+                            "seq_before": seq_before,
+                            "seq_after": seq_after,
+                            "message": "Step may have completed; target is stopped"
+                        });
+                        match serde_json::to_string_pretty(&result) {
+                            Ok(json) => ToolResult::text(json),
+                            Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+                        }
+                    } else {
+                        let result = json!({
+                            "command": "-exec-next",
+                            "sent": true,
+                            "success": false,
+                            "target_state_before": state_before,
+                            "target_state_after": state_after,
+                            "seq_before": seq_before,
+                            "seq_after": seq_after,
+                            "error": e,
+                            "next_suggestion": "Check if GDB is responsive. Try gdb_read_expressions_safe or target_reset_halt if needed."
+                        });
+                        match serde_json::to_string_pretty(&result) {
+                            Ok(json) => ToolResult::text(json),
+                            Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+                        }
+                    }
+                }
             }
         }
 

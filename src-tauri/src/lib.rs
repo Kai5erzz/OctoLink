@@ -80,6 +80,7 @@ pub fn run() {
             mcp::start_mcp_server,
             mcp::stop_mcp_server,
             mcp::get_mcp_status,
+            commands::setup::get_default_mcp_proxy_path,
             commands::setup::setup_claude_octolink_project
         ])
         .run(tauri::generate_context!())

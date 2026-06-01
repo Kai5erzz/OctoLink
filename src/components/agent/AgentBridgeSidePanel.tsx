@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { save, open } from "@tauri-apps/plugin-dialog";
 import type { I18nDict } from "../../app/i18n";
 import type { McpServerStatus, SetupClaudeProjectResult } from "../../types/gdb";
-import { getMcpStatus, startMcpServer, stopMcpServer, setupClaudeOctolinkProject } from "../../app/tauriApi";
+import { getDefaultMcpProxyPath, getMcpStatus, startMcpServer, stopMcpServer, setupClaudeOctolinkProject } from "../../app/tauriApi";
 
 interface AgentBridgeSidePanelProps {
   enabled: boolean;
@@ -42,8 +42,9 @@ export function AgentBridgeSidePanel({
   const [setupInstallSkill, setSetupInstallSkill] = useState(true);
   const [setupResult, setSetupResult] = useState<SetupClaudeProjectResult | null>(null);
   const [setupLoading, setSetupLoading] = useState(false);
+  const [defaultProxyPath, setDefaultProxyPath] = useState("");
 
-  const proxyCommand = `src-tauri/target/debug/octolink-mcp-proxy.exe --port ${mcpPort}`;
+  const proxyCommand = `${defaultProxyPath || "octolink-mcp-proxy.exe"} --port ${mcpPort}`;
   const smokeCommand = "powershell scripts/mcp-proxy-smoke.ps1 -Build";
 
   const refreshMcpStatus = useCallback(async () => {
@@ -59,6 +60,12 @@ export function AgentBridgeSidePanel({
     const id = window.setInterval(refreshMcpStatus, 5000);
     return () => window.clearInterval(id);
   }, [refreshMcpStatus]);
+
+  useEffect(() => {
+    getDefaultMcpProxyPath()
+      .then(setDefaultProxyPath)
+      .catch(() => setDefaultProxyPath(""));
+  }, []);
 
   const handleMcpStart = useCallback(async () => {
     try {

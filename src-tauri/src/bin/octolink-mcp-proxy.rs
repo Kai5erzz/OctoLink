@@ -1,6 +1,6 @@
 use std::env;
 use std::io::{self, BufRead, BufReader, Write};
-use std::net::TcpStream;
+use std::net::{Shutdown, TcpStream};
 use std::process;
 use std::time::Duration;
 
@@ -67,6 +67,9 @@ fn main() {
         }
     }
 
+    drop(reader);
+    drop(writer);
+    let _ = stream.shutdown(Shutdown::Both);
     eprintln!("octolink-mcp-proxy: done");
 }
 

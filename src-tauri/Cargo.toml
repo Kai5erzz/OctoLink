@@ -29,3 +29,4 @@ serialport = "4"
 [[bin]]
 name = "octolink-mcp-proxy"
 path = "src/bin/octolink-mcp-proxy.rs"
+

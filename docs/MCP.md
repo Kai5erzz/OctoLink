@@ -110,6 +110,20 @@ Use the dedicated tools for target control instead.
 
 Several GDB tools also accept optional `timeoutMs` parameters. Defaults are tuned for localhost debug sessions.
 
+### Target-Control Return Semantics
+
+Target-control tools such as `target_interrupt`, `target_step`, `target_next`, and `target_reset_halt` use both the GDB/MI response and OctoLink's observed `target_state`. Some OpenOCD/GDB combinations execute the command but do not emit a fresh `*stopped` event before the timeout. In that case OctoLink may return `success:true` with a `warning` when the observed `target_state` already reached the expected state.
+
+For agents, prefer the structured fields over raw GDB text:
+
+- `success`
+- `target_state_before` / `target_state_after`
+- `seq_before` / `seq_after` when present
+- `warning`
+- `next_suggestion`
+
+If a command times out and the state is still not coherent, call `get_gdb_status` before trying another GDB command.
+
 ### Agent-Friendly Variable Reads
 
 For agents, prefer `gdb_read_expressions_safe` when the target may be running:
@@ -140,6 +154,21 @@ The tool returns:
 When halt fails and `allowReadWhileRunning=false` (default), the tool returns immediately with `readAttempted=false` instead of attempting reads that will likely timeout. Set `allowReadWhileRunning=true` to degrade gracefully and attempt reads anyway.
 
 Use `resumeAfterRead:false` when the user wants the target to stay halted for follow-up inspection.
+
+### Writing Variables
+
+`write_gdb_variable` now refuses to write while `target_state` is `running`. Halt the target first with `target_interrupt` or `target_reset_halt` before writing. This avoids long GDB timeouts and makes write/verify results more trustworthy.
+
+### GDB Health And Recovery
+
+If several GDB tools time out in a row, the GDB/OpenOCD connection may be wedged rather than merely slow. Recommended recovery flow:
+
+1. Call `get_gdb_status` and `get_openocd_status`.
+2. If GDB remains unresponsive, restart the GDB process from OctoLink.
+3. If reset/halt commands keep timing out, restart OpenOCD as well.
+4. Re-run `target_reset_halt` and then retry the read/write operation.
+
+Avoid issuing many parallel GDB requests from a client; OctoLink serializes GDB access internally.
 
 ## Sample Tool Call
 

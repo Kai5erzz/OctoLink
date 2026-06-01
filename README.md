@@ -1,225 +1,360 @@
 # OctoLink
 
-嵌入式调试与实时变量监控桌面应用。基于 Tauri v2 + React 19 + TypeScript 构建，封装 OpenOCD + GDB 后端，提供变量读写、实时波形、仪表盘画布、串口终端、流解码等一体化调试体验。
+OctoLink 是一个面向嵌入式调试的桌面工具，也是一座连接硬件与 AI Agent 的桥。
 
-## 前端架构
+OctoLink is a desktop tool for embedded debugging, and a bridge between hardware targets and AI agents.
 
-| 层 | 技术 |
-|---|---|
-| 框架 | React 19.1 + TypeScript 5.8 |
-| 桌面壳 | Tauri v2（Rust 后端） |
-| 构建 | Vite 7 + pnpm |
-| 状态管理 | 纯 React `useState`/`useRef`/`useEffect`，无 Redux/Zustand |
-| 通信 | Tauri `invoke()` / `listen()`，封装于 `src/app/tauriApi.ts` |
-| 样式 | 原生 CSS（`src/styles/` 目录），无 CSS Modules / Tailwind |
-| 窗口 | 1600×950 默认尺寸，无边框自定义标题栏 |
+它把 OpenOCD、GDB、串口终端、变量监视、实时曲线、仪表盘画布和 MCP Agent 接口整合在一个应用里。你可以手动调试目标板，也可以让 Claude 等 Agent 通过 MCP 读取变量、写入变量、控制目标和查看调试状态。
 
-**状态流向**：`App.tsx`（~1377 行）编排约 50 个自定义 Hooks，所有 Hooks 返回 state + setter，由 `App.tsx` 统一组装后以 props 分发给各组件。
+It combines OpenOCD, GDB, serial communication, variable watching, live plots, dashboards, and an MCP interface in one app. You can debug manually, or let an agent such as Claude inspect variables, write values, control the target, and read debug status through MCP.
 
-## 目录结构
+## 功能概览 / Features
 
-```
-src/
-├── App.tsx                    # 主入口，编排所有 Hooks 并向下传递 props
-├── main.tsx                   # React 渲染入口
-├── app/                       # 自定义 Hooks + 工具模块（~62 文件）
-│   ├── use*.ts                #   各功能 Hooks（见下表）
-│   ├── *Helpers.ts / *Utils.ts#   工具函数
-│   ├── tauriApi.ts            #   Tauri invoke 调用统一封装
-│   ├── i18n.ts                #   中英文翻译字典
-│   └── constants.ts           #   设备配置、图表颜色等常量
-├── components/                # UI 组件，按功能域分目录
-│   ├── agent/                 #   Agent Bridge 模态框
-│   ├── command/               #   命令面板
-│   ├── console/               #   日志控制台
-│   ├── dashboard/             #   仪表盘画布 + 小部件
-│   ├── data/                  #   数据源面板
-│   ├── debug/                 #   调试快照查看器
-│   ├── device/                #   设备连接 / 工具面板
-│   ├── devtools/              #   开发者工具（表达式求值、CPUID、自定义 MI 指令）
-│   ├── layout/                #   顶部栏、左侧标签栏、侧边栏、模态编排
-│   ├── plot/                  #   实时波形绘制（Canvas 2D）
-│   ├── serial/                #   串口终端
-│   ├── settings/              #   设置模态框
-│   ├── stream/                #   流数据面板
-│   ├── symbols/               #   ELF 符号浏览器
-│   ├── ui/                    #   通用 UI 原语（拖拽幽灵、Toast）
-│   ├── variables/             #   变量选择器、Watch 侧边栏
-│   ├── watch/                 #   Watch 标签面板
-│   └── workspace/             #   工作区重命名对话框
-├── styles/                    # CSS 文件（topbar / console / watch / variables / dashboard / serial / modals / plot / layout）
-├── types/                     # TypeScript 类型定义（gdb / serial / plot / dashboard / workspace / symbols）
-└── assets/                    # 静态资源
-```
+- **设备调试 / Target debugging**: 启动 OpenOCD、连接 GDB、继续运行、中断、单步、复位暂停。
+- **变量监视 / Variable watch**: 从 ELF 符号或表达式添加变量，实时读取 GDB 变量。
+- **变量写入 / Variable write**: 在监视变量旁直接输入新值，按回车写入，并自动回读校验。
+- **实时曲线 / Live plots**: 把 GDB 变量或串口流数据绘制成实时波形，支持缩放、滚动窗口、游标测量和 CSV 导出。
+- **仪表盘画布 / Dashboard canvas**: 拖放组件搭建调试面板，支持数值卡、状态灯、位域、矩阵、数组条形图和内嵌曲线。
+- **串口终端 / Serial terminal**: 打开串口、发送文本或十六进制数据，查看终端日志和流式解析结果。
+- **数据流解析 / Stream parsing**: 支持 `raw`、`line_kv`、`json_lines`、`octolink_binary` 等串口数据格式。
+- **符号浏览 / Symbol browser**: 从 ELF 加载变量和函数符号，按源文件分组浏览。
+- **Agent Bridge / MCP**: 内置 MCP server，让 Claude Code、Claude Desktop 或其他 MCP 客户端调用 OctoLink 调试工具。
+- **Claude 项目一键配置 / One-click Claude setup**: 在 GUI 中给任意项目生成 Claude MCP 配置和 OctoLink skill。
 
-## 核心功能
+## 快速开始 / Quick Start
 
-### 工作区 / 配置文件
+### 1. 准备环境 / Install Requirements
 
-管理可复现的调试环境。配置文件 `.octolink.json` 存储设备配置、Watch 变量、波形设置和 UI 偏好；工作区在此基础上额外保存仪表盘画布、串口配置、流变量、符号缓存和布局状态。支持最近打开、导入导出、脏标记追踪。
+- Node.js + pnpm
+- Rust toolchain
+- OpenOCD
+- 可用的调试器，例如 CMSIS-DAP、ST-Link 或 J-Link
+- 目标工程的 ELF 文件
 
-| Hooks | 职责 |
-|---|---|
-| `useWorkspaceFileActions` | 工作区新建 / 打开 / 保存 / 另存为 |
-| `useWorkspaceRename` | 工作区重命名对话框状态 |
-| `useProfileFileActions` | 配置文件新建 / 打开 / 保存 / 导出 CSV |
-| `useProfileUI` | 配置文件路径、名称、脏标记、最近列表 |
-| `useStartupProfileRestore` | 启动时从 localStorage 恢复上次使用的配置文件 |
-| `useSession` | 会话保存 / 打开 / 新建，会话标记 |
+You need Node.js, pnpm, Rust, OpenOCD, a debug adapter such as CMSIS-DAP/ST-Link/J-Link, and the ELF file of your firmware.
 
-### OpenOCD / GDB 调试后端
-
-管理 OpenOCD 生命周期（启动 / 停止 / 强杀）和 GDB MI 协议通信，支持目标连接 / 断开、继续 / 中断 / 复位。设备配置支持 CMSIS-DAP、ST-Link、J-Link 适配器，主要面向 STM32H7。
-
-| Hooks | 职责 |
-|---|---|
-| `useDeviceDebugActions` | OpenOCD / GDB 启停、目标控制 |
-| `useDebugRuntimeState` | 运行时状态、加载、错误、日志、ELF 路径、轮询状态 |
-| `useDeviceConfigState` | 设备 / 工具链 / OpenOCD 配置 |
-
-### Watch 变量（含写入回读）
-
-通过 GDB 实时读写目标芯片变量，支持多种轮询模式（`gdb_display_poll`、`halted_snapshot`、`sample_running`、`halt_read_resume`、`running_read`、`openocd_memory_sample`）。写入后自动回读校验——`WriteGdbVariableResult` 包含 `requestedValue`、`verified`（布尔）和 `readBackValue` 字段。支持 u32 / i32 / float / u16 / i16 / u8 / i8 / raw 类型。
-
-| Hooks | 职责 |
-|---|---|
-| `useWatchActions` | 添加 / 删除 / 清空 Watch、写入变量、轮询启停、图表历史管理 |
-| `useWatchState` | Watch 变量列表、写入草稿、轮询状态、过滤器、会话追踪 |
-| `useWatchGroupMode` | Watch 侧边栏分组模式切换 |
-| `useRecentAddedExpressions` | 最近添加的 Watch 表达式历史 |
-
-### 串口 / 流
-
-串口终端支持文本 / 十六进制 / 混合视图，可配置波特率 / 数据位 / 停止位 / 校验 / 流控。解码模式包括 `raw`、`line_kv`（键=值行）、`json_lines`、`octolink_binary`（自定义带 CRC 二进制协议）。解码后的流变量可与 GDB Watch 变量一同绑定到波形和仪表盘。
-
-| Hooks | 职责 |
-|---|---|
-| `useSerialState` | 串口设置（端口、波特率、解码器、终端 UI 状态） |
-| `useSerialHandlers` | 串口开关、终端收发、流解码、演示数据注入 |
-
-### 实时波形
-
-基于 Canvas 2D 的时序绘图。X 轴模式：`auto_fit` / `rolling_window` / `full_history`；Y 轴缩放：`global` / `per_channel` / `stacked`。支持双游标测量、会话标记、视口冻结、CSV 导出（宽表 / 长表）。数据源可混合 GDB Watch 和串口流。
-
-| Hooks | 职责 |
-|---|---|
-| `useChartState` | 图表历史引用、可见 ID、通道配置、版本计数器 |
-| `usePlotDisplayConfig` | 显示设置（Y 缩放、X 模式、游标、冻结、窗口秒数） |
-| `usePlotChannelConfig` | 每通道配置（颜色、线宽、Y 模式、可见性） |
-| `usePlotAutofitListener` | 波形自适应事件监听 |
-
-### 仪表盘画布
-
-网格化画布，拖放式小部件布局。部件类型：`numeric_card`（数值卡）、`bitfield`（位域查看器）、`live_plot`（内嵌波形）、`bar_array`（条形数组）、`matrix`（矩阵）、`status_led`（状态 LED）、`raw_text`（原始文本）。支持完整撤销 / 重做栈、剪贴板、多选、框选、对齐 / 分布 / 等距 / 整理排列。仪表盘文件 `.octodash.json` 可独立保存加载。
-
-| Hooks | 职责 |
-|---|---|
-| `useDashboardState` | 画布模式、状态、路径、脏标记 |
-| `useDashboardEditor` | 撤销 / 重做、部件选择、排列、剪贴板、右键菜单 |
-| `useDashboardInteractions` | 拖放、部件移动 / 缩放、表达式绑定、框选 |
-| `useDashboardKeyboardShortcuts` | 键盘快捷键（Ctrl+Z / C / V / Delete 等） |
-| `useDashboardFileActions` | 仪表盘文件新建 / 保存 / 另存为 / 打开 |
-| `useDashboardDerivedData` | 合并 GDB Watch + 串口流数据供部件和波形使用 |
-
-### 变量 / 符号浏览器
-
-符号浏览器通过 `nm` 从 ELF 文件加载符号，按类型（变量 / 函数）过滤，查询 GDB 类型。变量选择器以树形视图展示全局变量，按源文件分组，支持结构体 / 数组的惰性展开。符号和类型信息有缓存机制避免重复查询。
-
-| Hooks | 职责 |
-|---|---|
-| `useSymbolActions` | ELF 符号加载、GDB 类型解析、符号缓存 |
-| `useVariablePickerActions` | 变量树加载、展开、搜索、添加到 Watch、源文件分组 |
-
-### 命令面板
-
-VS Code 风格模糊搜索命令面板（`Ctrl+P`），涵盖连接、Watch、波形、仪表盘、配置文件、工作区、会话、视图、工具等分组。
-
-| Hooks | 职责 |
-|---|---|
-| `useCommandPalette` | 面板打开 / 查询 / 选择状态和过滤 |
-| `useCommandActionsBridge` | 根据当前状态 + 回调构建命令列表 |
-
-### Agent Bridge
-
-周期性将完整调试状态写入 JSON 快照文件（默认间隔 1000ms），供外部 AI Agent 消费。快照包含：配置信息、设备状态、Watch 变量及历史、波形配置、仪表盘画布、变量树、GDB / OpenOCD 日志、所有错误。
-
-| Hooks | 职责 |
-|---|---|
-| `useAgentBridge` | Agent Bridge 模态框状态 + localStorage 持久化 |
-| `useAgentSnapshotWriter` | 构建并写入周期性 JSON 快照 |
-
-## 其他 Hooks 一览
-
-| Hook | 职责 |
-|---|---|
-| `useBackendLogEffects` | 订阅 Tauri 日志事件（GDB / OpenOCD），管理自动滚动 |
-| `useDebugSnapshot` | 调试快照模态框打开 / 标签状态 |
-| `useDevTools` | 开发者工具模态框（表达式求值、CPUID 读取、自定义 MI 指令） |
-| `useLanguageTheme` | 语言（zh / en）和主题持久化 |
-| `useLogUiState` | 日志面板可见性、活跃标签、自动滚动、详细模式 |
-| `useToastStack` | Toast 通知系统 |
-| `useTopMenu` | 顶部菜单栏活跃菜单状态 |
-| `useVariablePickerLayout` | 变量选择器模态框可调窗格宽度 |
-| `useWindowControls` | 自定义标题栏最小化 / 最大化 / 关闭 |
-| `useWorkspaceLayout` | 可调工作区布局（左右面板宽度、控制台高度） |
-
-## 工具模块
-
-| 模块 | 职责 |
-|---|---|
-| `tauriApi.ts` | 所有 Tauri `invoke()` 调用的薄封装 |
-| `i18n.ts` | 中英文翻译字典 |
-| `constants.ts` | 设备配置、图表颜色、日志限制等常量 |
-| `serialDecoders.ts` | 串口流解码器（line_kv / json_lines / octolink_binary） |
-| `serialHandlers.ts` | 串口事件处理和终端行管理 |
-| `dashboardUtils.ts` | 画布创建、部件工厂、布局辅助 |
-| `dashboardBindingHelpers.ts` | 部件绑定创建和规范化 |
-| `profileHelpers.ts` | 配置文件序列化和验证 |
-| `workspaceHelpers.ts` | 工作区序列化、验证、迁移 |
-| `workspaceUtils.ts` | 布局预设、CSV 转义、文件名清理 |
-| `symbolCacheHelpers.ts` | 符号 / 类型缓存持久化和指纹 |
-| `variableUtils.ts` | 变量类型推断、表达式解析、值格式化 |
-| `watchHelpers.ts` | Watch 变量辅助（图表通道默认配置、值解析） |
-| `filePickerHelpers.ts` | 文件选择器封装（`@tauri-apps/plugin-dialog`） |
-| `keyboardHelpers.ts` | 键盘快捷键规范化和格式化 |
-| `openocdHelpers.ts` | OpenOCD 命令构建辅助 |
-| `sessionHelpers.ts` | 会话文件结构构建 |
-| `toolPathHelpers.ts` | 工具链路径解析辅助 |
-
-## 近期修复与改进
-
-| 版本 | 日期 | 内容 |
-|---|---|---|
-| v0.92.2 | 2026-05-31 | 提取 `useDashboardEditor`、`useProfileUI`、`useSerialHandlers`、`useWorkspaceRename`、`useRecentAddedExpressions` 等 Hooks；TopBar 清理 |
-| v0.92.1 | 2026-05-31 | 提取 `usePlotDisplayConfig` Hook |
-| v0.92.0 | 2026-05-31 | **大规模重构**：App.css 拆分为按功能 CSS 文件，App.tsx 拆分为 ~30 个 Hooks；新增仪表盘编辑器（撤销 / 重做 / 剪贴板 / 排列）、会话系统、Agent Bridge、命令面板 |
-| v0.91.0 | 2026-05-30 | 提升使用体验 |
-| v0.90.4 | 2026-05-30 | 修复串口异常 |
-| v0.90.3 | 2026-05-29 | 实时波形修复 |
-| v0.90.2 | 2026-05-28 | 修复工作区异常 |
-
-## 构建与验证
+### 2. 启动 OctoLink / Run OctoLink
 
 ```bash
-# 安装依赖
 pnpm install
-
-# 开发模式（仅前端，端口 1420）
-pnpm dev
-
-# 完整开发模式（Tauri 窗口 + 前端热更新）
 pnpm tauri dev
-
-# 类型检查 + 生产构建
-pnpm build
-
-# 预览构建产物
-pnpm preview
-
-# Tauri 生产构建（生成安装包）
-pnpm tauri build
 ```
 
-## 推荐开发环境
+开发模式会打开 Tauri 桌面窗口，并启动前端热更新。
 
-- [VS Code](https://code.visualstudio.com/) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
+Development mode opens the Tauri desktop window and enables frontend hot reload.
+
+### 3. 打开或创建工作区 / Open a Workspace
+
+1. 在顶部菜单中新建或打开工作区。
+2. 选择目标芯片、调试器、OpenOCD 配置文件和 ELF 文件。
+3. 保存工作区，后续可以从最近打开列表快速恢复。
+
+1. Create or open a workspace from the top menu.
+2. Select the target chip, debug adapter, OpenOCD config file, and ELF file.
+3. Save the workspace so it can be reopened from the recent workspace list.
+
+## 基本操作流程 / Basic Workflow
+
+### 连接目标板 / Connect the Target
+
+1. 打开左侧的设备或调试配置区域。
+2. 填写 OpenOCD CFG 文件路径，确认 OpenOCD 命令预览正确。
+3. 点击 **启动 OpenOCD**。
+4. 点击 **启动 GDB** 或 **连接**。
+5. 连接成功后，状态区域会显示 OpenOCD、GDB 和目标状态。
+
+1. Open the device/debug panel from the left sidebar.
+2. Set the OpenOCD CFG path and check the generated OpenOCD command.
+3. Click **Start OpenOCD**.
+4. Click **Start GDB** or **Connect**.
+5. After connection, the status area shows OpenOCD, GDB, and target state.
+
+### 浏览并添加变量 / Browse and Add Variables
+
+1. 打开左侧的 **变量** 面板。
+2. 点击 **选择变量**，从 ELF 符号树中浏览变量。
+3. 也可以在搜索框输入表达式，例如 `uwTick`、`imu_data.roll`。
+4. 点击变量旁的添加或拖拽点，把变量加入监视列表、曲线图或仪表盘。
+
+1. Open the **Variables** panel from the left sidebar.
+2. Click **Select Variable** to browse symbols from the ELF file.
+3. You can also type an expression such as `uwTick` or `imu_data.roll`.
+4. Add the variable to the watch list, plot, or dashboard using the add button or drag handle.
+
+### 监视变量 / Watch Variables
+
+1. 打开右侧或底部的 **监视变量** 区域。
+2. 添加变量后，选择读取模式和数据类型。
+3. 启用轮询后，OctoLink 会持续读取变量。
+4. 可以搜索变量、批量显示或隐藏、清空历史数据。
+
+1. Open the **Watch Variables** panel.
+2. After adding variables, choose the read mode and data type.
+3. Enable polling to continuously read values from the target.
+4. Search variables, show/hide them in bulk, or clear history.
+
+### 写入变量并回读 / Write and Verify Variables
+
+1. 目标需要处于暂停状态。运行中目标建议先点击 **中断**。
+2. 在监视变量旁的输入框中输入新值。
+3. 按回车写入。
+4. OctoLink 会立即回读一次，并显示写入是否成功。
+
+1. The target should be halted. If it is running, click **Interrupt** first.
+2. Type a new value into the input next to a watched variable.
+3. Press Enter to write it.
+4. OctoLink reads the value back and shows whether verification succeeded.
+
+### 绘制实时曲线 / Plot Live Data
+
+1. 把变量拖到曲线图，或从监视变量中点击绑定曲线。
+2. 使用滚轮缩放 X 轴，拖动查看历史区间。
+3. 使用游标测量时间差和值差。
+4. 需要保存数据时导出 CSV。
+
+1. Drag variables into a plot, or bind them from the watch list.
+2. Use the mouse wheel to zoom the X axis and drag to inspect history.
+3. Use cursors to measure time and value differences.
+4. Export CSV when you need to save the sampled data.
+
+### 使用仪表盘画布 / Build a Dashboard
+
+1. 打开 **画布** 面板。
+2. 从左侧组件库拖入数值卡、状态灯、位域、矩阵或曲线组件。
+3. 选中组件后，在右侧配置布局、绑定变量和显示选项。
+4. 支持框选、多选、整体移动、撤销、重做和保存画布文件。
+
+1. Open the **Canvas** panel.
+2. Drag numeric cards, LEDs, bitfields, matrices, or plots from the component library.
+3. Select a widget and configure layout, bindings, and display options on the right.
+4. Box selection, multi-select movement, undo, redo, and dashboard saving are supported.
+
+### 使用串口终端和数据流 / Use Serial and Streams
+
+1. 打开 **串口** 面板。
+2. 选择端口、波特率、校验位、停止位和流控。
+3. 点击打开串口。
+4. 在终端中发送文本或十六进制数据。
+5. 如果串口输出是结构化数据，可以选择解码模式并把结果绑定到曲线或仪表盘。
+
+1. Open the **Serial** panel.
+2. Select port, baud rate, parity, stop bits, and flow control.
+3. Open the serial port.
+4. Send text or hexadecimal data from the terminal.
+5. If the output is structured, choose a decoder and bind stream values to plots or dashboards.
+
+## Agent Bridge 和 MCP / Agent Bridge and MCP
+
+Agent Bridge 是 OctoLink 的核心能力之一。它让 AI Agent 通过 MCP 调用 OctoLink，而不是只能通过截图或文本猜测硬件状态。
+
+Agent Bridge is one of OctoLink's core features. It lets AI agents call OctoLink through MCP instead of guessing hardware state from screenshots or logs.
+
+### 启动 MCP Server / Start the MCP Server
+
+1. 打开左侧 **Agent Bridge** 页面。
+2. 确认端口，默认是 `48731`。
+3. 点击 **启动**。
+4. 状态显示为运行中后，MCP 客户端即可连接。
+
+1. Open the **Agent Bridge** page from the left sidebar.
+2. Check the port. The default is `48731`.
+3. Click **Start**.
+4. Once the status is running, MCP clients can connect.
+
+### 给 Claude 项目一键配置 / Configure a Claude Project
+
+在 Agent Bridge 页面中使用 **Claude 项目配置**：
+
+1. 选择你要让 Claude Code 调试的项目目录。
+2. 选择或确认 `octolink-mcp-proxy.exe` 路径。
+3. 点击生成配置。
+4. OctoLink 会写入项目内的 `.claude/settings.json` 和 OctoLink skill 文档。
+5. 用 Claude Code 打开该项目，Claude 就可以看到 OctoLink MCP 工具。
+
+Use **Claude Project Setup** in the Agent Bridge page:
+
+1. Select the project directory Claude Code should work in.
+2. Select or confirm the `octolink-mcp-proxy.exe` path.
+3. Generate the configuration.
+4. OctoLink writes `.claude/settings.json` and the OctoLink skill document.
+5. Open that project with Claude Code, and Claude can use the OctoLink MCP tools.
+
+也可以使用脚本：
+
+You can also use the script:
+
+```powershell
+pwsh scripts/setup-claude-octolink.ps1 -ProjectPath C:\path\to\embedded-project
+pwsh scripts/setup-claude-octolink.ps1 -ProjectPath C:\path\to\embedded-project -BuildProxy
+pwsh scripts/setup-claude-octolink.ps1 -ProjectPath C:\path\to\embedded-project -InstallSkill
+```
+
+### Claude 如何调用 / How Claude Uses It
+
+配置完成后，可以直接对 Claude 说：
+
+After setup, you can ask Claude:
+
+```text
+读取当前 GDB 状态，并读取 uwTick、imu_data.roll、imu_data.pitch。
+
+Read the current GDB status, then read uwTick, imu_data.roll, and imu_data.pitch.
+```
+
+```text
+暂停目标，读取 0x20000000 开始的 64 字节内存，然后继续运行。
+
+Interrupt the target, read 64 bytes from 0x20000000, then continue execution.
+```
+
+```text
+把 motorSpeed 写成 1500，写完后回读确认。
+
+Write motorSpeed = 1500 and verify it by reading the value back.
+```
+
+### MCP 工具能力 / MCP Tool Capabilities
+
+| 类别 / Category | 能力 / Capability |
+| --- | --- |
+| 后端状态 / Backend status | 查询 OctoLink、OpenOCD、GDB、串口、离线符号状态 |
+| 调试上下文 / Debug context | 获取当前工作区、目标状态、连接状态和可用工具摘要 |
+| GDB 表达式 / GDB expressions | 读取单个或多个表达式，支持安全暂停读取 |
+| 变量写入 / Variable write | 写入 GDB 变量并回读校验，需要 `confirm: true` |
+| 内存读取 / Memory read | 读取 `u32` 或字节数组形式的目标内存 |
+| 断点 / Breakpoints | 列出、设置、删除断点 |
+| 目标控制 / Target control | continue、interrupt、step、next、reset halt |
+| 串口 / Serial | 枚举端口、打开、关闭、写入、清理计数器 |
+| 离线符号 / Offline symbols | 查询离线符号加载状态和符号数据 |
+
+会改变目标状态的工具通常要求传入 `confirm: true`。这是为了避免 Agent 无意中复位、继续运行或写坏变量。
+
+Tools that change target state usually require `confirm: true`. This prevents an agent from accidentally resetting, continuing, or writing to the target.
+
+## 常见问题 / Troubleshooting
+
+### `pnpm tauri dev` 无法启动 / `pnpm tauri dev` does not start
+
+确认 Node、pnpm、Rust 已安装，并且 `src-tauri/Cargo.toml` 中默认运行目标为 `octolink`。
+
+Make sure Node, pnpm, and Rust are installed, and that the default binary in `src-tauri/Cargo.toml` is `octolink`.
+
+### MCP 客户端看不到工具 / MCP tools do not appear
+
+1. 确认 OctoLink GUI 中 MCP Server 已启动。
+2. 确认端口和 Claude 配置一致，默认 `48731`。
+3. 确认 `octolink-mcp-proxy.exe` 路径正确。
+4. 重启 Claude Code 或 Claude Desktop。
+
+1. Make sure the MCP Server is running in the OctoLink GUI.
+2. Make sure the port matches the Claude config. The default is `48731`.
+3. Check the `octolink-mcp-proxy.exe` path.
+4. Restart Claude Code or Claude Desktop.
+
+### 读取或写入变量超时 / Variable read or write times out
+
+GDB 对运行中的目标读取变量并不总是稳定。建议先中断目标，或者使用安全读取工具让 OctoLink 自动暂停、读取、恢复。
+
+GDB reads on a running target are not always reliable. Interrupt the target first, or use the safe read tool so OctoLink can halt, read, and resume automatically.
+
+### 写入变量失败 / Variable write fails
+
+写入变量前请确认：
+
+- 目标处于暂停状态。
+- 表达式存在并且有符号信息。
+- 值的格式适合目标变量类型。
+- MCP 调用中包含 `confirm: true`。
+
+Before writing a variable, check that:
+
+- The target is halted.
+- The expression exists and debug symbols are available.
+- The value format matches the target variable type.
+- The MCP call includes `confirm: true`.
+
+### Proxy 连接异常 / Proxy connection issues
+
+如果旧的 MCP proxy 进程异常残留，可能会导致新连接超时。重启 MCP Server 或结束旧 proxy 进程后再试。
+
+If an old MCP proxy process is left behind, new connections may time out. Restart the MCP Server or terminate the old proxy process and try again.
+
+## 开发命令 / Development Commands
+
+```bash
+# Frontend and Tauri development
+pnpm install
+pnpm tauri dev
+
+# Production frontend build
+pnpm build
+
+# Rust backend check
+cd src-tauri
+cargo check
+
+# MCP proxy build
+cd src-tauri
+cargo build --bin octolink-mcp-proxy
+
+# MCP proxy tests
+cd src-tauri
+cargo test --bin octolink-mcp-proxy
+```
+
+## 发布打包 / Release Packaging
+
+Windows release 建议使用一键脚本：
+
+Use the release script for Windows packaging:
+
+```powershell
+powershell scripts/package-release.ps1 -Version 0.1.0
+```
+
+默认只构建 NSIS 安装包，避免 Windows 首次打包时因为下载 WiX 而失败。需要 MSI 时可以运行：
+
+By default the script builds the NSIS installer only, which avoids the first-run WiX download on Windows. To build MSI as well:
+
+```powershell
+powershell scripts/package-release.ps1 -Version 0.1.0 -Bundles "nsis,msi"
+```
+
+脚本会完成这些步骤：
+
+The script does the following:
+
+1. 更新 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 中的版本号。
+2. 构建前端。
+3. 构建 release 版 `octolink-mcp-proxy.exe`。
+4. 把 proxy 复制到 `src-tauri/resources/octolink-mcp-proxy.exe`，作为 Tauri bundle resource 打进安装包。
+5. 执行 `pnpm tauri build` 并打印安装包路径。
+
+用户发布包只需要安装主程序安装包，不需要单独安装 `octolink-mcp-proxy.exe`。Agent Bridge 的 Claude 项目配置会自动解析安装目录中的内置 proxy 路径，并写入目标项目的 `.mcp.json` / `.claude/settings.json`。
+
+End users only need the main OctoLink installer. They do not need to install `octolink-mcp-proxy.exe` separately. Agent Bridge resolves the bundled proxy path automatically and writes it into the target project's `.mcp.json` / `.claude/settings.json`.
+
+MCP smoke test 需要先打开 OctoLink GUI 并启动 MCP Server：
+
+Run the MCP smoke test after starting the OctoLink GUI and MCP Server:
+
+```powershell
+powershell scripts/mcp-proxy-smoke.ps1 -Build
+```
+
+## 更多文档 / More Documentation
+
+- [MCP Server 详细文档 / MCP Server documentation](docs/MCP.md)
+- [MCP 客户端配置 / MCP client setup](docs/MCP_CLIENTS.md)
+- [OctoLink MCP Skill](docs/skills/octolink-mcp/SKILL.md)
+
+## 推荐开发环境 / Recommended IDE
+
+- VS Code
+- Tauri extension
+- rust-analyzer
+
+## License
+
+To be decided.

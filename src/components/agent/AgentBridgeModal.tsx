@@ -1,4 +1,6 @@
+import { useEffect, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
+import { getDefaultMcpProxyPath } from "../../app/tauriApi";
 import type { I18nDict } from "../../app/i18n";
 import type { McpServerStatus } from "../../types/gdb";
 
@@ -43,8 +45,15 @@ export function AgentBridgeModal({
   onMcpStop: () => void;
   onMcpRefresh: () => void;
 }) {
-  const proxyCommand = `src-tauri/target/debug/octolink-mcp-proxy.exe --port ${mcpPort}`;
+  const [defaultProxyPath, setDefaultProxyPath] = useState("");
+  const proxyCommand = `${defaultProxyPath || "octolink-mcp-proxy.exe"} --port ${mcpPort}`;
   const smokeCommand = `powershell scripts/mcp-proxy-smoke.ps1 -Build`;
+
+  useEffect(() => {
+    getDefaultMcpProxyPath()
+      .then(setDefaultProxyPath)
+      .catch(() => setDefaultProxyPath(""));
+  }, []);
 
   return (
     <div className="settings-backdrop" onClick={onClose}>

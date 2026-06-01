@@ -250,6 +250,10 @@ export async function getMcpStatus(): Promise<McpServerStatus> {
 
 // ── Claude Project Setup ─────────────────────────────────────────────────
 
+export async function getDefaultMcpProxyPath(): Promise<string> {
+  return invoke<string>("get_default_mcp_proxy_path");
+}
+
 export async function setupClaudeOctolinkProject(
   request: SetupClaudeProjectRequest,
 ): Promise<SetupClaudeProjectResult> {

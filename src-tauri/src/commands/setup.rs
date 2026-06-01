@@ -1,12 +1,23 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use tauri::Manager;
 
 use crate::types::{SetupClaudeProjectRequest, SetupClaudeProjectResult};
 
 const SKILL_SOURCE: &str = include_str!("../../../docs/skills/octolink-mcp/SKILL.md");
+const PROXY_EXE: &str = "octolink-mcp-proxy.exe";
+
+#[tauri::command]
+pub fn get_default_mcp_proxy_path(app: tauri::AppHandle) -> Result<String, String> {
+    resolve_default_proxy_path(&app)
+        .map(|p| p.to_string_lossy().to_string())
+        .ok_or_else(|| format!("{PROXY_EXE} was not found. Run scripts/package-release.ps1 or build the proxy first."))
+}
 
 #[tauri::command]
 pub fn setup_claude_octolink_project(
+    app: tauri::AppHandle,
     request: SetupClaudeProjectRequest,
 ) -> Result<SetupClaudeProjectResult, String> {
     let project = Path::new(&request.project_path);
@@ -27,21 +38,12 @@ pub fn setup_claude_octolink_project(
     let mcp_host = request.mcp_host.unwrap_or_else(|| "127.0.0.1".to_string());
     let config_name = request.config_name.unwrap_or_else(|| "octolink".to_string());
 
-    // Resolve proxy path — default to the built binary next to the OctoLink repo.
+    // Resolve proxy path. Packaged builds use the bundled resource; dev builds
+    // fall back to target/debug or target/release.
     let proxy_path = request.proxy_path.unwrap_or_else(|| {
-        // Try to locate relative to the OctoLink app's own directory.
-        // The app binary lives in src-tauri/target/debug/, so the proxy is a sibling.
-        let app_dir = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|p| p.to_path_buf()))
-            .unwrap_or_default();
-        let candidate = app_dir.join("octolink-mcp-proxy.exe");
-        if candidate.exists() {
-            candidate.to_string_lossy().to_string()
-        } else {
-            // Fallback: just a name, user can override.
-            "octolink-mcp-proxy.exe".to_string()
-        }
+        resolve_default_proxy_path(&app)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| PROXY_EXE.to_string())
     });
 
     let proxy_path_display = proxy_path.replace('\\', "/");
@@ -180,4 +182,34 @@ fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), String> {
         .map_err(|e| format!("JSON serialize error: {e}"))?;
     fs::write(path, json)
         .map_err(|e| format!("Failed to write {}: {e}", path.display()))
+}
+
+fn resolve_default_proxy_path(app: &tauri::AppHandle) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+
+    if let Ok(resource_dir) = app.path().resource_dir() {
+        candidates.push(resource_dir.join(PROXY_EXE));
+    }
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            candidates.push(exe_dir.join(PROXY_EXE));
+            candidates.push(exe_dir.join("resources").join(PROXY_EXE));
+
+            // Dev mode: current_exe is usually src-tauri/target/debug/octolink.exe.
+            candidates.push(exe_dir.join("octolink-mcp-proxy.exe"));
+            if let Some(target_dir) = exe_dir.parent() {
+                candidates.push(target_dir.join("release").join(PROXY_EXE));
+                candidates.push(target_dir.join("debug").join(PROXY_EXE));
+            }
+        }
+    }
+
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("src-tauri").join("target").join("release").join(PROXY_EXE));
+        candidates.push(cwd.join("src-tauri").join("target").join("debug").join(PROXY_EXE));
+        candidates.push(cwd.join("src-tauri").join("resources").join(PROXY_EXE));
+    }
+
+    candidates.into_iter().find(|p| p.is_file())
 }
