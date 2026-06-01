@@ -1,3006 +1,492 @@
-import { useState, useEffect, useRef, useMemo, useCallback } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
-import { open, save } from "@tauri-apps/plugin-dialog";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useState, useEffect, useRef } from "react";
 import "./App.css";
+import "./styles/topbar.css";
+import "./styles/console.css";
+import "./styles/watch.css";
+import "./styles/variables.css";
+import "./styles/dashboard.css";
+import "./styles/serial.css";
+import "./styles/modals.css";
+import "./styles/plot.css";
+import "./styles/layout.css";
+import { TopBarHost } from "./components/layout/TopBarHost";
+import LeftTabRail from "./components/layout/LeftTabRail";
 
 // ── Extracted modules ────────────────────────────────────────────────────────
 
-import { CHART_COLORS, DEFAULT_ELF_PATH, MAX_LOG_LINES } from "./app/constants";
+import { DEVICE_PROFILES } from "./app/constants";
 import { i18n } from "./app/i18n";
+import type { I18nDict } from "./app/i18n";
+import { useSerialHandlers } from "./app/useSerialHandlers";
+import { useSerialState } from "./app/useSerialState";
+import { useDashboardState } from "./app/useDashboardState";
+import {
+  LAYOUT_PRESETS,
+} from "./app/workspaceUtils";
+
+
+import type { CommandActionsState, CommandActionsCallbacks } from "./app/commandActions";
+import { useWindowControls } from "./app/useWindowControls";
+import { useChartState } from "./app/useChartState";
+import { usePlotChannelConfig } from "./app/usePlotChannelConfig";
+import { useDashboardDerivedData } from "./app/useDashboardDerivedData";
+import { useToastStack } from "./app/useToastStack";
+import { useLanguageTheme } from "./app/useLanguageTheme";
+import { useVariablePickerLayout } from "./app/useVariablePickerLayout";
+import { useWorkspaceLayout } from "./app/useWorkspaceLayout";
+import { useTopMenu } from "./app/useTopMenu";
+import { pickFile } from "./app/filePickerHelpers";
+import { useDebugSnapshot } from "./app/useDebugSnapshot";
+import { useCommandPalette } from "./app/useCommandPalette";
+import { useDevTools } from "./app/useDevTools";
+import { useAgentBridge } from "./app/useAgentBridge";
+import { buildAgentPromptFromSnapshot } from "./app/agentSnapshot";
+import { useSession } from "./app/useSession";
+import { useWatchGroupMode } from "./app/useWatchGroupMode";
+import { usePlotDisplayConfig } from "./app/usePlotDisplayConfig";
+import { useDashboardEditor } from "./app/useDashboardEditor";
+import { useRecentAddedExpressions } from "./app/useRecentAddedExpressions";
+import { useProfileUI } from "./app/useProfileUI";
+import { useWorkspaceRename } from "./app/useWorkspaceRename";
+import { useWorkspaceFileActions } from "./app/useWorkspaceFileActions";
+import { useDashboardFileActions } from "./app/useDashboardFileActions";
+import { useDashboardInteractions } from "./app/useDashboardInteractions";
+import { useProfileFileActions } from "./app/useProfileFileActions";
+import { useDeviceDebugActions } from "./app/useDeviceDebugActions";
+import { useWatchState } from "./app/useWatchState";
+import { useWatchActions } from "./app/useWatchActions";
+import { useSymbolActions } from "./app/useSymbolActions";
+import { useVariablePickerActions } from "./app/useVariablePickerActions";
+import { useAgentSnapshotWriter } from "./app/useAgentSnapshotWriter";
+import { useCommandActionsBridge } from "./app/useCommandActionsBridge";
+import { useDeviceConfigState } from "./app/useDeviceConfigState";
+import { useBackendLogEffects } from "./app/useBackendLogEffects";
+import { useStartupProfileRestore } from "./app/useStartupProfileRestore";
+import { useDashboardKeyboardShortcuts } from "./app/useDashboardKeyboardShortcuts";
+import { useDebugRuntimeState } from "./app/useDebugRuntimeState";
+import { useLogUiState } from "./app/useLogUiState";
+import { usePlotAutofitListener } from "./app/usePlotAutofitListener";
+import { AppModals } from "./components/layout/AppModals";
+import { SidePanelContent } from "./components/layout/SidePanelContent";
 
 // ── Types (extracted to src/types/) ──────────────────────────────────────────
 
 import type {
-  BackendStatus,
-  ToolStatus,
-  OpenOcdConfig,
-  DisplayWatchItem,
-  DisplayWatchConfigResult,
-  DisplayPollResult,
-  OpenOcdPreset,
-  OpenOcdStatus,
-  OpenOcdLogEvent,
-  GdbStatus,
-  GdbLogEvent,
-  GdbCommandResult,
-  ConnectGdbResult,
-  EvaluateExpressionResult,
-  ReadMemoryBytesResult,
-  OpenOcdMonitorResult,
   WatchVariable,
-  WatchPollResult,
-  WatchMode,
-  SetGdbVariableResult,
 } from "./types/gdb";
 import type {
-  StreamDecoderMode,
-  LogTab,
-  SerialPortInfo,
-  SerialStatus,
-  SerialRxEvent,
-  SerialTerminalLine,
-  StreamVariable,
-  StreamSamplePoint,
-  DecoderMetrics,
-} from "./types/serial";
-import type {
-  WatchSamplePoint,
-  WatchHistoryMap,
-  SessionMarker,
-  CsvExportMode,
-  PlotYScaleMode,
-  PlotXMode,
-  PlotChannelConfig,
-  ClassicPlotSourceMode,
-} from "./types/plot";
-import type {
   DashboardWidgetType,
-  DashboardWidget,
-  WidgetBinding,
-  DashboardCanvas,
 } from "./types/dashboard";
-import type {
-  OctoLinkWorkspace,
-  AppToast,
-  OctoLinkProfile,
-  RecentProfile,
-} from "./types/workspace";
-import type {
-  ElfSymbol,
-  ListElfSymbolsResult,
-  GdbTypeInfo,
-  GdbVariableSymbol,
-  GdbListVariablesResult,
-  GdbExpandExpressionResult,
-  SourceFileTreeNode,
-  VariableTreeNode,
-} from "./types/symbols";
+// ── Extracted components ────────────────────────────────────────────────────
 
-// ── App Component ───────────────────────────────────────────────────────────
-
-import { LivePlotCanvas } from "./components/plot";
-
-
-// ── Dashboard Widget Components ──────────────────────────────────────────
-
-function formatWidgetValue(val: number, precision: number): string {
-  if (!Number.isFinite(val)) return "—";
-  if (val === 0) return "0";
-  const abs = Math.abs(val);
-  if (abs >= 1e6 || abs < 0.001) return val.toExponential(Math.min(precision, 6));
-  return val.toFixed(precision);
-}
-
-function NumericCardWidget({ widget }: { widget: DashboardWidget }) {
-  const binding = widget.bindings[0];
-  const prec = (widget.config.precision as number) ?? 3;
-  const unit = (widget.config.unit as string) || "";
-  if (!binding || !binding.expression) return <div className="widget-empty-hint">📦 Drag variable here</div>;
-  const r = resolveBinding(binding);
-  if (!r.found) return <div className="numeric-card-empty">Missing Source</div>;
-  if (r.valueRaw == null && r.numericValue == null) return <div className="numeric-card-empty">No Data</div>;
-  const displayNum = r.numericValue;
-  const sClass = r.status === "stale" ? "badge-stale" : r.status === "error" ? "badge-missing" : "badge-ok";
-  const titleText = `${binding.expression}\nraw: ${r.valueRaw ?? "—"}\nupdated: ${r.lastUpdateMs ? new Date(r.lastUpdateMs).toLocaleTimeString() : "—"}`;
-  return (
-    <div className="numeric-card-widget" title={titleText}>
-      <div className="numeric-card-value">{displayNum != null ? formatWidgetValue(displayNum, prec) : (r.displayValue ?? r.valueRaw ?? "—")}{unit}</div>
-      <div className="numeric-card-meta" title={binding.expression}>{binding.label || binding.expression}</div>
-      <span className={`badge ${sClass}`} style={{fontSize:"0.7em"}}>{r.status === "stale" ? "STALE" : r.status === "error" ? "ERR" : "OK"}</span>
-    </div>
-  );
-}
-
-function BitfieldWidget({ widget }: { widget: DashboardWidget }) {
-  const binding = widget.bindings[0];
-  const bits = Math.max(1, Math.min(53, (widget.config.bits as number) || 32));
-  const layout = (widget.config.layout as string) || "row";
-  const cols = Math.max(1, Math.min(bits, (widget.config.cols as number) || bits));
-  const msbFirst = (widget.config.msbFirst as boolean) ?? true;
-  const labels = (widget.config.labels as Record<string, string>) || {};
-  const activeColor = (widget.config.activeColor as string) || "#d97706";
-  const inactiveColor = (widget.config.inactiveColor as string) || "#eee7da";
-  if (!binding || !binding.expression) return <div className="widget-empty-hint">📦 Drag variable here</div>;
-  const r = resolveBinding(binding);
-  let rawVal = 0;
-  if (r.numericValue != null) { rawVal = Math.abs(Math.floor(r.numericValue)); }
-  else if (r.valueRaw) { const parsed = Number(r.valueRaw); if (Number.isFinite(parsed)) rawVal = Math.abs(Math.floor(parsed)); }
-  else if (!r.found) return <div className="numeric-card-empty">Missing Source</div>;
-  else return <div className="numeric-card-empty">No Data</div>;
-
-  const bitIndices: number[] = [];
-  for (let i = 0; i < bits; i++) bitIndices.push(msbFirst ? bits - 1 - i : i);
-  const gridStyle = layout === "grid" ? { display: "grid", gridTemplateColumns: `repeat(${cols}, 1fr)`, gap: 2 } : { display: "flex", gap: 2, flexWrap: "wrap" as const };
-
-  return (
-    <div className="bitfield-widget" style={gridStyle}>
-      {bitIndices.map((bi) => {
-        const isSet = (Math.floor(rawVal / (2 ** bi)) % 2) === 1;
-        const label = labels[String(bi)] || `bit ${bi}`;
-        return (
-          <div key={bi} className={`bitfield-cell${isSet ? " active" : ""}`}
-            style={{ background: isSet ? activeColor : inactiveColor }}
-            title={`bit ${bi} (${label}): ${isSet ? 1 : 0}`}
-          >
-            {cols <= 16 && <span className="bitfield-cell-label">{bi}</span>}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-function BarArrayWidget({ widget }: { widget: DashboardWidget }) {
-  const cfgMin = (widget.config.min as number) ?? 0;
-  const cfgMax = (widget.config.max as number) ?? 4095;
-  const showValues = (widget.config.showValues as boolean) ?? true;
-  const valuePrecision = (widget.config.valuePrecision as number) ?? 1;
-  const autoRange = (widget.config.autoRange as boolean) ?? false;
-
-  // Collect all bar entries: expand arrayValue from single binding, or use multiple bindings
-  const bars: { label: string; value: number; expression: string }[] = [];
-  if (widget.bindings.length === 1) {
-    const b = widget.bindings[0];
-    const r = resolveBinding(b);
-    if (r.found && Array.isArray(r.arrayValue) && r.arrayValue.length > 0) {
-      r.arrayValue.forEach((v, i) => bars.push({ label: `[${i}]`, value: v, expression: `${b.expression}[${i}]` }));
-    } else {
-      const val = resolveNumeric(b);
-      bars.push({ label: b.label || b.expression.split(".").pop() || b.expression, value: val, expression: b.expression });
-    }
-  } else {
-    widget.bindings.forEach(b => {
-      const val = resolveNumeric(b);
-      bars.push({ label: b.label || b.expression.split(".").pop() || b.expression, value: val, expression: b.expression });
-    });
-  }
-
-  if (bars.length === 0) return <div className="widget-empty-hint">📦 Drag variable here</div>;
-
-  const min = autoRange ? Math.min(...bars.filter(b => Number.isFinite(b.value)).map(b => b.value), cfgMin) : cfgMin;
-  const max = autoRange ? Math.max(...bars.filter(b => Number.isFinite(b.value)).map(b => b.value), cfgMax) : cfgMax;
-  const range = max - min || 1;
-
-  return (
-    <div className="bar-array-widget">
-      {bars.map((bar, i) => {
-        const pct = Number.isFinite(bar.value) ? Math.max(0, Math.min(100, ((bar.value - min) / range) * 100)) : 0;
-        return (
-          <div key={i} className="bar-array-item">
-            <div className="bar-array-label" title={bar.expression}>{bar.label}</div>
-            <div className="bar-array-track">
-              <div className="bar-array-fill" style={{ width: `${pct}%` }} />
-            </div>
-            {showValues && <span className="bar-array-val">{Number.isFinite(bar.value) ? bar.value.toFixed(valuePrecision) : "—"}</span>}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-function MatrixWidget({ widget }: { widget: DashboardWidget }) {
-  const rows = Math.max(1, Math.min(32, (widget.config.rows as number) || 8));
-  const cols = Math.max(1, Math.min(32, (widget.config.cols as number) || 8));
-  const min = (widget.config.min as number) ?? 0;
-  const max = (widget.config.max as number) ?? 255;
-  const colorMode = (widget.config.colorMode as string) || "grayscale";
-  const threshold = (widget.config.threshold as number) ?? 128;
-  const showValues = (widget.config.showValues as boolean) ?? false;
-  const range = max - min || 1;
-
-  // Support single binding with arrayValue
-  let cellValues: { val: number; expr: string }[] = [];
-  if (widget.bindings.length === 1) {
-    const b = widget.bindings[0];
-    const r = resolveBinding(b);
-    if (r.found && Array.isArray(r.arrayValue) && r.arrayValue.length > 0) {
-      cellValues = r.arrayValue.slice(0, rows * cols).map((v, i) => ({ val: v, expr: `${b.expression}[${i}]` }));
-    } else {
-      const val = resolveNumeric(b);
-      cellValues.push({ val, expr: b.expression });
-    }
-  } else {
-    widget.bindings.forEach(b => {
-      const val = resolveNumeric(b);
-      cellValues.push({ val, expr: b.expression });
-    });
-  }
-
-  if (cellValues.length === 0) return <div className="widget-empty-hint">📦 Drag variable here</div>;
-
-  function cellColor(v: number): string {
-    if (!Number.isFinite(v)) return "#ddd";
-    if (colorMode === "threshold") return v >= threshold ? "#d97706" : "#eee7da";
-    const t = Math.max(0, Math.min(1, (v - min) / range));
-    if (colorMode === "heatmap") {
-      const r = Math.round(t * 217); const g = Math.round((1 - t) * 140); const b = Math.round((1 - t) * 60);
-      return `rgb(${r},${g},${b})`;
-    }
-    const g = Math.round(240 - t * 180);
-    return `rgb(${g},${g},${g})`;
-  }
-
-  const totalCells = rows * cols;
-  const cells = Array.from({ length: totalCells }, (_, i) => cellValues[i] ?? { val: NaN, expr: "" });
-
-  return (
-    <div className="matrix-widget" style={{ display: "grid", gridTemplateColumns: `repeat(${cols}, 1fr)`, gap: 1 }}>
-      {cells.map((cell, i) => (
-        <div key={i} className="matrix-cell" style={{ background: cellColor(cell.val), opacity: Number.isFinite(cell.val) ? 1 : 0.3 }} title={cell.expr ? `${cell.expr}: ${Number.isFinite(cell.val) ? cell.val.toFixed(1) : "—"}` : "—"}>
-          {showValues && Number.isFinite(cell.val) && <span className="matrix-cell-val">{Math.round(cell.val)}</span>}
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function buildWidgetPlotChannelConfig(widget: DashboardWidget, globalCfg: Record<string, PlotChannelConfig>, runtimeVars: WatchVariable[]): Record<string, PlotChannelConfig> {
-  const override = (widget.config?.plotChannels as Record<string, Partial<PlotChannelConfig>>) || {};
-  const next: Record<string, PlotChannelConfig> = { ...globalCfg };
-  let idx = Object.keys(next).length;
-  for (const v of runtimeVars) {
-    const binding = widget.bindings.find(b => b.expression === v.id || b.expression === v.expression);
-    if (!binding) continue;
-    const key = binding.expression;
-    const base = next[v.id] ?? { visible: true, color: CHART_COLORS[idx % CHART_COLORS.length], lineWidth: 1.5, yMode: "auto" as const, yScale: 1 };
-    next[v.id] = { ...base, ...override[key], visible: override[key]?.visible ?? base.visible ?? true };
-    idx++;
-  }
-  return next;
-}
-
-function renderDashboardWidget(widget: DashboardWidget, watchVars: WatchVariable[], historyRef: React.RefObject<WatchHistoryMap>, visibleIds: Record<string, boolean>, plotChannelCfg: Record<string, PlotChannelConfig>, windowSec: number, chartVersion: number, autoScaleY: boolean, chartYZoom: number, plotYScaleMode: PlotYScaleMode, plotXMode: PlotXMode, plotXZoom: number, selectedWatchId: string | null, lang: string, markers: SessionMarker[], onWidgetConfigPatch?: (widgetId: string, patch: Record<string, unknown>) => void, wheelZoomActive?: boolean) {
-  const _gcn = (k: string, f: number) => { const v = widget.config?.[k]; return (typeof v === "number" && Number.isFinite(v)) ? v : f; };
-  const _gcs = (k: string, f: string) => { const v = widget.config?.[k]; return typeof v === "string" ? v : f; };
-  const _gcb = (k: string, f: boolean) => { const v = widget.config?.[k]; return typeof v === "boolean" ? v : f; };
-  switch (widget.type) {
-    case "live_plot": {
-      const filteredVars = watchVars.filter(v => widget.bindings.length === 0 || widget.bindings.some(b => b.expression === v.expression));
-      const livePlotCfg = buildWidgetPlotChannelConfig(widget, plotChannelCfg, filteredVars);
-      return <LivePlotCanvas watchVars={filteredVars} historyRef={historyRef} visibleIds={visibleIds} plotChannelCfg={livePlotCfg} windowSec={_gcn("windowSec", windowSec)} version={chartVersion} autoScale={_gcb("autoScale", autoScaleY)} yZoom={_gcn("yZoom", chartYZoom)} yScaleMode={_gcs("yScaleMode", plotYScaleMode) as PlotYScaleMode} plotXMode={_gcs("xMode", plotXMode) as PlotXMode} xZoom={_gcn("xZoom", plotXZoom)} xPan={_gcn("xPan", 1)} selectedWatchId={selectedWatchId} lang={lang} markers={markers} emptyMessage="No data" onViewportChange={onWidgetConfigPatch ? (patch) => onWidgetConfigPatch(widget.id, patch) : undefined} wheelZoomActive={wheelZoomActive} />;
-    }
-    case "numeric_card":
-      return <NumericCardWidget widget={widget} />;
-    case "bitfield":
-      return <BitfieldWidget widget={widget} />;
-    case "bar_array":
-      return <BarArrayWidget widget={widget} />;
-    case "matrix":
-      return <MatrixWidget widget={widget} />;
-    case "status_led":
-      return <StatusLedWidget widget={widget} />;
-    case "raw_text":
-      return <RawTextWidget widget={widget} />;
-    default:
-      return <div className="numeric-card-empty">Unknown widget: {widget.type}</div>;
-  }
-}
-
-// ── Status LED Widget ──────────────────────────────────────────────────
-function StatusLedWidget({ widget }: { widget: DashboardWidget }) {
-  const binding = widget.bindings[0];
-  if (!binding || !binding.expression) return <div className="widget-empty-hint">📦 Drag variable here</div>;
-  const r = resolveBinding(binding);
-  if (!r.found) return <div className="numeric-card-empty">Missing Source</div>;
-  const val = r.numericValue ?? NaN;
-  const onTh = (widget.config.onThreshold as number) ?? 1;
-  const invert = (widget.config.invert as boolean) ?? false;
-  const onLabel = (widget.config.onLabel as string) || "ON";
-  const offLabel = (widget.config.offLabel as string) || "OFF";
-  const onColor = (widget.config.onColor as string) || "#52c41a";
-  const offColor = (widget.config.offColor as string) || "#d9d9d9";
-  let isOn = Number.isFinite(val) ? val >= onTh : false;
-  if (invert) isOn = !isOn;
-  const blink = r.status === "stale" && ((widget.config.blinkOnStale as boolean) ?? false);
-  const cmp = Number.isFinite(val) ? `${formatWidgetValue(val, 2)} ${invert ? (isOn ? "<" : "≥") : (isOn ? "≥" : "<")} ${onTh}` : "";
-  return (
-    <div className="status-led-widget">
-      <span className={`status-led-dot${isOn ? " on" : ""}${blink ? " blink" : ""}`} style={{background:isOn?onColor:offColor,boxShadow:isOn?`0 0 8px ${onColor}`:"none"}} />
-      <span style={{fontSize:"0.85em",fontWeight:600}}>{isOn ? onLabel : offLabel}</span>
-      {cmp && <span className="status-led-threshold">{cmp}</span>}
-      {r.status === "stale" && <span className="badge badge-stale" style={{fontSize:"0.6em"}}>STALE</span>}
-    </div>
-  );
-}
-
-// ── Raw Text Widget ────────────────────────────────────────────────────
-function RawTextWidget({ widget }: { widget: DashboardWidget }) {
-  const mono = (widget.config.monospace as boolean) ?? true;
-  const showTs = (widget.config.showTimestamp as boolean) ?? false;
-  const maxLines = (widget.config.maxLines as number) || 10;
-  const wrap = (widget.config.wrap as boolean) ?? true;
-  if (widget.bindings.length === 0) return <div className="widget-empty-hint">📦 Drag variable here</div>;
-  const lines: { text: string; tooltip: string }[] = [];
-  widget.bindings.forEach(b => {
-    const r = resolveBinding(b);
-    if (!r.found) { lines.push({ text: `${b.label || b.expression}: missing source`, tooltip: b.expression }); return; }
-    const ts = showTs && r.lastUpdateMs ? `[${new Date(r.lastUpdateMs).toLocaleTimeString()}] ` : "";
-    const status = r.status === "stale" ? " STALE" : r.status === "error" ? " ERR" : "";
-    const val = r.displayValue ?? r.valueRaw ?? "—";
-    const text = `${ts}${b.label || b.expression} = ${val}${status}`;
-    lines.push({ text, tooltip: `${b.expression}\nraw: ${r.valueRaw ?? "—"}\nstatus: ${r.status}` });
-  });
-  return (
-    <div className="raw-text-widget" style={{fontFamily:mono?"monospace":"inherit",whiteSpace:wrap?"pre-wrap":"pre"}}>
-      {lines.slice(0, maxLines).map((l,i) => <div key={i} title={l.tooltip}>{l.text}</div>)}
-    </div>
-  );
-}
-
-// ── Module-level binding resolver (set by App component each render) ──
-type BindingResolver = (binding: WidgetBinding) => { found: boolean; valueRaw: string | null; numericValue: number | null; arrayValue?: number[] | null; displayValue?: string; valueType?: WatchVariable["value_type"]; status: "ok"|"missing"|"stale"|"error"|"no_data"; lastUpdateMs?: number | null };
-const _bindingResolverRef: { current: BindingResolver | null } = { current: null };
-function resolveBinding(b: WidgetBinding) { return _bindingResolverRef.current?.(b) ?? { found: false, valueRaw: null, numericValue: null, status: "missing" as const, lastUpdateMs: null }; }
-function resolveNumeric(b: WidgetBinding): number { const r = resolveBinding(b); if (r.numericValue != null) return r.numericValue; if (Array.isArray(r.arrayValue) && r.arrayValue.length > 0) return r.arrayValue[0]; return NaN; }
-
-// ── Expression Drag Source ──────────────────────────────────────────────
-function ExpressionDragSource({ expression, valueType, source, label, typeName, shape, className, children, onClick, onBeginDrag }: { expression: string; valueType?: WatchVariable["value_type"]; source: "watch"|"symbol"|"recent"|"quickTemplate"|"manual"|"stream"; label?: string; typeName?: string|null; shape?: number[]; className?: string; children: React.ReactNode; onClick?: () => void; onBeginDrag: (e: React.PointerEvent, payload: {expression:string;valueType?:WatchVariable["value_type"];source:string;label:string;typeName?:string|null;shape?:number[]}) => void; }) {
-  const payload = { expression, valueType, source, label: label || expression.split(".").pop() || expression, typeName, shape };
-  const start = (e: React.PointerEvent) => { if (e.button !== 0) return; const t = e.target as HTMLElement; if (t.closest("button,input,select,textarea,a,[contenteditable],.allow-text-select")) return; e.preventDefault(); e.stopPropagation(); window.getSelection()?.removeAllRanges(); try { (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId); } catch {} document.body.classList.add("octolink-expr-dragging"); document.documentElement.classList.add("octolink-no-select"); onBeginDrag(e, payload); };
-  return (
-    <span className={`expression-drag-source no-text-select ${className ?? ""}`}
-      draggable={false}
-      onDragStart={(e) => e.preventDefault()}
-      onPointerDown={start}
-      onClick={onClick}
-      title="Drag to bind"
-    >
-      <span className="expression-drag-handle">⋮⋮</span>
-      <span className="expression-drag-label">{children}</span>
-    </span>
-  );
-}
-
-// ── Widget Catalog Preview (static mock examples) ────────────────────────
-function WidgetCatalogPreview({ type }: { type: DashboardWidgetType }) {
-  switch (type) {
-    case "live_plot":
-      return <div className="widget-preview-plot"><svg width="80" height="72" viewBox="0 0 80 72"><polyline points="0,60 12,50 24,30 36,45 48,20 60,35 72,15 80,25" fill="none" stroke="#d97706" strokeWidth="2"/><polyline points="0,50 12,55 24,40 36,35 48,25 60,20 72,30 80,22" fill="none" stroke="#b85f00" strokeWidth="1.5" opacity="0.6"/></svg></div>;
-    case "numeric_card":
-      return <div className="widget-preview-numeric"><span className="preview-num">42.37</span><span className="preview-unit">rpm</span><span className="badge badge-ok" style={{fontSize:"0.55em"}}>OK</span></div>;
-    case "bitfield":
-      return <div className="widget-preview-bitfield">{[...Array(8)].map((_,i)=><span key={i} className="preview-bit" style={{background:(i%3===0||i===5)?"#d97706":"#eee7da"}}/>)}</div>;
-    case "bar_array":
-      return <div className="widget-preview-bars">{[{w:90},{w:55},{w:75},{w:40}].map((b,i)=><div key={i} className="preview-bar-track"><div className="preview-bar-fill" style={{width:`${b.w}%`}}/></div>)}</div>;
-    case "matrix":
-      return <div className="widget-preview-matrix">{[...Array(16)].map((_,i)=><span key={i} className="preview-matrix-cell" style={{background:i%5===0?"#d97706":i%3===0?"#ccc":"#eee7da"}}/>)}</div>;
-    case "status_led":
-      return <div className="widget-preview-led"><span className="preview-led on"/> <span style={{fontSize:"0.7em",fontWeight:600}}>READY</span></div>;
-    case "raw_text":
-      return <div className="widget-preview-raw"><span className="preview-raw-line">uwTick = 123456</span><span className="preview-raw-line">yaw = 3.14</span></div>;
-    default:
-      return <div className="widget-preview-empty">?</div>;
-  }
-}
-
-// ── Source File Tree Item Component ──────────────────────────────────────
-
-function SourceFileTreeItem({
-  node,
-  depth,
-  selectedKey,
-  collapsedDirs,
-  onToggleDir,
-  onSelectFile,
-  normalizeKey,
-}: {
-  node: SourceFileTreeNode;
-  depth: number;
-  selectedKey: string;
-  collapsedDirs: Record<string, boolean>;
-  onToggleDir: (id: string) => void;
-  onSelectFile: (sourceKey: string) => void;
-  normalizeKey: (key: string | null | undefined) => string;
-}) {
-  const collapsed = collapsedDirs[node.id] === true;
-
-  if (node.isFile) {
-    const active = normalizeKey(node.fullPath) === selectedKey;
-    return (
-      <button
-        className={`variable-source-tree-item file${active ? " active" : ""}`}
-        style={{ paddingLeft: 10 + Math.max(0, depth - 1) * 14 }}
-        onClick={() => node.fullPath && onSelectFile(node.fullPath)}
-        title={node.fullPath}
-      >
-        <span className="source-tree-spacer">•</span>
-        <span className="source-tree-name">{node.name}</span>
-        <span className="source-tree-count">{node.count}</span>
-      </button>
-    );
-  }
-
-  return (
-    <div className="variable-source-tree-dir">
-      <button
-        className="variable-source-tree-item dir"
-        style={{ paddingLeft: 10 + Math.max(0, depth - 1) * 14 }}
-        onClick={() => onToggleDir(node.id)}
-        title={node.name}
-      >
-        <span className="source-tree-toggle">{collapsed ? "▸" : "▾"}</span>
-        <span className="source-tree-name">{node.name}</span>
-        <span className="source-tree-count">{node.count}</span>
-      </button>
-      {!collapsed && node.children.map((child: SourceFileTreeNode) => (
-        <SourceFileTreeItem
-          key={child.id}
-          node={child}
-          depth={depth + 1}
-          selectedKey={selectedKey}
-          collapsedDirs={collapsedDirs}
-          onToggleDir={onToggleDir}
-          onSelectFile={onSelectFile}
-          normalizeKey={normalizeKey}
-        />
-      ))}
-    </div>
-  );
-}
-
-// ── Variable Tree Item Component ─────────────────────────────────────────
-
-function VariableTreeItem({
-  node, depth, expandedIds, selectedId, onSelect, onExpand, onAdd, onDoubleClick,
-  onBeginExpressionDrag,
-}: {
-  node: VariableTreeNode; depth: number; expandedIds: Record<string, boolean>; selectedId: string | null;
-  onSelect: (id: string) => void; onExpand: (id: string) => void; onAdd: (node: VariableTreeNode) => void; onDoubleClick: (node: VariableTreeNode) => void;
-  onBeginExpressionDrag?: (e: React.PointerEvent, payload: {expression:string;valueType?:WatchVariable["value_type"];source:string;label:string;typeName?:string|null}) => void;
-}) {
-  const isExpanded = expandedIds[node.id] === true;
-  const isSelected = selectedId === node.id;
-  const hasChildren = node.expandable;
-  const isLeaf = node.drawable && !node.expandable;
-
-  return (
-    <>
-      <div
-        className={`variable-tree-node${isSelected ? " active" : ""}`}
-        style={{ paddingLeft: 8 + depth * 16 }}
-        onClick={() => onSelect(node.id)}
-        onDoubleClick={() => { if (isLeaf) onDoubleClick(node); }}
-      >
-        <div className="variable-tree-node-main">
-          <span className="variable-tree-toggle" onClick={(e) => { e.stopPropagation(); if (hasChildren) onExpand(node.id); }}>
-            {hasChildren ? (isExpanded ? "▾" : "▸") : "•"}
-          </span>
-          {isLeaf && onBeginExpressionDrag ? (
-            <ExpressionDragSource expression={node.expression} valueType={(node.valueTypeHint as WatchVariable["value_type"]) || "raw"} source="symbol" label={node.name} typeName={node.typeName} className="variable-tree-expression-drag" onClick={() => onSelect(node.id)} onBeginDrag={onBeginExpressionDrag}>
-              <span className="variable-tree-name">{node.name}</span>
-            </ExpressionDragSource>
-          ) : (
-            <span className="variable-tree-name">{node.name}</span>
-          )}
-          {node.typeName && (
-            <span className="variable-tree-type">{node.typeName}</span>
-          )}
-          {node.valueTypeHint && (
-            <span className="variable-type-badge">{node.valueTypeHint}</span>
-          )}
-        </div>
-        <div className="variable-tree-actions">
-          {node.loadingChildren && <span style={{ fontSize: "0.7em", color: "var(--muted)" }}>...</span>}
-          {isLeaf && (
-            <>
-              <button className="btn-sm btn-accent" style={{ fontSize: "0.68em", height: "20px", padding: "0 5px" }} onClick={(e) => { e.stopPropagation(); onAdd(node); }}>Add</button>
-              <button className="btn-sm btn-secondary bind-to-selected-btn" onClick={(e) => { e.stopPropagation(); window.dispatchEvent(new CustomEvent("octolink-bind-expression", { detail: { expression: node.expression, valueType: (node.valueTypeHint as WatchVariable["value_type"]) || "raw", label: node.name } })); }} title="Bind to selected widget">Bind</button>
-            </>
-          )}
-          {hasChildren && !node.loadedChildren && !node.loadingChildren && (
-            <button
-              className="btn-sm btn-secondary"
-              style={{ fontSize: "0.68em", height: "20px", padding: "0 5px" }}
-              onClick={(e) => { e.stopPropagation(); onExpand(node.id); }}
-            >
-              Expand
-            </button>
-          )}
-          {hasChildren && node.loadedChildren && (
-            <button
-              className="btn-sm btn-secondary"
-              style={{ fontSize: "0.68em", height: "20px", padding: "0 5px" }}
-              onClick={(e) => { e.stopPropagation(); onExpand(node.id); }}
-            >
-              {isExpanded ? "▾" : "▸"}
-            </button>
-          )}
-        </div>
-      </div>
-      {isExpanded && node.children && node.children.map((child) => (
-        <VariableTreeItem
-          key={child.id}
-          node={child}
-          depth={depth + 1}
-          expandedIds={expandedIds}
-          selectedId={selectedId}
-          onSelect={onSelect}
-          onExpand={onExpand}
-          onAdd={onAdd}
-          onDoubleClick={onDoubleClick}
-        />
-      ))}
-    </>
-  );
-}
+import { setBindingResolver } from "./components/dashboard/widgets";
+import { WatchSidebarPanel } from "./components/variables/WatchSidebarPanel";
+import { ConsolePanelHost } from "./components/console/ConsolePanelHost";
+import { DataSourcePanel } from "./components/data/DataSourcePanel";
+import { MultiSelectionInspector } from "./components/dashboard/MultiSelectionInspector";
+import { DashboardCanvasPanel } from "./components/dashboard/DashboardCanvasPanel";
+import { WidgetInspectorPanel } from "./components/dashboard/WidgetInspectorPanel";
+import { ClassicPlotPanel } from "./components/plot/ClassicPlotPanel";
+import { WatchQuickBar } from "./components/variables/WatchQuickBar";
 
 // ── App Component ───────────────────────────────────────────────────────────
 
 function App() {
-  // ── Language ──────────────────────────────────────────────────────────────
-  type AppLanguage = "zh" | "en";
-  const [language, setLanguage] = useState<AppLanguage>(() => {
-    return (localStorage.getItem("octolink.language") as AppLanguage) || "zh";
-  });
-  useEffect(() => { localStorage.setItem("octolink.language", language); }, [language]);
-
-  // ── Theme ──────────────────────────────────────────────────────────────
-  type AppTheme = "light" | "dark";
-  const [appTheme, setAppTheme] = useState<AppTheme>(() => {
-    const saved = localStorage.getItem("octolink.appTheme");
-    return saved === "dark" ? "dark" : "light";
-  });
-  useEffect(() => {
-    localStorage.setItem("octolink.appTheme", appTheme);
-    document.documentElement.dataset.theme = appTheme;
-    document.body.dataset.theme = appTheme;
-  }, [appTheme]);
+  // ── Language & Theme ────────────────────────────────────────────────────
+  const { language, setLanguage, appTheme, setAppTheme } = useLanguageTheme();
 
   const t = i18n[language];
 
-  type TopMenu = "file" | "view" | "variables" | "tools" | "settings" | null;
-  const [activeMenu, setActiveMenu] = useState<TopMenu>(null);
-  function toggleMenu(menu: TopMenu, e: React.MouseEvent) {
-    e.stopPropagation();
-    if (menu === "settings") { setSettingsOpen(true); return; }
-    setActiveMenu((prev) => (prev === menu ? null : menu));
-  }
-  useEffect(() => {
-    const close = () => setActiveMenu(null);
-    window.addEventListener("click", close);
-    return () => window.removeEventListener("click", close);
-  }, []);
+  // ── Settings & DevTools (extracted to src/app/useDevTools.ts) ──────────
+  const {
+    settingsOpen, setSettingsOpen, settingsTab, setSettingsTab,
+    devToolsOpen, setDevToolsOpen,
+    status, tools,
+    miCommand, setMiCommand, expression, setExpression,
+    evalLoading, evalResult, memBytesResult, monitorResult, evalError,
+    checkStatus, checkToolchain, evaluateExpr,
+    readCpuid, readCpuidByBytes, readCpuidByMdw, sendCustomMiCommand,
+  } = useDevTools((msg) => setGdbError(msg));
+
+  // ── Top Menu ─────────────────────────────────────────────────────────────
+  const { activeMenu, setActiveMenu, toggleMenu } = useTopMenu(() => setSettingsOpen(true));
 
   // ── Window controls (custom titlebar) ────────────────────────────────────
-  const appWindow = useMemo(() => getCurrentWindow(), []);
+  const { handleWindowMinimize, handleWindowMaximize, handleWindowClose, stopWindowButtonEvent } = useWindowControls();
 
-  const stopWindowButtonEvent = (e: React.SyntheticEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-  };
+  // ── Debug runtime state (extracted to src/app/useDebugRuntimeState.ts) ──
+  const {
+    connectLoading, setConnectLoading,
+    connectStep, setConnectStep,
+    connectError, setConnectError,
+    disconnectLoading, setDisconnectLoading,
+    ocdStatus, setOcdStatus,
+    ocdLoading, setOcdLoading,
+    ocdError, setOcdError,
+    ocdLogs, setOcdLogs,
+    ocdLogEndRef,
+    elfPath, setElfPath,
+    gdbStatus, setGdbStatus,
+    gdbLoading, setGdbLoading,
+    gdbError, setGdbError,
+    gdbLogs, setGdbLogs,
+    gdbLogEndRef,
+    runBeforeHaltMs, setRunBeforeHaltMs,
+    skippedPolls, setSkippedPolls,
+  } = useDebugRuntimeState();
 
-  const handleWindowMinimize = useCallback(async () => {
-    console.log("[window] minimize clicked");
-    try {
-      await appWindow.minimize();
-      console.log("[window] minimize ok via js api");
-    } catch (err) {
-      console.warn("[window] minimize js api failed, fallback to rust", err);
-      try {
-        await invoke("octolink_window_minimize");
-        console.log("[window] minimize ok via rust");
-      } catch (fallbackErr) {
-        console.error("[window] minimize failed", fallbackErr);
-      }
-    }
-  }, [appWindow]);
+  // ── Profile state (extracted to src/app/useProfileUI.ts) ────────────────
+  const {
+    currentProfilePath, setCurrentProfilePath,
+    currentProfileName, setCurrentProfileName,
+    profileDirty, setProfileDirty,
+    profileMessage, setProfileMessage,
+    addRecentProfile,
+  } = useProfileUI();
 
-  const handleWindowMaximize = useCallback(async () => {
-    console.log("[window] toggle maximize clicked");
-    try {
-      await appWindow.toggleMaximize();
-      console.log("[window] toggle maximize ok via js api");
-    } catch (err) {
-      console.warn("[window] toggle maximize js api failed, fallback to rust", err);
-      try {
-        await invoke("octolink_window_toggle_maximize");
-        console.log("[window] toggle maximize ok via rust");
-      } catch (fallbackErr) {
-        console.error("[window] toggle maximize failed", fallbackErr);
-      }
-    }
-  }, [appWindow]);
-
-  const handleWindowClose = useCallback(async () => {
-    console.log("[window] close clicked");
-    try {
-      await appWindow.close();
-      console.log("[window] close ok via js api");
-    } catch (err) {
-      console.warn("[window] close js api failed, fallback to rust", err);
-      try {
-        await invoke("octolink_window_close");
-        console.log("[window] close ok via rust");
-      } catch (fallbackErr) {
-        console.error("[window] close failed", fallbackErr);
-      }
-    }
-  }, [appWindow]);
-
-  // ── Settings modal ───────────────────────────────────────────────────────
-  type SettingsTab = "general" | "toolchain" | "openocd";
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
-  useEffect(() => {
-    if (!settingsOpen) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setSettingsOpen(false); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [settingsOpen]);
-
-  // ── Connect to Device ────────────────────────────────────────────────────
-  const [connectLoading, setConnectLoading] = useState(false);
-  const [connectStep, setConnectStep] = useState("");
-  const [connectError, setConnectError] = useState("");
-  const [deviceProfile, setDeviceProfile] = useState(() => localStorage.getItem("octolink.deviceProfile") || "horco_cmsis_dap_wireless");
-  const [showManualControls, setShowManualControls] = useState(false);
-
-  const DEVICE_PROFILES: Record<string, { label: string; ocdMode: "custom" | "split"; interfaceCfg?: string; targetCfg?: string; adapterSpeed?: string; cfgFile?: string }> = {
-    horco_cmsis_dap_wireless: { label: "Horco CMSIS-DAP Wireless / STM32H7", ocdMode: "custom", cfgFile: "rm_dap_wireless.cfg" },
-    cmsis_dap: { label: "CMSIS-DAP / STM32H7", ocdMode: "split", interfaceCfg: "cmsis-dap.cfg", targetCfg: "stm32h7x.cfg", adapterSpeed: "10000" },
-    stlink: { label: "ST-Link / STM32H7", ocdMode: "split", interfaceCfg: "stlink.cfg", targetCfg: "stm32h7x.cfg", adapterSpeed: "8000" },
-    jlink: { label: "J-Link / STM32H7", ocdMode: "split", interfaceCfg: "jlink.cfg", targetCfg: "stm32h7x.cfg", adapterSpeed: "12000" },
-  };
-
-  // ── Profile state ─────────────────────────────────────────────────────────
-  const [currentProfilePath, setCurrentProfilePath] = useState<string | null>(() => localStorage.getItem("octolink.currentProfilePath"));
-  const [currentProfileName, setCurrentProfileName] = useState<string>(() => localStorage.getItem("octolink.currentProfileName") ?? "Untitled Profile");
-  const [profileDirty, setProfileDirty] = useState(false);
-  const [recentProfiles, setRecentProfiles] = useState<RecentProfile[]>(() => {
-    try { return JSON.parse(localStorage.getItem("octolink.recentProfiles") || "[]"); } catch { return []; }
-  });
-  const [profileMessage, setProfileMessage] = useState<{ type: "info" | "error" | "success"; text: string } | null>(null);
-  const [disconnectLoading, setDisconnectLoading] = useState(false);
-  const applyingProfileRef = useRef(false);
-  const applyingWorkspaceRef = useRef(false);
-  const workspaceLoadedRef = useRef(false);
-  const elfPathRef = useRef("");
-  const profileInitializedRef = useRef(false);
-
-  // Auto-dismiss profile messages
-  useEffect(() => {
-    if (!profileMessage) return;
-    const timer = setTimeout(() => setProfileMessage(null), 4000);
-    return () => clearTimeout(timer);
-  }, [profileMessage]);
-
-  // Persist recent profiles
-  useEffect(() => { localStorage.setItem("octolink.recentProfiles", JSON.stringify(recentProfiles)); }, [recentProfiles]);
-  useEffect(() => { localStorage.setItem("octolink.currentProfilePath", currentProfilePath ?? ""); }, [currentProfilePath]);
-  useEffect(() => { localStorage.setItem("octolink.currentProfileName", currentProfileName); }, [currentProfileName]);
-
-  // ── Profile helpers ─────────────────────────────────────────────────────
-
-  function buildProfileFromCurrentState(name?: string): OctoLinkProfile {
-    return {
-      schemaVersion: 1,
-      name: name ?? currentProfileName,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      paths: { elfPath, gdbExePath, toolchainBinDir },
-      openocd: {
-        mode: ocdMode, executablePath: ocdExePath, scriptsDir: ocdScriptsDir,
-        cfgFile: ocdCfgFile, interfaceCfg, targetCfg, adapterSpeed,
-        extraCommands: ocdExtraCommands, disableTelnetTcl, deviceProfile,
-      },
-      watch: {
-        mode: watchMode, intervalMs: watchInterval,
-        variables: watchVars.map((v, i) => {
-          const cfg = getPlotConfigForVar(v, i);
-          return {
-            expression: v.expression, valueType: v.value_type,
-            plotVisible: cfg.visible,
-            color: cfg.color, lineWidth: cfg.lineWidth,
-            yMode: cfg.yMode, yMin: cfg.yMin, yMax: cfg.yMax, yScale: cfg.yScale,
-          };
-        }),
-      },
-      plot: { windowSec: chartWindowSec, yZoom: chartYZoom, autoScaleY, yScaleMode: plotYScaleMode, xMode: plotXMode, xZoom: plotXZoom },
-      ui: { language, showLogs, logTab: logTab as "gdb"|"openocd" },
-    };
-  }
-
-  function sanitizeFileName(name: string): string {
-    return name.replace(/[\\/:*?"<>|]/g, "_").replace(/\s+/g, " ").trim();
-  }
-
-  function ensureProfileExtension(path: string): string {
-    const lower = path.toLowerCase();
-    if (lower.endsWith(".octolink.json") || lower.endsWith(".json")) return path;
-    return `${path}.octolink.json`;
-  }
-
-  function escapeCsvCell(value: unknown): string {
-    const s = String(value ?? "");
-    if (/[",\n\r]/.test(s)) {
-      return `"${s.replace(/"/g, '""')}"`;
-    }
-    return s;
-  }
-
-  function buildWatchHistoryCsv(mode: CsvExportMode = "wide"): string {
-    const markerList = sessionMarkers;
-    function markerAt(ts: number): string {
-      const hits = markerList.filter((m) => Math.abs(m.t - ts) < 1000);
-      return hits.map((m) => m.label).join(";");
-    }
-
-    if (mode === "long") {
-      const points: { t: number; expr: string; value: number; source: string; raw: string; sessionId?: number }[] = [];
-      for (const v of watchVars) {
-        for (const p of watchHistoryRef.current[v.id] ?? []) {
-          if (Number.isFinite(p.value)) points.push({ t: p.t, expr: v.expression, value: p.value, source: "gdb", raw: p.raw, sessionId: p.sessionId });
-        }
-      }
-      const sVars = Object.values(streamVariables);
-      for (const sv of sVars) {
-        for (const p of streamHistoryRef.current[sv.key] ?? []) {
-          if (Number.isFinite(p.value)) points.push({ t: p.t, expr: sv.displayName ?? sv.name, value: p.value, source: p.source, raw: p.raw });
-        }
-      }
-      points.sort((a, b) => a.t - b.t);
-      if (points.length === 0) return "";
-      const t0 = points[0].t;
-      const header = ["timestamp_ms", "relative_time_s", "expression", "value", "source", "raw", "sessionId", "marker"];
-      const lines = [header.join(",")];
-      for (const p of points) {
-        lines.push([
-          String(p.t), ((p.t - t0) / 1000).toFixed(6),
-          escapeCsvCell(p.expr), String(p.value),
-          p.source, escapeCsvCell(p.raw),
-          p.sessionId != null ? String(p.sessionId) : "",
-          escapeCsvCell(markerAt(p.t)),
-        ].join(","));
-      }
-      return lines.join("\n");
-    }
-
-    // wide mode
-    const activeWatches = watchVars.filter((v) => (watchHistoryRef.current[v.id] ?? []).length > 0);
-    const sVars = Object.values(streamVariables).filter((sv) => (streamHistoryRef.current[sv.key] ?? []).length > 0);
-    if (activeWatches.length === 0 && sVars.length === 0) return "";
-
-    const CSV_BUCKET_MS = 10;
-    const rowsByBucket = new Map<number, { timestamp: number; wVals: Record<string, number>; wRaw: Record<string, string>; sVals: Record<string, number>; sRaw: Record<string, string> }>();
-
-    for (const v of activeWatches) {
-      for (const p of watchHistoryRef.current[v.id] ?? []) {
-        if (!Number.isFinite(p.value)) continue;
-        const bucket = Math.round(p.t / CSV_BUCKET_MS) * CSV_BUCKET_MS;
-        let row = rowsByBucket.get(bucket);
-        if (!row) { row = { timestamp: p.t, wVals: {}, wRaw: {}, sVals: {}, sRaw: {} }; rowsByBucket.set(bucket, row); }
-        row.timestamp = Math.min(row.timestamp, p.t);
-        row.wVals[v.id] = p.value;
-        row.wRaw[v.id] = p.raw;
-      }
-    }
-    for (const sv of sVars) {
-      for (const p of streamHistoryRef.current[sv.key] ?? []) {
-        if (!Number.isFinite(p.value)) continue;
-        const bucket = Math.round(p.t / CSV_BUCKET_MS) * CSV_BUCKET_MS;
-        let row = rowsByBucket.get(bucket);
-        if (!row) { row = { timestamp: p.t, wVals: {}, wRaw: {}, sVals: {}, sRaw: {} }; rowsByBucket.set(bucket, row); }
-        row.timestamp = Math.min(row.timestamp, p.t);
-        row.sVals[sv.key] = p.value;
-        row.sRaw[sv.key] = p.raw;
-      }
-    }
-
-    const rows = Array.from(rowsByBucket.values()).sort((a, b) => a.timestamp - b.timestamp);
-    if (rows.length === 0) return "";
-    const t0 = rows[0].timestamp;
-    const header = ["timestamp_ms", "relative_time_s", "marker"];
-    for (const v of activeWatches) { header.push(escapeCsvCell(v.expression), "raw"); }
-    for (const sv of sVars) { header.push(escapeCsvCell(sv.displayName ?? sv.name), "raw"); }
-    const lines = [header.join(",")];
-    for (const row of rows) {
-      const cols = [String(row.timestamp), ((row.timestamp - t0) / 1000).toFixed(6), escapeCsvCell(markerAt(row.timestamp))];
-      for (const v of activeWatches) {
-        const val = row.wVals[v.id];
-        cols.push(Number.isFinite(val) ? String(val) : "", escapeCsvCell(row.wRaw[v.id] ?? ""));
-      }
-      for (const sv of sVars) {
-        const val = row.sVals[sv.key];
-        cols.push(Number.isFinite(val) ? String(val) : "", escapeCsvCell(row.sRaw[sv.key] ?? ""));
-      }
-      lines.push(cols.join(","));
-    }
-    return lines.join("\n");
-  }
-
-  function applyProfile(profile: OctoLinkProfile) {
-    if (workspaceLoadedRef.current || applyingWorkspaceRef.current) return;
-    applyingProfileRef.current = true;
-    // Paths
-    setElfPath(profile.paths.elfPath);
-    setGdbExePath(profile.paths.gdbExePath);
-    setToolchainBinDir(profile.paths.toolchainBinDir);
-    // OpenOCD
-    setOcdMode(profile.openocd.mode);
-    setOcdExePath(profile.openocd.executablePath);
-    setOcdScriptsDir(profile.openocd.scriptsDir);
-    setOcdCfgFile(profile.openocd.cfgFile);
-    setInterfaceCfg(profile.openocd.interfaceCfg);
-    setTargetCfg(profile.openocd.targetCfg);
-    setAdapterSpeed(profile.openocd.adapterSpeed);
-    setOcdExtraCommands(profile.openocd.extraCommands);
-    setDisableTelnetTcl(profile.openocd.disableTelnetTcl);
-    setDeviceProfile(profile.openocd.deviceProfile);
-    // Watch mode
-    setWatchMode(profile.watch.mode);
-    setWatchInterval(profile.watch.intervalMs);
-    // Rebuild watch vars
-    const newVars: WatchVariable[] = profile.watch.variables.map((v) => ({
-      id: crypto.randomUUID(), expression: v.expression, enabled: true,
-      value_type: v.valueType, resolved: null, value: null, error: null,
-      raw_response: "", last_update_ms: null, success_count: 0, error_count: 0,
-      stale: false, last_error: null,
-    }));
-    const visible: Record<string, boolean> = {};
-    const channelCfg: Record<string, PlotChannelConfig> = {};
-    newVars.forEach((item, idx) => {
-      const pv = profile.watch.variables[idx];
-      visible[item.id] = pv?.plotVisible ?? true;
-      channelCfg[item.id] = {
-        visible: pv?.plotVisible ?? true,
-        color: pv?.color ?? CHART_COLORS[idx % CHART_COLORS.length],
-        lineWidth: pv?.lineWidth ?? 1.5,
-        yMode: pv?.yMode ?? "auto",
-        yMin: pv?.yMin,
-        yMax: pv?.yMax,
-        yScale: pv?.yScale ?? 1,
-      };
-    });
-    setWatchVars(newVars);
-    setChartVisibleIds(visible);
-    setPlotChannelConfig(channelCfg);
-    watchHistoryRef.current = {};
-    setSelectedWatchId(newVars.length > 0 ? newVars[0].id : null);
-    // Plot
-    setChartWindowSec(profile.plot.windowSec);
-    setChartYZoom(profile.plot.yZoom);
-    setAutoScaleY(profile.plot.autoScaleY);
-    setPlotYScaleMode(profile.plot.yScaleMode ?? "stacked");
-    setPlotXMode(profile.plot.xMode ?? "auto_fit");
-    if (typeof profile.plot.xZoom === "number") setPlotXZoom(profile.plot.xZoom);
-    setChartVersion((v) => v + 1);
-    // UI
-    setLanguage(profile.ui.language);
-    setShowLogs(profile.ui.showLogs);
-    setLogTab(profile.ui.logTab);
-    // Clear running state
-    setWatchRunning(false);
-    setConnectStep("");
-    setConnectError("");
-    // Done
-    setTimeout(() => { applyingProfileRef.current = false; }, 0);
-  }
-
-  function validateProfile(input: unknown): OctoLinkProfile {
-    if (typeof input !== "object" || input === null) throw new Error("Not a valid profile file");
-    const p = input as Record<string, unknown>;
-    if (p.schemaVersion !== undefined && typeof p.schemaVersion !== "number") throw new Error("Invalid schemaVersion");
-    const sv = (p.schemaVersion as number) ?? 1;
-    if (sv > 1) throw new Error(`Profile schema version ${sv} is not supported`);
-    const name = typeof p.name === "string" ? p.name : "Imported Profile";
-    const now = new Date().toISOString();
-    const paths = (p.paths as Record<string, unknown>) || {};
-    const openocd = (p.openocd as Record<string, unknown>) || {};
-    const watch = (p.watch as Record<string, unknown>) || {};
-    const plot = (p.plot as Record<string, unknown>) || {};
-    const ui = (p.ui as Record<string, unknown>) || {};
-    const vars = Array.isArray(watch.variables) ? watch.variables : [];
-    return {
-      schemaVersion: 1, name,
-      createdAt: typeof p.createdAt === "string" ? p.createdAt : now,
-      updatedAt: typeof p.updatedAt === "string" ? p.updatedAt : now,
-      paths: {
-        elfPath: typeof paths.elfPath === "string" ? paths.elfPath : "",
-        gdbExePath: typeof paths.gdbExePath === "string" ? paths.gdbExePath : "arm-none-eabi-gdb",
-        toolchainBinDir: typeof paths.toolchainBinDir === "string" ? paths.toolchainBinDir : "",
-      },
-      openocd: {
-        mode: openocd.mode === "split" ? "split" : "custom",
-        executablePath: typeof openocd.executablePath === "string" ? openocd.executablePath : "",
-        scriptsDir: typeof openocd.scriptsDir === "string" ? openocd.scriptsDir : "",
-        cfgFile: typeof openocd.cfgFile === "string" ? openocd.cfgFile : "",
-        interfaceCfg: typeof openocd.interfaceCfg === "string" ? openocd.interfaceCfg : "cmsis-dap.cfg",
-        targetCfg: typeof openocd.targetCfg === "string" ? openocd.targetCfg : "stm32h7x.cfg",
-        adapterSpeed: typeof openocd.adapterSpeed === "string" ? openocd.adapterSpeed : "10000",
-        extraCommands: typeof openocd.extraCommands === "string" ? openocd.extraCommands : "",
-        disableTelnetTcl: typeof openocd.disableTelnetTcl === "boolean" ? openocd.disableTelnetTcl : true,
-        deviceProfile: typeof openocd.deviceProfile === "string" ? openocd.deviceProfile : "horco_cmsis_dap_wireless",
-      },
-      watch: {
-        mode: typeof watch.mode === "string" ? watch.mode as WatchMode : "gdb_display_poll",
-        intervalMs: typeof watch.intervalMs === "number" ? watch.intervalMs : 500,
-        variables: vars.map((v: unknown) => {
-          const vv = v as Record<string, unknown>;
-          return {
-            expression: typeof vv.expression === "string" ? vv.expression : "",
-            valueType: typeof vv.valueType === "string" ? vv.valueType as WatchVariable["value_type"] : "u32",
-            plotVisible: typeof vv.plotVisible === "boolean" ? vv.plotVisible : true,
-          };
-        }).filter((v: { expression: string }) => v.expression),
-      },
-      plot: {
-        windowSec: typeof plot.windowSec === "number" ? plot.windowSec : 10,
-        yZoom: typeof plot.yZoom === "number" ? plot.yZoom : 1,
-        autoScaleY: typeof plot.autoScaleY === "boolean" ? plot.autoScaleY : true,
-        yScaleMode: (["global", "per_channel", "stacked"] as PlotYScaleMode[]).includes(plot.yScaleMode as PlotYScaleMode) ? plot.yScaleMode as PlotYScaleMode : "stacked",
-        xMode: (["auto_fit", "rolling", "full_history"] as PlotXMode[]).includes(plot.xMode as PlotXMode) ? plot.xMode as PlotXMode : "auto_fit",
-        xZoom: typeof plot.xZoom === "number" ? plot.xZoom : 1,
-        xPan: typeof plot.xPan === "number" ? plot.xPan : 1,
-      },
-      ui: {
-        language: ui.language === "en" ? "en" : "zh",
-        showLogs: typeof ui.showLogs === "boolean" ? ui.showLogs : false,
-        logTab: ui.logTab === "openocd" ? "openocd" : "gdb",
-      },
-    };
-  }
-
-  // ── File menu actions ──────────────────────────────────────────────────
-
-  function addRecentProfile(path: string, name: string) {
-    setRecentProfiles((prev) => {
-      const filtered = prev.filter((r) => r.path !== path);
-      return [{ path, name, updatedAt: new Date().toISOString() }, ...filtered].slice(0, 5);
-    });
-  }
-
-  async function newProfile() {
-    setWatchVars([]);
-    setChartVisibleIds({});
-    watchHistoryRef.current = {};
-    setSelectedWatchId(null);
-    setChartVersion((v) => v + 1);
-    setCurrentProfilePath(null);
-    setCurrentProfileName(t.untitledProfile);
-    setProfileDirty(false);
-    setConnectStep("");
-    setConnectError("");
-    setActiveMenu(null);
-  }
-
-  async function openProfile() {
-    setActiveMenu(null);
-    try {
-      const selected = await open({
-        multiple: false,
-        filters: [{ name: "OctoLink Profile", extensions: ["json"] }],
-      }) as string | string[] | null;
-      const filePath = typeof selected === "string" ? selected : Array.isArray(selected) ? selected[0] : null;
-      if (!filePath) return;
-      const contents = await invoke<string>("read_text_file", { path: filePath });
-      const parsed = JSON.parse(contents);
-      const profile = validateProfile(parsed);
-      applyProfile(profile);
-      setCurrentProfilePath(filePath);
-      setCurrentProfileName(profile.name);
-      addRecentProfile(filePath, profile.name);
-      setProfileDirty(false);
-      setProfileMessage({ type: "success", text: t.profileLoaded });
-    } catch (e) {
-      setProfileMessage({ type: "error", text: `${t.profileLoadError}: ${String(e)}` });
-    }
-  }
-
-  async function saveProfile() {
-    if (currentProfilePath) {
-      try {
-        const profile = buildProfileFromCurrentState();
-        await invoke("write_text_file", { path: currentProfilePath, contents: JSON.stringify(profile, null, 2) });
-        setProfileDirty(false);
-        addRecentProfile(currentProfilePath, profile.name);
-        setProfileMessage({ type: "success", text: t.profileSaved });
-      } catch (e) {
-        setProfileMessage({ type: "error", text: String(e) });
-      }
-    } else {
-      await saveProfileAs();
-    }
-    setActiveMenu(null);
-  }
-
-  async function saveProfileAs() {
-    setActiveMenu(null);
-    try {
-      const defaultName = sanitizeFileName(currentProfileName || t.untitledProfile);
-      const selectedPath = await save({
-        title: "Save OctoLink Profile",
-        defaultPath: `${defaultName}.octolink.json`,
-        filters: [{ name: "OctoLink Profile", extensions: ["json"] }],
-      });
-      if (!selectedPath) return;
-      const finalPath = ensureProfileExtension(selectedPath);
-      const profile = buildProfileFromCurrentState();
-      await invoke("write_text_file", { path: finalPath, contents: JSON.stringify(profile, null, 2) });
-      setCurrentProfilePath(finalPath);
-      setCurrentProfileName(profile.name);
-      addRecentProfile(finalPath, profile.name);
-      setProfileDirty(false);
-      setProfileMessage({ type: "success", text: t.profileSaved });
-    } catch (e) {
-      setProfileMessage({ type: "error", text: String(e) });
-    }
-  }
-
-  async function exportWatchDataCsv(mode: CsvExportMode = "wide") {
-    setActiveMenu(null);
-    const csv = buildWatchHistoryCsv(mode);
-    if (!csv.trim()) {
-      setProfileMessage({ type: "error", text: t.noHistoryToExport });
-      return;
-    }
-    try {
-      const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-      const baseName = sanitizeFileName(workspaceName || sessionName || "octolink");
-      const defaultName = `${baseName}_${mode}_${ts}.csv`;
-      const selectedPath = await save({
-        title: language === "zh" ? "导出数据 CSV" : "Export Data CSV",
-        defaultPath: defaultName,
-        filters: [{ name: "CSV", extensions: ["csv"] }],
-      });
-      if (!selectedPath) return;
-      const finalPath = selectedPath.toLowerCase().endsWith(".csv") ? selectedPath : `${selectedPath}.csv`;
-      await invoke("write_text_file", { path: finalPath, contents: csv });
-      setProfileMessage({ type: "success", text: t.csvExported });
-      pushToast("success", t.csvExported, finalPath);
-    } catch (e) {
-      setProfileMessage({ type: "error", text: String(e) });
-      pushToast("error", language === "zh" ? "CSV 导出失败" : "CSV export failed", String(e));
-    }
-  }
-
-  // ── Chart zoom ───────────────────────────────────────────────────────────
-  const [chartYZoom, setChartYZoom] = useState(1);
-  const [plotYScaleMode, setPlotYScaleMode] = useState<PlotYScaleMode>(() => {
-    return (localStorage.getItem("octolink.plotYScaleMode") as PlotYScaleMode) || "stacked";
-  });
-  useEffect(() => { localStorage.setItem("octolink.plotYScaleMode", plotYScaleMode); }, [plotYScaleMode]);
-  const [plotXMode, setPlotXMode] = useState<PlotXMode>(() => {
-    return (localStorage.getItem("octolink.plotXMode") as PlotXMode) || "auto_fit";
-  });
-  useEffect(() => { localStorage.setItem("octolink.plotXMode", plotXMode); }, [plotXMode]);
-  const [plotXZoom, setPlotXZoom] = useState(() => {
-    const saved = localStorage.getItem("octolink.plotXZoom");
-    return saved ? Math.max(0.2, Math.min(10, Number(saved) || 1)) : 1;
-  });
-  useEffect(() => { localStorage.setItem("octolink.plotXZoom", String(plotXZoom)); }, [plotXZoom]);
-  const [plotXPan, setPlotXPan] = useState(1); // kept for compat, not used in UI
-
-  // ── Classic Plot Source Mode ─────────────────────────────────────────────
-  const [classicPlotSourceMode, setClassicPlotSourceMode] = useState<ClassicPlotSourceMode>(() => {
-    const saved = localStorage.getItem("octolink.classicPlotSourceMode");
-    return saved === "stream" || saved === "mixed" ? saved : "gdb";
-  });
-  useEffect(() => { localStorage.setItem("octolink.classicPlotSourceMode", classicPlotSourceMode); }, [classicPlotSourceMode]);
-
-  // ── Cursor measurement (PID tuning) ─────────────────────────────────────
-  const [cursorA, setCursorA] = useState<{ t: number; y: number } | null>(null);
-  const [cursorB, setCursorB] = useState<{ t: number; y: number } | null>(null);
-  const [cursorPhase, setCursorPhase] = useState<"none" | "a" | "b">("none");
-  const [freezeViewport, setFreezeViewport] = useState(false);
+  // ── Plot display config (extracted to src/app/usePlotDisplayConfig.ts) ──
+  const {
+    chartYZoom, setChartYZoom,
+    plotYScaleMode, setPlotYScaleMode,
+    plotXMode, setPlotXMode,
+    plotXZoom, setPlotXZoom,
+    plotXPan, setPlotXPan,
+    classicPlotSourceMode, setClassicPlotSourceMode,
+    cursorA, setCursorA,
+    cursorB, setCursorB,
+    cursorPhase, setCursorPhase,
+    freezeViewport, setFreezeViewport,
+    chartWindowSec, setChartWindowSec,
+    autoScaleY, setAutoScaleY,
+    chartMaxPoints, setChartMaxPoints,
+  } = usePlotDisplayConfig();
 
   // ── Toast notification system ────────────────────────────────────────────
-  const [toasts, setToasts] = useState<AppToast[]>([]);
-  const toastCounterRef = useRef(0);
-  function pushToast(type: AppToast["type"], title: string, message?: string, timeoutMs?: number) {
-    const id = `toast-${++toastCounterRef.current}-${Date.now()}`;
-    const defaults: Record<AppToast["type"], number> = { info: 4500, success: 4000, warning: 6000, error: 8000 };
-    const toast: AppToast = { id, type, title, message, createdAt: Date.now(), timeoutMs: timeoutMs ?? defaults[type] };
-    setToasts((prev) => [...prev.slice(-3), toast]);
-    setTimeout(() => dismissToast(id), toast.timeoutMs);
-    return id;
-  }
-  function dismissToast(id: string) { setToasts((prev) => prev.filter((t) => t.id !== id)); }
+  const { toasts, pushToast, dismissToast } = useToastStack();
 
-  // ── Developer Tools modal ────────────────────────────────────────────────
-  const [devToolsOpen, setDevToolsOpen] = useState(false);
-  useEffect(() => {
-    if (!devToolsOpen) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setDevToolsOpen(false); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [devToolsOpen]);
+  // ── Device / toolchain / OpenOCD config (extracted to src/app/useDeviceConfigState.ts) ──
+  const {
+    gdbExePath, setGdbExePath,
+    toolchainBinDir, setToolchainBinDir,
+    deviceProfile, setDeviceProfile,
+    ocdMode, setOcdMode,
+    ocdExePath, setOcdExePath,
+    ocdScriptsDir, setOcdScriptsDir,
+    ocdCfgFile, setOcdCfgFile,
+    ocdExtraCommands, setOcdExtraCommands,
+    disableTelnetTcl, setDisableTelnetTcl,
+    interfaceCfg, setInterfaceCfg,
+    targetCfg, setTargetCfg,
+    adapterSpeed, setAdapterSpeed,
+    handleDeviceProfileSelect,
+  } = useDeviceConfigState();
 
-  // ── Toolchain paths ──────────────────────────────────────────────────────
-  const [gdbExePath, setGdbExePath] = useState(() => localStorage.getItem("octolink.gdbExePath") || "arm-none-eabi-gdb");
-  const [toolchainBinDir, setToolchainBinDir] = useState(() => localStorage.getItem("octolink.toolchainBinDir") || "");
-  useEffect(() => { localStorage.setItem("octolink.gdbExePath", gdbExePath); }, [gdbExePath]);
-  useEffect(() => { localStorage.setItem("octolink.toolchainBinDir", toolchainBinDir); }, [toolchainBinDir]);
-  useEffect(() => { localStorage.setItem("octolink.deviceProfile", deviceProfile); }, [deviceProfile]);
 
-  // ── Offline toolchain path resolution ──────────────────────────────
-  function isExplicitToolPath(p: string): boolean { const s = p.trim(); if (!s) return false; if (s.includes("\\") || s.includes("/")) return true; if (/^[A-Za-z]:/.test(s)) return true; return false; }
-  function joinToolPath(dir: string, exeName: string): string { const d = dir.trim(); if (!d) return exeName; const sep = d.includes("\\") ? "\\" : "/"; return `${d.replace(/[\\/]+$/, "")}${sep}${exeName}`; }
-  function platformExeName(base: string): string { const isWin = typeof navigator !== "undefined" && /win/i.test(navigator.platform || navigator.userAgent || ""); if (isWin && !base.endsWith(".exe")) return `${base}.exe`; return base; }
-  function resolveOfflineGdbPath(): string | null {
-    const gdb = gdbExePath.trim();
-    if (gdb && isExplicitToolPath(gdb)) return gdb;
-    if (toolchainBinDir.trim()) return joinToolPath(toolchainBinDir, platformExeName("arm-none-eabi-gdb"));
-    return gdb || "arm-none-eabi-gdb";
-  }
-  function resolveOfflineNmPath(): string | null {
-    if (toolchainBinDir.trim()) return joinToolPath(toolchainBinDir, platformExeName("arm-none-eabi-nm"));
-    const gdb = gdbExePath.trim();
-    if (gdb && isExplicitToolPath(gdb)) {
-      const idx = Math.max(gdb.lastIndexOf("\\"), gdb.lastIndexOf("/"));
-      if (idx >= 0) return `${gdb.slice(0, idx + 1)}${platformExeName("arm-none-eabi-nm")}`;
-    }
-    return "arm-none-eabi-nm";
-  }
 
-  // ── File picker helpers ──────────────────────────────────────────────────
-  async function pickFile(setter: (v: string) => void, filters?: { name: string; extensions: string[] }[]) {
-    try {
-      const result = await open({ multiple: false, filters }) as string | string[] | null;
-      if (typeof result === "string") setter(result);
-      else if (Array.isArray(result) && result.length > 0) setter(result[0]);
-    } catch { /* user cancelled */ }
-  }
-  async function pickDirectory(setter: (v: string) => void) {
-    try {
-      const result = await open({ directory: true }) as string | null;
-      if (typeof result === "string") setter(result);
-    } catch { /* user cancelled */ }
-  }
+  // ── Watch state (extracted to src/app/useWatchState.ts) ──────────────────
+  const {
+    watchVars, setWatchVars,
+    watchWriteDrafts, setWatchWriteDrafts,
+    watchWriteStatus, setWatchWriteStatus,
+    watchInput, setWatchInput,
+    valueType, setValueType,
+    watchRunning, setWatchRunning,
+    watchInterval, setWatchInterval,
+    watchError, setWatchError,
+    watchMode, setWatchMode,
+    watchPollInfo, setWatchPollInfo,
+    lastPollStatus, setLastPollStatus,
+    lastPollElapsed, setLastPollElapsed,
+    displayMapRef,
+    watchFilter, setWatchFilter,
+    recentWatchExpressions, setRecentWatchExpressions,
+    selectedWatchId, setSelectedWatchId,
+    watchSessionId, setWatchSessionId,
+    watchSessionIdRef,
+  } = useWatchState();
 
-  // ── OpenOCD config ──────────────────────────────────────────────────────
-  const [ocdMode, setOcdMode] = useState<"custom" | "split">(() => {
-    return (localStorage.getItem("octolink.ocdMode") as "custom" | "split") || "custom";
+  const { recentAddedExpressions, setRecentAddedExpressions, addToRecentAdded } = useRecentAddedExpressions();
+
+  // ── Chart / History state (extracted to src/app/useChartState.ts) ────────
+  const {
+    watchHistoryRef,
+    chartVisibleIds, setChartVisibleIds,
+    plotChannelConfig, setPlotChannelConfig,
+    chartVersion, setChartVersion,
+  } = useChartState(appTheme);
+
+  // ── Dashboard Canvas state (extracted to src/app/useDashboardState.ts) ──
+  const {
+    dashboardMode, setDashboardMode,
+    dashboardCanvas, setDashboardCanvas,
+    selectedWidgetId, setSelectedWidgetId,
+    currentDashboardPath, setCurrentDashboardPath,
+    dashboardDirty, setDashboardDirty,
+  } = useDashboardState();
+
+  // ── Dashboard editor (undo/redo, selection, arrange, clipboard) ──
+  const {
+    dashboardCanvasRef, dashboardUndoStack, setDashboardUndoStack, dashboardRedoStack, setDashboardRedoStack,
+    commitCanvasChange, undoCanvasChange, redoCanvasChange, commitUpdateWidgetLayout,
+    updateDashboardWidget, deleteDashboardWidget, updateWidgetLayout, duplicateDashboardWidget,
+    widgetClipboard, copySelectedWidgets, pasteWidgets,
+    selectedWidgetIds, setSelectedWidgetIds,
+    clearWidgetSelection, setSingleWidgetSelection, setMultiWidgetSelection, toggleWidgetSelection,
+    isWidgetSelected, isPrimaryWidget, selectAllWidgets,
+    marqueeSelection, beginCanvasMarquee,
+    dashboardContextMenu, closeContextMenu,
+    onDashboardWidgetContext, onCanvasContext,
+    alignSelected, equalizeSelected, distributeSelected, tidyArrangeSelected,
+    deleteSelectedWidgets, duplicateSelectedWidgets,
+  } = useDashboardEditor({
+    dashboardCanvas, setDashboardCanvas, selectedWidgetId, setSelectedWidgetId,
+    setDashboardDirty, setProfileMessage, language,
   });
-  const [ocdExePath, setOcdExePath] = useState(() => {
-    return localStorage.getItem("octolink.ocdExePath") || String.raw`D:\application_restore\openocd\openocd-20260302\OpenOCD-20260302-0.12.0\bin\openocd.exe`;
-  });
-  const [ocdScriptsDir, setOcdScriptsDir] = useState(() => {
-    return localStorage.getItem("octolink.ocdScriptsDir") || String.raw`D:\application_restore\openocd\openocd-20260302\OpenOCD-20260302-0.12.0\share\openocd\scripts`;
-  });
-  const [ocdCfgFile, setOcdCfgFile] = useState(() => {
-    return localStorage.getItem("octolink.ocdCfgFile") || String.raw`D:\User\Project\CLION+CUBEMX\cfj\rm_dap_wireless.cfg`;
-  });
-  const [ocdExtraCommands, setOcdExtraCommands] = useState("");
-  const [disableTelnetTcl, setDisableTelnetTcl] = useState(true);
-  useEffect(() => { localStorage.setItem("octolink.ocdExePath", ocdExePath); }, [ocdExePath]);
-  useEffect(() => { localStorage.setItem("octolink.ocdScriptsDir", ocdScriptsDir); }, [ocdScriptsDir]);
-  useEffect(() => { localStorage.setItem("octolink.ocdCfgFile", ocdCfgFile); }, [ocdCfgFile]);
-  useEffect(() => { localStorage.setItem("octolink.ocdMode", ocdMode); }, [ocdMode]);
-  const [interfaceCfg, setInterfaceCfg] = useState("cmsis-dap.cfg");
-  const [targetCfg, setTargetCfg] = useState("stm32h7x.cfg");
-  const [adapterSpeed, setAdapterSpeed] = useState("10000");
-  const [, setPresets] = useState<OpenOcdPreset[]>([]);
 
-  // ── OpenOCD state ───────────────────────────────────────────────────────
-  const [ocdStatus, setOcdStatus] = useState<OpenOcdStatus>({
-    running: false, pid: null,
-    gdb_port_occupied: false, telnet_port_occupied: false, tcl_port_occupied: false,
-    gdb_server_ready: false, telnet_server_ready: false, tcl_server_ready: false,
-    target_ready: false, target_info: null, last_error: null, last_exit_code: null,
-    message: "OpenOCD is not running",
-  });
-  const [ocdLoading, setOcdLoading] = useState(false);
-  const [ocdError, setOcdError] = useState("");
-  const [ocdLogs, setOcdLogs] = useState<string[]>([]);
-  const ocdLogEndRef = useRef<HTMLDivElement>(null);
-
-  // ── GDB state ───────────────────────────────────────────────────────────
-  const [elfPath, setElfPath] = useState(() => {
-    return localStorage.getItem("octolink.elfPath") ?? DEFAULT_ELF_PATH;
-  });
-  useEffect(() => { elfPathRef.current = elfPath; }, [elfPath]);
-  const [gdbStatus, setGdbStatus] = useState<GdbStatus>({
-    running: false, pid: null, elf_path: null,
-    connected_to_target: false, target_state: "unknown",
-    last_stop_reason: null, last_exit_code: null,
-    message: "GDB is not running",
-  });
-  const [gdbLoading, setGdbLoading] = useState(false);
-  const [gdbError, setGdbError] = useState("");
-  const [gdbLogs, setGdbLogs] = useState<string[]>([]);
-  const gdbLogEndRef = useRef<HTMLDivElement>(null);
-
-  // ── Watch state ─────────────────────────────────────────────────────────
-  const [watchVars, setWatchVars] = useState<WatchVariable[]>([]);
-  const [watchInput, setWatchInput] = useState("uwTick");
-  const [valueType, setValueType] = useState<WatchVariable["value_type"] | "auto">("auto");
-  const [watchRunning, setWatchRunning] = useState(false);
-  const [watchInterval, setWatchInterval] = useState(500);
-  const [watchError, setWatchError] = useState("");
-  const [watchMode, setWatchMode] = useState<WatchMode>("gdb_display_poll");
-  const [watchPollInfo, setWatchPollInfo] = useState<{
-    targetBefore: string; targetAfter: string; resumed: boolean;
-    warning: string | null; error: string | null; steps: string[];
-  } | null>(null);
-  const [lastPollStatus, setLastPollStatus] = useState("");
-  const [lastPollElapsed, setLastPollElapsed] = useState<number | null>(null);
-  const pollingRef = useRef(false);
-  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const displayMapRef = useRef<DisplayWatchItem[]>([]);
-
-  // ── Watch filter state ───────────────────────────────────────────────────
-  const [watchFilter, setWatchFilter] = useState("");
-
-  // ── Symbol Browser state ─────────────────────────────────────────────────
-  const [symbolBrowserOpen, setSymbolBrowserOpen] = useState(false);
-  const [symbols, setSymbols] = useState<ElfSymbol[]>([]);
-  const [symbolsLoading, setSymbolsLoading] = useState(false);
-  const [symbolsError, setSymbolsError] = useState("");
-  const [symbolSearch, setSymbolSearch] = useState("");
-  const [includeFunctions, setIncludeFunctions] = useState(false);
-  const [symbolTypeFilter, setSymbolTypeFilter] = useState<"all" | "variables" | "functions">("variables");
-  const [symbolTypeCache, setSymbolTypeCache] = useState<Record<string, GdbTypeInfo>>({});
-  const [symbolTypeLoading, setSymbolTypeLoading] = useState<Record<string, boolean>>({});
-  const [recentWatchExpressions, setRecentWatchExpressions] = useState<string[]>(() => {
-    try { return JSON.parse(localStorage.getItem("octolink.recentWatchExpressions") || "[]"); } catch { return []; }
-  });
-  useEffect(() => { localStorage.setItem("octolink.recentWatchExpressions", JSON.stringify(recentWatchExpressions)); }, [recentWatchExpressions]);
-
-  const [recentAddedExpressions, setRecentAddedExpressions] = useState<string[]>(() => {
-    try { return JSON.parse(localStorage.getItem("octolink.recentAddedExpressions") || "[]"); } catch { return []; }
-  });
-  useEffect(() => { localStorage.setItem("octolink.recentAddedExpressions", JSON.stringify(recentAddedExpressions)); }, [recentAddedExpressions]);
-
-  function addToRecentAdded(expr: string) {
-    setRecentAddedExpressions((prev) => {
-      const filtered = prev.filter((e) => e !== expr);
-      return [expr, ...filtered].slice(0, 20);
-    });
-  }
-
-  // ── Dashboard Canvas state ─────────────────────────────────────────────
-  const [dashboardMode, setDashboardMode] = useState<"classic" | "dashboard">(() => {
-    const saved = localStorage.getItem("octolink.dashboardMode");
-    return saved === "classic" || saved === "dashboard" ? saved : "dashboard";
-  });
-  useEffect(() => { localStorage.setItem("octolink.dashboardMode", dashboardMode); }, [dashboardMode]);
-  const [dashboardCanvas, setDashboardCanvas] = useState<DashboardCanvas>(() => createDefaultDashboard());
-  const [selectedWidgetId, setSelectedWidgetId] = useState<string | null>(null);
-  const [currentDashboardPath, setCurrentDashboardPath] = useState<string | null>(null);
-  const [dashboardDirty, setDashboardDirty] = useState(false);
-
-  // ── Workspace state ────────────────────────────────────────────────────
-  const [workspaceName, setWorkspaceName] = useState(() => localStorage.getItem("octolink.workspaceName") || "Untitled Workspace");
-  useEffect(() => { localStorage.setItem("octolink.workspaceName", workspaceName); }, [workspaceName]);
-  const [currentWorkspacePath, setCurrentWorkspacePath] = useState<string|null>(() => localStorage.getItem("octolink.currentWorkspacePath") || null);
+  // ── Workspace state (workspaceDirty kept here to avoid circular dep with useSerialHandlers) ──
   const [workspaceDirty, setWorkspaceDirty] = useState(false);
-  const [recentWorkspaces, setRecentWorkspaces] = useState<Array<{path:string;name:string;updatedAt:string}>>(() => { try { return JSON.parse(localStorage.getItem("octolink.recentWorkspaces")||"[]"); } catch { return []; } });
-  function buildWorkspaceFromState(): OctoLinkWorkspace { return { kind:"octolink.workspace",schemaVersion:1,name:workspaceName,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),paths:{elfPath,gdbExePath,toolchainBinDir,openocdExePath:ocdExePath,openocdScriptsDir:ocdScriptsDir},openocd:{mode:ocdMode,cfgFile:ocdCfgFile,interfaceCfg,targetCfg,adapterSpeed,extraCommands:ocdExtraCommands,disableTelnetTcl,deviceProfile},watch:{mode:watchMode,intervalMs:watchInterval,variables:watchVars.map(v=>({expression:v.expression,valueType:v.value_type,enabled:v.enabled,plotVisible:chartVisibleIds[v.id]===true,color:plotChannelConfig[v.id]?.color,lineWidth:plotChannelConfig[v.id]?.lineWidth,yMode:plotChannelConfig[v.id]?.yMode,yMin:plotChannelConfig[v.id]?.yMin,yMax:plotChannelConfig[v.id]?.yMax,yScale:plotChannelConfig[v.id]?.yScale}))},plot:{windowSec:chartWindowSec,yZoom:chartYZoom,autoScaleY,yScaleMode:plotYScaleMode,xMode:plotXMode,xZoom:plotXZoom,xPan:plotXPan},dashboard:dashboardCanvas,stream:{serial:{portName:serialPortName,baudRate:serialBaudRate,dataBits:serialDataBits,stopBits:serialStopBits,parity:serialParity,flowControl:serialFlowControl,decoderMode:serialDecoderMode,terminalViewMode:serialTerminalViewMode,appendNewline:serialAppendNewline},variables:Object.values(streamLatestRef.current).map(sv=>({key:sv.key,varId:sv.varId,name:sv.name,displayName:sv.displayName,valueType:sv.valueType,unit:sv.unit,shape:sv.shape}))},symbols:{elfPath,loadSource:symbolLoadSource,loadMessage:symbolLoadMessage,cacheStats:symbolCacheStats,variables:symbolCacheRef.current?.variables,sourceFiles:symbolCacheRef.current?.sourceFiles,typeInfoByExpression:symbolCacheRef.current?.typeInfoByExpression,expandedByExpression:symbolCacheRef.current?.expandedByExpression,ui:{selectedSourceFile,variableSearch,expandedVariableIds,selectedVariableNodeId,collapsedVariableFileGroups,collapsedSourceDirs,symbolSearch,includeFunctions,symbolTypeFilter},recent:{recentWatchExpressions,recentAddedExpressions}},ui:{language,showLogs,logTab,activeLeftTab,dashboardMode,leftPanelWidth:workspaceLayout.leftWidth,rightPanelWidth:workspaceLayout.rightWidth,consoleHeight:workspaceLayout.consoleHeight} }; }
-  async function writeWorkspaceToPath(path:string,ws:OctoLinkWorkspace){await invoke("write_text_file",{path,contents:JSON.stringify(ws,null,2)});setWorkspaceDirty(false);addRecentWorkspace(path,ws.name);}
-  function createDefaultWorkspace():OctoLinkWorkspace{return{kind:"octolink.workspace",schemaVersion:1,name:"Untitled Workspace",createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),paths:{elfPath:"",gdbExePath:"",toolchainBinDir:"",openocdExePath:"",openocdScriptsDir:""},openocd:{mode:"split",cfgFile:"",interfaceCfg:"cmsis-dap.cfg",targetCfg:"stm32h7x.cfg",adapterSpeed:"10000",extraCommands:"",disableTelnetTcl:false,deviceProfile:"stm32h743"},watch:{mode:"gdb_display_poll",intervalMs:500,variables:[]},plot:{windowSec:10,yZoom:1,autoScaleY:true,yScaleMode:"stacked",xMode:"auto_fit",xZoom:1},dashboard:createDefaultDashboard(),ui:{language:"zh",showLogs:true,logTab:"gdb"}};}
-  async function saveWorkspace(){if(!currentWorkspacePath){await saveWorkspaceAs();return;}const ws=buildWorkspaceFromState();await writeWorkspaceToPath(currentWorkspacePath,ws);setProfileMessage({type:"success",text:language==="zh"?"工作区已保存":"Workspace saved"});pushToast("success",language==="zh"?"工作区已保存":"Workspace saved",ws.name);}
-  async function saveWorkspaceAs(){try{const ws=buildWorkspaceFromState();const dn=`${sanitizeFileName(ws.name)}.octolink.json`;const sp=await save({title:language==="zh"?"工作区另存为":"Save Workspace As",defaultPath:dn,filters:[{name:"OctoLink Workspace",extensions:["octolink.json"]}]})as string|null;if(!sp)return;await writeWorkspaceToPath(sp,ws);setCurrentWorkspacePath(sp);localStorage.setItem("octolink.currentWorkspacePath",sp);setProfileMessage({type:"success",text:language==="zh"?"工作区已保存":"Workspace saved"});}catch(e){setProfileMessage({type:"error",text:String(e)});}}
-  async function openWorkspace(){try{const sp=await open({title:language==="zh"?"打开工作区":"Open Workspace",filters:[{name:"OctoLink Workspace",extensions:["octolink.json","json"]}]})as string|null;if(!sp)return;const text=await invoke<string>("read_text_file",{path:sp});const parsed=JSON.parse(text);if(parsed?.kind==="octolink.workspace"){applyingWorkspaceRef.current=true;const ws=parsed as OctoLinkWorkspace;setWorkspaceName(ws.name||"Imported");if(ws.paths){setElfPath(ws.paths.elfPath||"");setGdbExePath(ws.paths.gdbExePath||"");setToolchainBinDir(ws.paths.toolchainBinDir||"");setOcdExePath(ws.paths.openocdExePath||"");setOcdScriptsDir(ws.paths.openocdScriptsDir||"");}if(ws.openocd){const o=ws.openocd;setOcdMode((o.mode as "custom"|"split")||"split");setOcdCfgFile(o.cfgFile||"");setInterfaceCfg(o.interfaceCfg||"cmsis-dap.cfg");setTargetCfg(o.targetCfg||"stm32h7x.cfg");setAdapterSpeed(o.adapterSpeed||"10000");setOcdExtraCommands(o.extraCommands||"");setDisableTelnetTcl(o.disableTelnetTcl||false);setDeviceProfile(o.deviceProfile||"");}if(ws.watch){setWatchMode(ws.watch.mode as WatchMode||"gdb_display_poll");setWatchInterval(ws.watch.intervalMs||500);if(ws.watch.variables&&ws.watch.variables.length>0){const newVars:WatchVariable[]=[];const newVis:Record<string,boolean>={};const newConf:Record<string,PlotChannelConfig>={};ws.watch.variables.forEach((vw:any,i:number)=>{const nid=Date.now().toString(36)+Math.random().toString(36).slice(2,6)+i;newVars.push({id:nid,expression:vw.expression,value_type:(vw.valueType as WatchVariable["value_type"])||"u32",enabled:vw.enabled!==false,success_count:0,error_count:0});newVis[nid]=vw.plotVisible!==false;newConf[nid]={visible:vw.plotVisible!==false,color:vw.color||CHART_COLORS[i%CHART_COLORS.length],lineWidth:vw.lineWidth||1.5,yMode:vw.yMode||"auto",yMin:vw.yMin,yMax:vw.yMax,yScale:vw.yScale||1};});setWatchVars(newVars);setChartVisibleIds(newVis);setPlotChannelConfig(newConf);}}if(ws.plot){setChartWindowSec(ws.plot.windowSec||10);setChartYZoom(ws.plot.yZoom||1);setAutoScaleY(ws.plot.autoScaleY!==false);if(ws.plot.yScaleMode)setPlotYScaleMode(ws.plot.yScaleMode as PlotYScaleMode);if(ws.plot.xMode)setPlotXMode(ws.plot.xMode as PlotXMode);if(typeof ws.plot.xZoom==="number")setPlotXZoom(ws.plot.xZoom);setChartVersion(v=>v+1);}if(ws.dashboard){setDashboardCanvas(ws.dashboard);setDashboardUndoStack([]);setDashboardRedoStack([]);}if(ws.ui){if(ws.ui.language)setLanguage(ws.ui.language);if(typeof ws.ui.showLogs==="boolean")setShowLogs(ws.ui.showLogs);if(ws.ui.logTab)setLogTab(ws.ui.logTab as "gdb"|"openocd");if(ws.ui.activeLeftTab)setActiveLeftTab(coerceLeftTab(ws.ui.activeLeftTab));if(ws.ui.dashboardMode)setDashboardMode(ws.ui.dashboardMode as "classic"|"dashboard");if(typeof ws.ui.leftPanelWidth==="number"&&typeof ws.ui.rightPanelWidth==="number"&&typeof ws.ui.consoleHeight==="number"){setWorkspaceLayout({leftWidth:ws.ui.leftPanelWidth,rightWidth:ws.ui.rightPanelWidth,consoleHeight:ws.ui.consoleHeight});}}if(ws.symbols){const sy=ws.symbols;if(sy.loadSource)setSymbolLoadSource(sy.loadSource as SymbolLoadSource);if(sy.loadMessage)setSymbolLoadMessage(sy.loadMessage);if(sy.cacheStats)setSymbolCacheStats(sy.cacheStats);if(sy.variables||sy.sourceFiles||sy.typeInfoByExpression||sy.expandedByExpression){symbolCacheRef.current={kind:"octolink.symbol-cache",schemaVersion:1,elfPath:sy.elfPath||ws.paths?.elfPath||"",elfFingerprint:{size:0,modifiedMs:0},createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),source:"workspace",variables:sy.variables||[],sourceFiles:sy.sourceFiles||[],typeInfoByExpression:sy.typeInfoByExpression,expandedByExpression:sy.expandedByExpression};if(sy.variables)setSymbolCacheStats(prev=>({...prev,variables:sy.variables!.length}));if(sy.typeInfoByExpression)setSymbolCacheStats(prev=>({...prev,typeInfo:Object.keys(sy.typeInfoByExpression!).length}));if(sy.expandedByExpression)setSymbolCacheStats(prev=>({...prev,expanded:Object.keys(sy.expandedByExpression!).length}));}if(sy.typeInfoByExpression)setSymbolTypeCache(sy.typeInfoByExpression);if(sy.ui){resetVariablePickerViewState();if(sy.ui.expandedVariableIds)setExpandedVariableIds(sy.ui.expandedVariableIds);if(sy.ui.selectedVariableNodeId!==undefined)setSelectedVariableNodeId(sy.ui.selectedVariableNodeId);if(typeof sy.ui.symbolSearch==="string")setSymbolSearch(sy.ui.symbolSearch);if(typeof sy.ui.includeFunctions==="boolean")setIncludeFunctions(sy.ui.includeFunctions);if(sy.ui.symbolTypeFilter)setSymbolTypeFilter(sy.ui.symbolTypeFilter);}if(sy.recent){if(sy.recent.recentWatchExpressions)setRecentWatchExpressions(sy.recent.recentWatchExpressions);if(sy.recent.recentAddedExpressions)setRecentAddedExpressions(sy.recent.recentAddedExpressions);}}if(ws.stream){if(ws.stream.serial){const s=ws.stream.serial;if(s.portName)setSerialPortName(s.portName);if(s.baudRate)setSerialBaudRate(s.baudRate);if(s.dataBits)setSerialDataBits(s.dataBits);if(s.stopBits)setSerialStopBits(s.stopBits);if(s.parity)setSerialParity(s.parity);if(s.flowControl)setSerialFlowControl(s.flowControl);if(s.decoderMode)setSerialDecoderMode(s.decoderMode);if(s.terminalViewMode)setSerialTerminalViewMode(s.terminalViewMode);if(s.appendNewline)setSerialAppendNewline(s.appendNewline);}if(ws.stream.variables){const restored:Record<string,StreamVariable>={};ws.stream.variables.forEach(v=>{restored[v.key]={key:v.key,varId:v.varId,name:v.name,displayName:v.displayName??v.name,valueType:v.valueType||"float",source:"serial",unit:v.unit,shape:v.shape,lastRaw:null,lastValue:null,lastDisplayValue:"—",lastUpdateMs:null,sampleCount:0};});streamLatestRef.current=restored;setStreamVariables(restored);}}setCurrentWorkspacePath(sp);localStorage.setItem("octolink.currentWorkspacePath",sp);setWorkspaceDirty(false);setDashboardUndoStack([]);setDashboardRedoStack([]);setSelectedWidgetId(null);setSelectedWidgetIds([]);addRecentWorkspace(sp,ws.name||"Imported");workspaceLoadedRef.current=true;applyingWorkspaceRef.current=false;setProfileMessage({type:"success",text:language==="zh"?"工作区已加载":"Workspace loaded"});pushToast("success",language==="zh"?"工作区已加载":"Workspace loaded",ws.name||"");}else if(parsed?.kind==="octolink.dashboard"){setDashboardCanvas(parsed as DashboardCanvas);setWorkspaceDirty(true);setProfileMessage({type:"info",text:language==="zh"?"已导入旧仪表盘，请另存为工作区":"Legacy dashboard imported. Save as Workspace."});}else{setProfileMessage({type:"error",text:"Unknown file format"});}}catch(e){setProfileMessage({type:"error",text:String(e)});}}
-  function newWorkspace(){const ws=createDefaultWorkspace();setWorkspaceName(ws.name);setCurrentWorkspacePath(null);localStorage.removeItem("octolink.currentWorkspacePath");localStorage.removeItem("octolink.lastWorkspaceSnapshot");workspaceLoadedRef.current=false;setWorkspaceDirty(false);setElfPath("");setGdbExePath("");setToolchainBinDir("");setOcdExePath("");setOcdScriptsDir("");setOcdMode("split");setWatchVars([]);watchHistoryRef.current={};setChartVersion(v=>v+1);setDashboardCanvas(createDefaultDashboard());setDashboardUndoStack([]);setDashboardRedoStack([]);setSelectedWidgetId(null);setSelectedWidgetIds([]);}
-  function addRecentWorkspace(path:string,name:string){const rw={path,name,updatedAt:new Date().toISOString()};setRecentWorkspaces(prev=>{const filtered=prev.filter(r=>r.path!==path);const next=[rw,...filtered].slice(0,10);localStorage.setItem("octolink.recentWorkspaces",JSON.stringify(next));return next;});}
-
-  // ── Workspace rename ────────────────────────────────────────────────
-  const [workspaceRenameOpen, setWorkspaceRenameOpen] = useState(false);
-  const [workspaceRenameDraft, setWorkspaceRenameDraft] = useState("");
-  function openRenameWorkspaceDialog() { setWorkspaceRenameDraft(workspaceName || ""); setWorkspaceRenameOpen(true); }
-  useEffect(() => {
-    if (!workspaceRenameOpen) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setWorkspaceRenameOpen(false); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [workspaceRenameOpen]);
-  function applyWorkspaceRename() {
-    const name = workspaceRenameDraft.trim();
-    if (!name) { setProfileMessage({ type: "error", text: language === "zh" ? "工作区名称不能为空" : "Workspace name cannot be empty" }); return; }
-    setWorkspaceName(name);
-    localStorage.setItem("octolink.workspaceName", name);
-    setWorkspaceDirty(true);
-    if (currentWorkspacePath) addRecentWorkspace(currentWorkspacePath, name);
-    setWorkspaceRenameOpen(false);
-    setProfileMessage({ type: "success", text: language === "zh" ? "工作区已重命名" : "Workspace renamed" });
-  }
 
   const watchVarsRef=useRef(watchVars);useEffect(()=>{watchVarsRef.current=watchVars;},[watchVars]);
 
-  // ── Config cache: auto-save workspace snapshot to localStorage ──
+  // ── Left Tab Rail (extracted to src/app/useLogUiState.ts) ─────────────
+  const {
+    showLogs, setShowLogs,
+    logTab, setLogTab,
+    autoScrollLogs, setAutoScrollLogs,
+    showVerboseLogs, setShowVerboseLogs,
+    activeLeftTab, setActiveLeftTab,
+  } = useLogUiState();
 
-  // ── Startup bootstrap: workspace file > snapshot > profile ──────────────
-  useEffect(() => {
-    void (async () => {
-      // 1. Try loading the last workspace file
-      const savedPath = localStorage.getItem("octolink.currentWorkspacePath");
-      if (savedPath) {
-        try {
-          const contents = await invoke<string>("read_text_file", { path: savedPath });
-          const parsed = JSON.parse(contents);
-          if (parsed?.kind === "octolink.workspace") {
-            const ws = parsed as OctoLinkWorkspace;
-            applyingWorkspaceRef.current = true;
-            if (ws.paths) { setElfPath(ws.paths.elfPath||""); setGdbExePath(ws.paths.gdbExePath||""); setToolchainBinDir(ws.paths.toolchainBinDir||""); setOcdExePath(ws.paths.openocdExePath||""); setOcdScriptsDir(ws.paths.openocdScriptsDir||""); }
-            if (ws.openocd) { const o=ws.openocd; setOcdMode((o.mode as "custom"|"split")||"split"); setOcdCfgFile(o.cfgFile||""); setInterfaceCfg(o.interfaceCfg||"cmsis-dap.cfg"); setTargetCfg(o.targetCfg||"stm32h7x.cfg"); setAdapterSpeed(o.adapterSpeed||"10000"); setOcdExtraCommands(o.extraCommands||""); setDisableTelnetTcl(o.disableTelnetTcl||false); setDeviceProfile(o.deviceProfile||""); }
-            if (ws.watch) { setWatchMode(ws.watch.mode as WatchMode||"gdb_display_poll"); setWatchInterval(ws.watch.intervalMs||500); if(ws.watch.variables&&ws.watch.variables.length>0){const nv:WatchVariable[]=[];const nvis:Record<string,boolean>={};const nconf:Record<string,PlotChannelConfig>={};ws.watch.variables.forEach((vw:any,i:number)=>{const nid=Date.now().toString(36)+Math.random().toString(36).slice(2,6)+i;nv.push({id:nid,expression:vw.expression,value_type:(vw.valueType as WatchVariable["value_type"])||"u32",enabled:vw.enabled!==false,success_count:0,error_count:0});nvis[nid]=vw.plotVisible!==false;nconf[nid]={visible:vw.plotVisible!==false,color:vw.color||CHART_COLORS[i%CHART_COLORS.length],lineWidth:vw.lineWidth||1.5,yMode:vw.yMode||"auto",yMin:vw.yMin,yMax:vw.yMax,yScale:vw.yScale||1};});setWatchVars(nv);setChartVisibleIds(nvis);setPlotChannelConfig(nconf);} }
-            if (ws.plot) { setChartWindowSec(ws.plot.windowSec||10); setChartYZoom(ws.plot.yZoom||1); setAutoScaleY(ws.plot.autoScaleY!==false); if(ws.plot.yScaleMode)setPlotYScaleMode(ws.plot.yScaleMode as PlotYScaleMode); if(ws.plot.xMode)setPlotXMode(ws.plot.xMode as PlotXMode); if(typeof ws.plot.xZoom==="number")setPlotXZoom(ws.plot.xZoom); if(typeof ws.plot.xPan==="number")setPlotXPan(ws.plot.xPan); setChartVersion((v)=>v+1); }
-            if (ws.dashboard) { setDashboardCanvas(ws.dashboard); }
-            if (ws.stream) { if(ws.stream.serial){const s=ws.stream.serial;if(s.portName)setSerialPortName(s.portName);if(s.baudRate)setSerialBaudRate(s.baudRate);if(s.dataBits)setSerialDataBits(s.dataBits);if(s.stopBits)setSerialStopBits(s.stopBits);if(s.parity)setSerialParity(s.parity);if(s.flowControl)setSerialFlowControl(s.flowControl);if(s.decoderMode)setSerialDecoderMode(s.decoderMode);if(s.terminalViewMode)setSerialTerminalViewMode(s.terminalViewMode);if(s.appendNewline)setSerialAppendNewline(s.appendNewline);} if(ws.stream.variables){const restored:Record<string,StreamVariable>={};ws.stream.variables.forEach(v=>{restored[v.key]={key:v.key,varId:v.varId,name:v.name,displayName:v.displayName??v.name,valueType:v.valueType||"float",source:"serial",unit:v.unit,shape:v.shape,lastRaw:null,lastValue:null,lastDisplayValue:"—",lastUpdateMs:null,sampleCount:0};});streamLatestRef.current=restored;setStreamVariables(restored);} }
-            if (ws.ui) { if(ws.ui.language)setLanguage(ws.ui.language); if(typeof ws.ui.showLogs==="boolean")setShowLogs(ws.ui.showLogs); if(ws.ui.logTab)setLogTab(ws.ui.logTab as "gdb"|"openocd"); if(ws.ui.activeLeftTab)setActiveLeftTab(coerceLeftTab(ws.ui.activeLeftTab)); if(ws.ui.dashboardMode)setDashboardMode(ws.ui.dashboardMode as "classic"|"dashboard"); if(typeof ws.ui.leftPanelWidth==="number"&&typeof ws.ui.rightPanelWidth==="number"&&typeof ws.ui.consoleHeight==="number"){setWorkspaceLayout({leftWidth:ws.ui.leftPanelWidth,rightWidth:ws.ui.rightPanelWidth,consoleHeight:ws.ui.consoleHeight});} }
-            if (ws.symbols) { const sy=ws.symbols; if(sy.loadSource)setSymbolLoadSource(sy.loadSource as SymbolLoadSource); if(sy.loadMessage)setSymbolLoadMessage(sy.loadMessage); if(sy.cacheStats)setSymbolCacheStats(sy.cacheStats); if(sy.variables||sy.sourceFiles||sy.typeInfoByExpression||sy.expandedByExpression){symbolCacheRef.current={kind:"octolink.symbol-cache",schemaVersion:1,elfPath:sy.elfPath||ws.paths?.elfPath||"",elfFingerprint:{size:0,modifiedMs:0},createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),source:"workspace",variables:sy.variables||[],sourceFiles:sy.sourceFiles||[],typeInfoByExpression:sy.typeInfoByExpression,expandedByExpression:sy.expandedByExpression};} if(sy.typeInfoByExpression)setSymbolTypeCache(sy.typeInfoByExpression); if(sy.ui){resetVariablePickerViewState();if(sy.ui.expandedVariableIds)setExpandedVariableIds(sy.ui.expandedVariableIds);if(sy.ui.selectedVariableNodeId!==undefined)setSelectedVariableNodeId(sy.ui.selectedVariableNodeId);if(typeof sy.ui.symbolSearch==="string")setSymbolSearch(sy.ui.symbolSearch);if(typeof sy.ui.includeFunctions==="boolean")setIncludeFunctions(sy.ui.includeFunctions);if(sy.ui.symbolTypeFilter)setSymbolTypeFilter(sy.ui.symbolTypeFilter);} if(sy.recent){if(sy.recent.recentWatchExpressions)setRecentWatchExpressions(sy.recent.recentWatchExpressions);if(sy.recent.recentAddedExpressions)setRecentAddedExpressions(sy.recent.recentAddedExpressions);} }
-            if (ws.name) setWorkspaceName(ws.name);
-            workspaceLoadedRef.current = true;
-            applyingWorkspaceRef.current = false;
-            setWorkspaceDirty(false);
-            setProfileMessage({ type: "success", text: language === "zh" ? `已自动加载工作区：${ws.name || savedPath}` : `Loaded workspace: ${ws.name || savedPath}` });
-            return;
-          }
-        } catch (e) {
-          console.warn("[workspace startup] failed to load workspace file", savedPath, e);
-          localStorage.removeItem("octolink.currentWorkspacePath");
-        }
-      }
+  // ── Dashboard file actions (extracted to src/app/useDashboardFileActions.ts) ──
+  const { newDashboard, saveDashboard, saveDashboardAs, openDashboard } = useDashboardFileActions({
+    language, currentDashboardPath, dashboardCanvasRef,
+    setDashboardCanvas, setCurrentDashboardPath, setDashboardDirty,
+    setSelectedWidgetId, setSelectedWidgetIds,
+    setDashboardUndoStack, setDashboardRedoStack,
+    setDashboardMode, setProfileMessage,
+  });
 
-      // 2. Fallback: try the localStorage snapshot
-      try {
-        const raw = localStorage.getItem("octolink.lastWorkspaceSnapshot");
-        if (!raw) return;
-        const { ws } = JSON.parse(raw) as { ws: OctoLinkWorkspace; path: string | null; updatedAt: string };
-        if (!ws || ws.kind !== "octolink.workspace") return;
-        applyingWorkspaceRef.current = true;
-        if (ws.paths) { setElfPath(ws.paths.elfPath||""); setGdbExePath(ws.paths.gdbExePath||""); setToolchainBinDir(ws.paths.toolchainBinDir||""); setOcdExePath(ws.paths.openocdExePath||""); setOcdScriptsDir(ws.paths.openocdScriptsDir||""); }
-        if (ws.openocd) { const o=ws.openocd; setOcdMode((o.mode as "custom"|"split")||"split"); setOcdCfgFile(o.cfgFile||""); setInterfaceCfg(o.interfaceCfg||"cmsis-dap.cfg"); setTargetCfg(o.targetCfg||"stm32h7x.cfg"); setAdapterSpeed(o.adapterSpeed||"10000"); setOcdExtraCommands(o.extraCommands||""); setDisableTelnetTcl(o.disableTelnetTcl||false); setDeviceProfile(o.deviceProfile||""); }
-        if (ws.watch) { setWatchMode(ws.watch.mode as WatchMode||"gdb_display_poll"); setWatchInterval(ws.watch.intervalMs||500); if(ws.watch.variables&&ws.watch.variables.length>0){const nv:WatchVariable[]=[];const nvis:Record<string,boolean>={};const nconf:Record<string,PlotChannelConfig>={};ws.watch.variables.forEach((vw:any,i:number)=>{const nid=Date.now().toString(36)+Math.random().toString(36).slice(2,6)+i;nv.push({id:nid,expression:vw.expression,value_type:(vw.valueType as WatchVariable["value_type"])||"u32",enabled:vw.enabled!==false,success_count:0,error_count:0});nvis[nid]=vw.plotVisible!==false;nconf[nid]={visible:vw.plotVisible!==false,color:vw.color||CHART_COLORS[i%CHART_COLORS.length],lineWidth:vw.lineWidth||1.5,yMode:vw.yMode||"auto",yMin:vw.yMin,yMax:vw.yMax,yScale:vw.yScale||1};});setWatchVars(nv);setChartVisibleIds(nvis);setPlotChannelConfig(nconf);} }
-        if (ws.plot) { setChartWindowSec(ws.plot.windowSec||10); setChartYZoom(ws.plot.yZoom||1); setAutoScaleY(ws.plot.autoScaleY!==false); if(ws.plot.yScaleMode)setPlotYScaleMode(ws.plot.yScaleMode as PlotYScaleMode); if(ws.plot.xMode)setPlotXMode(ws.plot.xMode as PlotXMode); if(typeof ws.plot.xZoom==="number")setPlotXZoom(ws.plot.xZoom); if(typeof ws.plot.xPan==="number")setPlotXPan(ws.plot.xPan); }
-        if (ws.dashboard) { setDashboardCanvas(ws.dashboard); }
-        if (ws.stream) { if(ws.stream.serial){const s=ws.stream.serial;if(s.portName)setSerialPortName(s.portName);if(s.baudRate)setSerialBaudRate(s.baudRate);if(s.dataBits)setSerialDataBits(s.dataBits);if(s.stopBits)setSerialStopBits(s.stopBits);if(s.parity)setSerialParity(s.parity);if(s.flowControl)setSerialFlowControl(s.flowControl);if(s.decoderMode)setSerialDecoderMode(s.decoderMode);if(s.terminalViewMode)setSerialTerminalViewMode(s.terminalViewMode);if(s.appendNewline)setSerialAppendNewline(s.appendNewline);} if(ws.stream.variables){const restored:Record<string,StreamVariable>={};ws.stream.variables.forEach(v=>{restored[v.key]={key:v.key,varId:v.varId,name:v.name,displayName:v.displayName??v.name,valueType:v.valueType||"float",source:"serial",unit:v.unit,shape:v.shape,lastRaw:null,lastValue:null,lastDisplayValue:"—",lastUpdateMs:null,sampleCount:0};});streamLatestRef.current=restored;setStreamVariables(restored);} }
-        if (ws.ui) { if(ws.ui.language)setLanguage(ws.ui.language); if(typeof ws.ui.showLogs==="boolean")setShowLogs(ws.ui.showLogs); if(ws.ui.logTab)setLogTab(ws.ui.logTab as "gdb"|"openocd"); if(ws.ui.activeLeftTab)setActiveLeftTab(coerceLeftTab(ws.ui.activeLeftTab)); if(ws.ui.dashboardMode)setDashboardMode(ws.ui.dashboardMode as "classic"|"dashboard"); if(typeof ws.ui.leftPanelWidth==="number"&&typeof ws.ui.rightPanelWidth==="number"&&typeof ws.ui.consoleHeight==="number"){setWorkspaceLayout({leftWidth:ws.ui.leftPanelWidth,rightWidth:ws.ui.rightPanelWidth,consoleHeight:ws.ui.consoleHeight});} }
-        if (ws.symbols) { const sy=ws.symbols; if(sy.loadSource)setSymbolLoadSource(sy.loadSource as SymbolLoadSource); if(sy.loadMessage)setSymbolLoadMessage(sy.loadMessage); if(sy.cacheStats)setSymbolCacheStats(sy.cacheStats); if(sy.variables||sy.sourceFiles||sy.typeInfoByExpression||sy.expandedByExpression){symbolCacheRef.current={kind:"octolink.symbol-cache",schemaVersion:1,elfPath:sy.elfPath||ws.paths?.elfPath||"",elfFingerprint:{size:0,modifiedMs:0},createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),source:"workspace",variables:sy.variables||[],sourceFiles:sy.sourceFiles||[],typeInfoByExpression:sy.typeInfoByExpression,expandedByExpression:sy.expandedByExpression};} if(sy.typeInfoByExpression)setSymbolTypeCache(sy.typeInfoByExpression); if(sy.ui){resetVariablePickerViewState();if(sy.ui.expandedVariableIds)setExpandedVariableIds(sy.ui.expandedVariableIds);if(sy.ui.selectedVariableNodeId!==undefined)setSelectedVariableNodeId(sy.ui.selectedVariableNodeId);if(typeof sy.ui.symbolSearch==="string")setSymbolSearch(sy.ui.symbolSearch);if(typeof sy.ui.includeFunctions==="boolean")setIncludeFunctions(sy.ui.includeFunctions);if(sy.ui.symbolTypeFilter)setSymbolTypeFilter(sy.ui.symbolTypeFilter);} if(sy.recent){if(sy.recent.recentWatchExpressions)setRecentWatchExpressions(sy.recent.recentWatchExpressions);if(sy.recent.recentAddedExpressions)setRecentAddedExpressions(sy.recent.recentAddedExpressions);} }
-        if (ws.name) setWorkspaceName(ws.name);
-        workspaceLoadedRef.current = true;
-        applyingWorkspaceRef.current = false;
-        setProfileMessage({ type: "info", text: t.restoreWorkspaceCache });
-      } catch {}
-    })();
-  }, []); // only on mount
+  // ── Symbol Actions (extracted to src/app/useSymbolActions.ts) ───────────
+  const addWatchExpressionRef = useRef<(expression: string, valueTypeOverride?: WatchVariable["value_type"], options?: { plotVisible?: boolean }) => void>(() => {});
+  const {
+    symbolBrowserOpen, setSymbolBrowserOpen,
+    symbols,
+    symbolsLoading,
+    symbolsError,
+    symbolSearch, setSymbolSearch,
+    includeFunctions, setIncludeFunctions,
+    symbolTypeFilter, setSymbolTypeFilter,
+    symbolTypeCache, setSymbolTypeCache,
+    symbolTypeLoading,
+    symbolLoadSource, setSymbolLoadSource,
+    symbolLoadMessage, setSymbolLoadMessage,
+    symbolCacheRef, lastSymbolListRef,
+    symbolCacheStats, setSymbolCacheStats,
+    querySymbolType,
+    loadElfSymbols, resolveSymbolType, addWatchFromSymbol,
+  } = useSymbolActions({
+    elfPath, gdbExePath, toolchainBinDir,
+    language, t,
+    gdbStatus,
+    setProfileMessage,
+    addWatchExpressionRef,
+  });
 
-  function createDefaultDashboard(): DashboardCanvas {
-    return {
-      schemaVersion: 1,
-      kind: "octolink.dashboard",
-      name: `Dashboard ${new Date().toLocaleDateString()}`,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      layout: { cols: 12, rowHeight: 32 },
-      widgets: [],
-    };
-  }
-
-  // ── Left Tab Rail ─────────────────────────────────────────────────────
-  type LeftWorkbenchTab = "device" | "variables" | "watch" | "widgets" | "stream";
-  function coerceLeftTab(tab: unknown): LeftWorkbenchTab {
-    if (tab === "device" || tab === "variables" || tab === "watch" || tab === "widgets" || tab === "stream") return tab;
-    if (tab === "canvas") return "widgets";
-    if (tab === "logs" || tab === "tools" || tab === "settings") return "device";
-    return "device";
-  }
-  const [activeLeftTab, setActiveLeftTab] = useState<LeftWorkbenchTab>(() => coerceLeftTab(localStorage.getItem("octolink.activeLeftTab")));
-  useEffect(() => { localStorage.setItem("octolink.activeLeftTab", activeLeftTab); }, [activeLeftTab]);
-
-  function updateDashboardWidget(id: string, patch: Partial<DashboardWidget>) {
-    setDashboardCanvas((prev) => ({
-      ...prev, updatedAt: new Date().toISOString(),
-      widgets: prev.widgets.map((w) => (w.id === id ? { ...w, ...patch } : w)),
-    }));
-  }
-
-  function deleteDashboardWidget(id: string) {
-    setDashboardCanvas((prev) => ({ ...prev, updatedAt: new Date().toISOString(), widgets: prev.widgets.filter((w) => w.id !== id) }));
-    if (selectedWidgetId === id) setSelectedWidgetId(null);
-  }
-
-  // ── Undo/Redo ─────────────────────────────────────────────────────────
-  const dashboardCanvasRef = useRef(dashboardCanvas);
-  useEffect(() => { dashboardCanvasRef.current = dashboardCanvas; }, [dashboardCanvas]);
-  const [dashboardUndoStack, setDashboardUndoStack] = useState<DashboardCanvas[]>([]);
-  const [dashboardRedoStack, setDashboardRedoStack] = useState<DashboardCanvas[]>([]);
-  function cloneCanvas(c: DashboardCanvas): DashboardCanvas { return JSON.parse(JSON.stringify(c)); }
-  function commitCanvasChange(updater: (prev: DashboardCanvas) => DashboardCanvas, opts?: { replaceHistory?: boolean }) {
-    setDashboardCanvas(prev => {
-      const before = cloneCanvas(prev); const next = updater(prev);
-      if (!opts?.replaceHistory) { setDashboardUndoStack(s => [...s, before].slice(-80)); setDashboardRedoStack([]); }
-      setDashboardDirty(true);
-      return next;
-    });
-  }
-  function undoCanvasChange() {
-    setDashboardUndoStack(stack => { if (stack.length === 0) return stack;
-      const prev = stack[stack.length - 1]; const rest = stack.slice(0, -1);
-      setDashboardCanvas(current => { setDashboardRedoStack(r => [...r, cloneCanvas(current)].slice(-80)); return cloneCanvas(prev); });
-      setSelectedWidgetIds(ids => ids.filter(id => prev.widgets.some(w => w.id === id)));
-      setSelectedWidgetId(id => id && prev.widgets.some(w => w.id === id) ? id : null);
-      return rest;
-    });
-  }
-  function redoCanvasChange() {
-    setDashboardRedoStack(stack => { if (stack.length === 0) return stack;
-      const next = stack[stack.length - 1]; const rest = stack.slice(0, -1);
-      setDashboardCanvas(current => { setDashboardUndoStack(u => [...u, cloneCanvas(current)].slice(-80)); return cloneCanvas(next); });
-      return rest;
-    });
-  }
-  function commitUpdateWidgetLayout(id: string, patch: Partial<{x:number;y:number;w:number;h:number}>) { commitCanvasChange(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: prev.widgets.map(w => w.id !== id ? w : { ...w, layout: clampWidgetLayout({ ...w.layout, ...patch }, w.type) }) })); }
-
-  // ── Widget Clipboard ───────────────────────────────────────────────────
-  const [widgetClipboard, setWidgetClipboard] = useState<DashboardWidget[]>([]);
-  function copySelectedWidgets() { const ws = dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id)); if (ws.length === 0) return; setWidgetClipboard(ws.map(w => cloneCanvas(w as unknown as DashboardCanvas) as unknown as DashboardWidget)); try { navigator.clipboard.writeText(JSON.stringify({ kind: "octolink.widgets", schemaVersion: 1, widgets: ws }, null, 2)); } catch {} setProfileMessage({ type: "success", text: language === "zh" ? `已复制 ${ws.length} 个组件` : `Copied ${ws.length} widgets` }); }
-  function pasteWidgets() { const src = widgetClipboard; if (src.length === 0) return; const newIds: string[] = []; commitCanvasChange(prev => { const nw = { ...prev, updatedAt: new Date().toISOString(), widgets: [...prev.widgets] }; src.forEach(w => { const nid = `${w.type}-${Date.now()}-${Math.random().toString(36).slice(2,6)}`; newIds.push(nid); nw.widgets.push({ ...w, id: nid, title: `${w.title}`, layout: { x: w.layout.x + 1, y: w.layout.y + 1, w: w.layout.w, h: w.layout.h } }); }); return nw; }); setMultiWidgetSelection(newIds); }
-
-  // ── Widget drag/resize ─────────────────────────────────────────────────
-  const dashboardGridRef = useRef<HTMLDivElement>(null);
-  const widgetDragRef = useRef<{ mode: "move" | "resize"; widgetId: string; startClientX: number; startClientY: number; startLayout: { x: number; y: number; w: number; h: number }; lastPreviewLayout: { x: number; y: number; w: number; h: number } | null; lastRawLayout: { x: number; y: number; w: number; h: number } | null } | null>(null);
-  const [draggingWidgetId, setDraggingWidgetId] = useState<string | null>(null);
-
-  // ── Multi-select & marquee ────────────────────────────────────────────
-  const [selectedWidgetIds, setSelectedWidgetIds] = useState<string[]>([]);
-  const [marqueeSelection, setMarqueeSelection] = useState<{ startX: number; startY: number; currentX: number; currentY: number; active: boolean } | null>(null);
-  const marqueeRef = useRef<{ startX: number; startY: number; currentX: number; currentY: number; active: boolean } | null>(null);
-  function clearWidgetSelection() { setSelectedWidgetIds([]); setSelectedWidgetId(null); }
-  function setSingleWidgetSelection(id: string) { setSelectedWidgetIds([id]); setSelectedWidgetId(id); }
-  function setMultiWidgetSelection(ids: string[]) { setSelectedWidgetIds(ids); setSelectedWidgetId(ids[0] ?? null); }
-  function toggleWidgetSelection(id: string) { setSelectedWidgetIds(prev => { if (prev.includes(id)) { const next = prev.filter(x => x !== id); setSelectedWidgetId(next[0] ?? null); return next; } setSelectedWidgetId(id); return [...prev, id]; }); }
-  function isWidgetSelected(id: string) { return selectedWidgetIds.includes(id); }
-  function isPrimaryWidget(id: string) { return selectedWidgetId === id; }
-  function getWidgetDomRect(id: string): DOMRect | null { const el = document.querySelector(`[data-dashboard-widget-id="${id}"]`); return el ? el.getBoundingClientRect() : null; }
-  function rectsIntersect(a: { left: number; top: number; right: number; bottom: number }, b: DOMRect): boolean { return !(a.right < b.left || a.left > b.right || a.bottom < b.top || a.top > b.bottom); }
-  function getWidgetIdsInRect(r: { left: number; top: number; right: number; bottom: number }): string[] { return dashboardCanvas.widgets.filter(w => { const d = getWidgetDomRect(w.id); return d ? rectsIntersect(r, d) : false; }).map(w => w.id); }
-  function beginCanvasMarquee(e: React.PointerEvent) { if (e.button !== 0) return; const t = e.target as HTMLElement; if (t.closest("[data-dashboard-widget-id],button,input,select,textarea,.dashboard-widget-resize-handle,.widget-drag-ghost,.dashboard-context-menu")) return; e.preventDefault(); const m = { startX: e.clientX, startY: e.clientY, currentX: e.clientX, currentY: e.clientY, active: false }; marqueeRef.current = m; setMarqueeSelection(m); const rmMove = addGlobalListener(window, "pointermove", handleMarqueeMove); const rmUp = addGlobalListener(window, "pointerup", () => { const mm = marqueeRef.current; marqueeRef.current = null; setMarqueeSelection(null); rmMove(); rmUp(); if (!mm?.active) clearWidgetSelection(); }); }
-  function handleMarqueeMove(ev: PointerEvent) { const m = marqueeRef.current; if (!m) return; const dx = ev.clientX - m.startX; const dy = ev.clientY - m.startY; const active = m.active || Math.hypot(dx, dy) > 4; const next = { ...m, currentX: ev.clientX, currentY: ev.clientY, active }; marqueeRef.current = next; setMarqueeSelection(next); if (active) { const r = { left: Math.min(m.startX, ev.clientX), top: Math.min(m.startY, ev.clientY), right: Math.max(m.startX, ev.clientX), bottom: Math.max(m.startY, ev.clientY) }; const ids = getWidgetIdsInRect(r); setMultiWidgetSelection(ids); } }
-  function selectAllWidgets() { const ids = dashboardCanvas.widgets.map(w => w.id); setMultiWidgetSelection(ids); }
-
-  // ── Context menu ─────────────────────────────────────────────────────
-  type DashboardContextMenuKind = "canvas" | "widget" | "selection";
-  const [dashboardContextMenu, setDashboardContextMenu] = useState<{ kind: DashboardContextMenuKind; x: number; y: number; widgetId?: string } | null>(null);
-  function openContextMenu(e: React.MouseEvent, _kind: DashboardContextMenuKind, widgetId?: string) { e.preventDefault(); e.stopPropagation(); if (widgetId && !selectedWidgetIds.includes(widgetId)) setSingleWidgetSelection(widgetId); setDashboardContextMenu({ kind: widgetId ? (selectedWidgetIds.length > 1 ? "selection" : "widget") : (selectedWidgetIds.length > 1 ? "selection" : "canvas"), x: e.clientX, y: e.clientY, widgetId }); }
-  function closeContextMenu() { setDashboardContextMenu(null); }
-  function onDashboardWidgetContext(e: React.MouseEvent, widgetId: string) { openContextMenu(e, "widget", widgetId); }
-  function onCanvasContext(e: React.MouseEvent) { openContextMenu(e, "canvas"); }
-  useEffect(() => { const h = () => closeContextMenu(); window.addEventListener("scroll", h, true); window.addEventListener("keydown", (ev) => { if (ev.key === "Escape") { closeContextMenu(); if (!dashboardContextMenu) clearWidgetSelection(); } }); return () => { window.removeEventListener("scroll", h, true); }; }, [dashboardContextMenu]);
-
-  // ── Arrange helpers ──────────────────────────────────────────────────
-  function alignSelected(mode: string) {
-    if (selectedWidgetIds.length < 2) return;
-    const ws = dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id));
-    if (mode === "left") { const mx = Math.min(...ws.map(w => w.layout.x)); ws.forEach(w => updateWidgetLayout(w.id, { x: mx })); }
-    else if (mode === "top") { const my = Math.min(...ws.map(w => w.layout.y)); ws.forEach(w => updateWidgetLayout(w.id, { y: my })); }
-    else if (mode === "right") { ws.forEach(w => updateWidgetLayout(w.id, { x: Math.max(...ws.map(x => x.layout.x + x.layout.w)) - w.layout.w })); }
-    else if (mode === "bottom") { ws.forEach(w => updateWidgetLayout(w.id, { y: Math.max(...ws.map(x => x.layout.y + x.layout.h)) - w.layout.h })); }
-  }
-  function equalizeSelected(mode: string) {
-    if (selectedWidgetIds.length < 2 || !selectedWidgetId) return;
-    const pw = dashboardCanvas.widgets.find(w => w.id === selectedWidgetId); if (!pw) return;
-    dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id)).forEach(w => { if (mode === "width") updateWidgetLayout(w.id, { w: pw.layout.w }); else if (mode === "height") updateWidgetLayout(w.id, { h: pw.layout.h }); else if (mode === "both") updateWidgetLayout(w.id, { w: pw.layout.w, h: pw.layout.h }); });
-  }
-  function distributeSelected(axis: string) {
-    const ws = dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id)); if (ws.length < 3) return;
-    if (axis === "horizontal") { ws.sort((a, b) => a.layout.x - b.layout.x); const first = ws[0], last = ws[ws.length - 1]; const span = last.layout.x - (first.layout.x + first.layout.w); const step = span / (ws.length - 1); for (let i = 1; i < ws.length - 1; i++) updateWidgetLayout(ws[i].id, { x: Math.round(first.layout.x + first.layout.w + step * i) }); }
-    else { ws.sort((a, b) => a.layout.y - b.layout.y); const first = ws[0], last = ws[ws.length - 1]; const span = last.layout.y - (first.layout.y + first.layout.h); const step = span / (ws.length - 1); for (let i = 1; i < ws.length - 1; i++) updateWidgetLayout(ws[i].id, { y: Math.round(first.layout.y + first.layout.h + step * i) }); }
-  }
-  function tidyArrangeSelected() {
-    const ws = dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id)); if (ws.length === 0) return;
-    const cols = dashboardCanvas.layout.cols || 12; ws.sort((a, b) => a.layout.y - b.layout.y || a.layout.x - b.layout.x);
-    const minX = Math.min(...ws.map(w => w.layout.x)); let cx = minX, cy = Math.min(...ws.map(w => w.layout.y)); let rowH = 0;
-    ws.forEach(w => { if (cx + w.layout.w > cols) { cx = minX; cy += rowH + 1; rowH = 0; } updateWidgetLayout(w.id, { x: cx, y: cy }); cx += w.layout.w + 1; rowH = Math.max(rowH, w.layout.h); });
-  }
-  function deleteSelectedWidgets() { selectedWidgetIds.forEach(id => deleteDashboardWidget(id)); clearWidgetSelection(); }
-  function duplicateSelectedWidgets() { const ws = dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id)); const newIds: string[] = []; ws.forEach(w => { const nid = `${w.type}-${Date.now()}-${Math.random().toString(36).slice(2,6)}`; const copy: DashboardWidget = { ...w, id: nid, title: `${w.title} (copy)`, layout: { ...w.layout, x: w.layout.x + 1, y: w.layout.y + 1 } }; newIds.push(nid); setDashboardCanvas(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: [...prev.widgets, copy] })); }); setMultiWidgetSelection(newIds); }
-
-  // ── Palette pointer drag ──────────────────────────────────────────────
-  const [paletteDrag, setPaletteDrag] = useState<{ type: DashboardWidgetType; startX: number; startY: number; x: number; y: number; active: boolean } | null>(null);
-  const [paletteDropPreview, setPaletteDropPreview] = useState<{ type: DashboardWidgetType; x: number; y: number; w: number; h: number } | null>(null);
-  const paletteDragRef = useRef<{ type: DashboardWidgetType; startX: number; startY: number; x: number; y: number; active: boolean } | null>(null);
-  const paletteDropPreviewRef = useRef<{ type: DashboardWidgetType; x: number; y: number; w: number; h: number } | null>(null);
-
-  // ── Expression pointer drag ────────────────────────────────────────────
-  const [expressionDrag, setExpressionDrag] = useState<{ payload: { expression: string; valueType?: WatchVariable["value_type"]; source: string; label?: string; typeName?: string|null; shape?: number[] }; startX: number; startY: number; x: number; y: number; active: boolean } | null>(null);
-  const exprDragRef = useRef<typeof expressionDrag>(null);
-  function beginExpressionPointerDrag(e: React.PointerEvent, payload: {expression:string;valueType?:WatchVariable["value_type"];source:string;label:string;typeName?:string|null;shape?:number[]}) {
-    const d = { payload, startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY, active: false };
-    exprDragRef.current = d; setExpressionDrag(d);
-    window.getSelection()?.removeAllRanges();
-    document.body.classList.add("octolink-expr-dragging");
-    document.documentElement.classList.add("octolink-no-select");
-    const onMove = (ev: PointerEvent) => {
-      const dr = exprDragRef.current; if (!dr) return;
-      const dx = ev.clientX - dr.startX, dy = ev.clientY - dr.startY;
-      const active = dr.active || Math.hypot(dx, dy) > 4;
-      exprDragRef.current = { ...dr, x: ev.clientX, y: ev.clientY, active };
-      setExpressionDrag(exprDragRef.current);
-      ev.preventDefault?.();
-      window.getSelection()?.removeAllRanges();
-      if (!active) return;
-      const wid = (document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement)?.closest("[data-dashboard-widget-id]")?.getAttribute("data-dashboard-widget-id");
-      setBindingDropTargetId(wid || null);
-    };
-    const allRemovers: (() => void)[] = [];
-    const cleanup = () => {
-      for (const r of allRemovers) { try { r(); } catch {} }
-      document.body.classList.remove("octolink-expr-dragging");
-      document.documentElement.classList.remove("octolink-no-select");
-      window.getSelection()?.removeAllRanges();
-    };
-    allRemovers.push(addGlobalListener(window, "pointermove", onMove));
-    allRemovers.push(addGlobalListener(window, "pointerup", ((ev: PointerEvent) => {
-      cleanup();
-      const dr = exprDragRef.current; exprDragRef.current = null;
-      setExpressionDrag(null); setBindingDropTargetId(null);
-      if (!dr?.active) return;
-      const isStreamSrc = dr.payload.source === "stream" || dr.payload.expression.startsWith("stream:");
-      const wid2 = (document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement)?.closest("[data-dashboard-widget-id]")?.getAttribute("data-dashboard-widget-id");
-      if (wid2) {
-        bindExpressionToWidget(wid2, dr.payload.expression, { valueType: dr.payload.valueType || inferValueTypeFromExpression(dr.payload.expression), label: dr.payload.label, source: isStreamSrc ? "stream" : dr.payload.source, addMissingToWatch: !isStreamSrc });
-        setSingleWidgetSelection(wid2); return;
-      }
-      const grid = dashboardGridRef.current;
-      if (!grid) return;
-      const rect = grid.getBoundingClientRect();
-      if (!(ev.clientX >= rect.left && ev.clientX <= rect.right && ev.clientY >= rect.top && ev.clientY <= rect.bottom)) return;
-      const pos = clientPointToGrid(ev.clientX, ev.clientY);
-      const vt = dr.payload.valueType || inferValueTypeFromExpression(dr.payload.expression);
-      const size = getDefaultWidgetSize("numeric_card");
-      const id = `nc-${Date.now()}`;
-      const bindingSource = isStreamSrc ? "stream" as const : "watch" as const;
-      const w: DashboardWidget = { id, type:"numeric_card", title:dr.payload.label||dr.payload.expression, layout:{x:pos.x,y:pos.y,w:size.w,h:size.h}, bindings:[makeWidgetBinding(dr.payload.expression, vt, { source: bindingSource, shape: dr.payload.shape })], config:{} };
-      if (!isStreamSrc && !watchVars.some(v=>v.expression===dr.payload.expression)) addWatchExpression(dr.payload.expression, vt, {plotVisible:false});
-      commitCanvasChange(prev=>({...prev,updatedAt:new Date().toISOString(),widgets:[...prev.widgets,w]}));
-      setSelectedWidgetId(id); setDashboardMode("dashboard");
-    }) as EventListener));
-    allRemovers.push(addGlobalListener(window, "pointercancel", cleanup));
-    allRemovers.push(addGlobalListener(window, "blur", cleanup));
-  }
-  useEffect(() => { const bh = (e: Event) => { const { expression, valueType, label } = (e as CustomEvent).detail; if (!selectedWidgetId) { setProfileMessage({ type: "info", text: language === "zh" ? "请先选择一个组件" : "Select a widget first" }); setDashboardMode("dashboard"); return; } bindExpressionToWidget(selectedWidgetId, expression, { valueType: valueType || "u32", label: label || expression, addMissingToWatch: true }); }; window.addEventListener("octolink-bind-expression", bh); return () => window.removeEventListener("octolink-bind-expression", bh); }, [selectedWidgetId]);
-
-  function getWidgetMinSize(type: DashboardWidgetType): { w: number; h: number } {
-    const s: Record<string,{w:number;h:number}> = { live_plot:{w:4,h:5}, numeric_card:{w:2,h:3}, bitfield:{w:3,h:3}, bar_array:{w:3,h:4}, matrix:{w:4,h:4}, status_led:{w:3,h:2}, raw_text:{w:3,h:3} };
-    return s[type] || {w:3,h:3};
-  }
-  function clampWidgetLayout(layout: { x: number; y: number; w: number; h: number }, type: DashboardWidgetType) {
-    const cols = dashboardCanvasRef.current?.layout.cols || 12; const min = getWidgetMinSize(type);
-    const w = Math.max(min.w, Math.min(cols, Math.round(layout.w))); const h = Math.max(min.h, Math.round(layout.h));
-    const x = Math.max(0, Math.min(cols - w, Math.round(layout.x))); const y = Math.max(0, Math.round(layout.y));
-    return { x, y, w, h };
-  }
-  function updateWidgetLayout(id: string, patch: Partial<{ x: number; y: number; w: number; h: number }>) {
-    setDashboardCanvas(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: prev.widgets.map(w => w.id !== id ? w : { ...w, layout: clampWidgetLayout({ ...w.layout, ...patch }, w.type) }) }));
-  }
-  function beginWidgetMove(e: React.PointerEvent, widget: DashboardWidget) {
-    if ((e.target as HTMLElement).closest("button,input,select,textarea,.dashboard-widget-resize-handle")) return;
-    e.preventDefault(); e.stopPropagation();
-    window.getSelection()?.removeAllRanges();
-    document.documentElement.classList.add("octolink-no-select");
-    widgetDragRef.current = { mode: "move", widgetId: widget.id, startClientX: e.clientX, startClientY: e.clientY, startLayout: { ...widget.layout }, lastPreviewLayout: null, lastRawLayout: null };
-    setDraggingWidgetId(widget.id); setSelectedWidgetId(widget.id);
-    document.body.classList.add("octolink-widget-dragging");
-    const rmMove = addGlobalListener(window, "pointermove", handleDragMove);
-    const rmUp = addGlobalListener(window, "pointerup", () => {
-      const drag = widgetDragRef.current;
-      if (drag?.lastPreviewLayout) {
-        const current = dashboardCanvasRef.current.widgets.find(w => w.id === drag.widgetId);
-        if (current) {
-          const p = drag.lastPreviewLayout, c = current.layout;
-          if (c.x !== p.x || c.y !== p.y || c.w !== p.w || c.h !== p.h) {
-            console.error("[OctoLink] Widget move layout mismatch!", { preview: { ...p }, final: { ...c }, beforeClamp: drag.lastRawLayout ? { ...drag.lastRawLayout } : null, afterClamp: { ...p }, scrollTop: dashboardGridRef.current?.scrollTop ?? 0, scrollLeft: dashboardGridRef.current?.scrollLeft ?? 0, canvasRect: dashboardGridRef.current?.getBoundingClientRect() ?? null, gridConfig: dashboardCanvasRef.current?.layout });
-          }
-        }
-        const committedLayout = { ...drag.lastPreviewLayout };
-        commitCanvasChange(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: prev.widgets.map(w => w.id !== drag.widgetId ? w : { ...w, layout: committedLayout }) }));
-      }
-      widgetDragRef.current = null; setDraggingWidgetId(null); document.body.classList.remove("octolink-widget-dragging"); document.documentElement.classList.remove("octolink-no-select"); window.getSelection()?.removeAllRanges(); rmMove(); rmUp();
-    });
-  }
-  function beginWidgetResize(e: React.PointerEvent, widget: DashboardWidget) {
-    e.preventDefault(); e.stopPropagation();
-    window.getSelection()?.removeAllRanges();
-    document.documentElement.classList.add("octolink-no-select");
-    widgetDragRef.current = { mode: "resize", widgetId: widget.id, startClientX: e.clientX, startClientY: e.clientY, startLayout: { ...widget.layout }, lastPreviewLayout: null, lastRawLayout: null };
-    setDraggingWidgetId(widget.id); setSelectedWidgetId(widget.id);
-    document.body.classList.add("octolink-widget-dragging");
-    const rmMove = addGlobalListener(window, "pointermove", handleDragMove);
-    const rmUp = addGlobalListener(window, "pointerup", () => {
-      const drag = widgetDragRef.current;
-      if (drag?.lastPreviewLayout) {
-        const current = dashboardCanvasRef.current.widgets.find(w => w.id === drag.widgetId);
-        if (current) {
-          const p = drag.lastPreviewLayout, c = current.layout;
-          if (c.x !== p.x || c.y !== p.y || c.w !== p.w || c.h !== p.h) {
-            console.error("[OctoLink] Widget resize layout mismatch!", { preview: { ...p }, final: { ...c }, beforeClamp: drag.lastRawLayout ? { ...drag.lastRawLayout } : null, afterClamp: { ...p }, scrollTop: dashboardGridRef.current?.scrollTop ?? 0, scrollLeft: dashboardGridRef.current?.scrollLeft ?? 0, canvasRect: dashboardGridRef.current?.getBoundingClientRect() ?? null, gridConfig: dashboardCanvasRef.current?.layout });
-          }
-        }
-        const committedLayout = { ...drag.lastPreviewLayout };
-        commitCanvasChange(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: prev.widgets.map(w => w.id !== drag.widgetId ? w : { ...w, layout: committedLayout }) }));
-      }
-      widgetDragRef.current = null; setDraggingWidgetId(null); document.body.classList.remove("octolink-widget-dragging"); document.documentElement.classList.remove("octolink-no-select"); window.getSelection()?.removeAllRanges(); rmMove(); rmUp();
-    });
-  }
-  function handleDragMove(ev: PointerEvent) {
-    const drag = widgetDragRef.current; const grid = dashboardGridRef.current;
-    if (!drag || !grid) return;
-    const rect = grid.getBoundingClientRect();
-    const cols = dashboardCanvasRef.current.layout.cols || 12;
-    const rowH = dashboardCanvasRef.current.layout.rowHeight || 32;
-    const gap = 10;
-    const colW = (rect.width - gap * (cols - 1)) / cols;
-    const dx = ev.clientX - drag.startClientX;
-    const dy = ev.clientY - drag.startClientY;
-    const dCol = Math.round(dx / (colW + gap));
-    const dRow = Math.round(dy / (rowH + gap));
-    const widget = dashboardCanvasRef.current.widgets.find(w => w.id === drag.widgetId);
-    if (!widget) return;
-    const rawLayout = drag.mode === "move"
-      ? { ...widget.layout, x: drag.startLayout.x + dCol, y: drag.startLayout.y + dRow }
-      : { ...widget.layout, w: drag.startLayout.w + dCol, h: drag.startLayout.h + dRow };
-    const clamped = clampWidgetLayout(rawLayout, widget.type);
-    drag.lastRawLayout = rawLayout;
-    drag.lastPreviewLayout = clamped;
-    updateWidgetLayout(drag.widgetId, clamped);
-  }
-
-  // ── Palette pointer drag ──────────────────────────────────────────────
-  function beginPalettePointerDrag(e: React.PointerEvent, type: DashboardWidgetType) {
-    if (e.button !== 0) return;
-    e.preventDefault(); e.stopPropagation();
-    window.getSelection()?.removeAllRanges();
-    document.documentElement.classList.add("octolink-no-select");
-    const drag = { type, startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY, active: false };
-    paletteDragRef.current = drag; setPaletteDrag(drag);
-    document.body.classList.add("octolink-palette-dragging");
-    const rmMove = addGlobalListener(window, "pointermove", handlePalettePointerMove);
-    const rmUp = addGlobalListener(window, "pointerup", (ev: PointerEvent) => {
-      const d = paletteDragRef.current;
-      rmMove(); rmUp();
-      document.body.classList.remove("octolink-palette-dragging");
-      document.documentElement.classList.remove("octolink-no-select");
-      window.getSelection()?.removeAllRanges();
-      if (!d) return;
-      const dx = ev.clientX - d.startX; const dy = ev.clientY - d.startY;
-      const active = d.active || Math.hypot(dx, dy) > 4;
-      const preview = paletteDropPreviewRef.current;
-      paletteDragRef.current = null; paletteDropPreviewRef.current = null;
-      setPaletteDrag(null); setPaletteDropPreview(null);
-      if (active && preview) addWidgetAt(d.type, { x: preview.x, y: preview.y });
-    });
-  }
-  function handlePalettePointerMove(ev: PointerEvent) {
-    const drag = paletteDragRef.current; if (!drag) return;
-    const dx = ev.clientX - drag.startX; const dy = ev.clientY - drag.startY;
-    const active = drag.active || Math.hypot(dx, dy) > 4;
-    const next = { ...drag, x: ev.clientX, y: ev.clientY, active };
-    paletteDragRef.current = next; setPaletteDrag(next);
-    if (!active) return;
-    const grid = dashboardGridRef.current;
-    if (!grid) { paletteDropPreviewRef.current = null; setPaletteDropPreview(null); return; }
-    const rect = grid.getBoundingClientRect();
-    const inside = ev.clientX >= rect.left && ev.clientX <= rect.right && ev.clientY >= rect.top && ev.clientY <= rect.bottom;
-    if (!inside) { paletteDropPreviewRef.current = null; setPaletteDropPreview(null); return; }
-    const pos = clientPointToGrid(ev.clientX, ev.clientY, drag.type);
-    const size = getDefaultWidgetSize(drag.type);
-    const preview = { type: drag.type, x: pos.x, y: pos.y, w: size.w, h: size.h };
-    paletteDropPreviewRef.current = preview; setPaletteDropPreview(preview);
-  }
-  function getWidgetTitle(type: DashboardWidgetType): string {
-    const item = WIDGET_CATALOG.find(x => x.type === type);
-    if (!item) return type;
-    return (t as Record<string, string>)[item.titleKey] || type;
-  }
-
-  // ── Widget config helpers ──────────────────────────────────────────────
-  function getWidgetConfigNumber(widget: DashboardWidget, key: string, fallback: number): number {
-    const v = widget.config?.[key]; return (typeof v === "number" && Number.isFinite(v)) ? v : fallback;
-  }
-  function getWidgetConfigString(widget: DashboardWidget, key: string, fallback: string): string {
-    const v = widget.config?.[key]; return typeof v === "string" ? v : fallback;
-  }
-  function getWidgetConfigBoolean(widget: DashboardWidget, key: string, fallback: boolean): boolean {
-    const v = widget.config?.[key]; return typeof v === "boolean" ? v : fallback;
-  }
-  function updateWidgetConfig(id: string, patch: Record<string, unknown>) {
-    setDashboardCanvas(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: prev.widgets.map(w => w.id !== id ? w : { ...w, config: { ...w.config, ...patch } }) }));
-  }
-  function parseFiniteNumberInput(value: string): number | null { if (value.trim() === "") return null; const n = Number(value); return Number.isFinite(n) ? n : null; }
-
-  // ── Widget Catalog ────────────────────────────────────────────────────
-  const WIDGET_CATALOG: Array<{ type: DashboardWidgetType; titleKey: string; descKey: string; useCaseKey: string; defaultSize: { w: number; h: number }; tags: string[]; icon: string }> = [
-    { type: "live_plot", titleKey: "livePlot", descKey: "widgetDescLivePlot", useCaseKey: "widgetUseCaseLivePlot", defaultSize: { w: 8, h: 8 }, tags: ["signal", "multi-channel"], icon: "📈" },
-    { type: "numeric_card", titleKey: "numericCard", descKey: "widgetDescNumericCard", useCaseKey: "widgetUseCaseNumericCard", defaultSize: { w: 3, h: 3 }, tags: ["scalar"], icon: "🔢" },
-    { type: "bitfield", titleKey: "bitfield", descKey: "widgetDescBitfield", useCaseKey: "widgetUseCaseBitfield", defaultSize: { w: 4, h: 4 }, tags: ["register"], icon: "🔲" },
-    { type: "bar_array", titleKey: "barArray", descKey: "widgetDescBarArray", useCaseKey: "widgetUseCaseBarArray", defaultSize: { w: 4, h: 5 }, tags: ["array","scalar"], icon: "📊" },
-    { type: "matrix", titleKey: "matrixHeatmap", descKey: "widgetDescMatrix", useCaseKey: "widgetUseCaseMatrix", defaultSize: { w: 5, h: 6 }, tags: ["array","image"], icon: "🧊" },
-    { type: "status_led", titleKey: "statusLed", descKey: "widgetDescStatusLed", useCaseKey: "widgetUseCaseStatusLed", defaultSize: { w: 3, h: 3 }, tags: ["status"], icon: "💡" },
-    { type: "raw_text", titleKey: "rawText", descKey: "widgetDescRawText", useCaseKey: "widgetUseCaseRawText", defaultSize: { w: 4, h: 4 }, tags: ["text"], icon: "📝" },
-  ];
-
-  // ── Palette drag-to-canvas ────────────────────────────────────────────
-  function clientPointToGrid(clientX: number, clientY: number, type?: DashboardWidgetType): { x: number; y: number } {
-    const el = dashboardGridRef.current; if (!el) return { x: 0, y: 0 };
-    const rect = el.getBoundingClientRect(); const cols = dashboardCanvasRef.current.layout.cols || 12; const rowH = dashboardCanvasRef.current.layout.rowHeight || 32; const gap = 10;
-    const colW = (rect.width - gap * (cols - 1)) / cols;
-    const size = type ? getDefaultWidgetSize(type) : { w: 1, h: 1 };
-    const rawX = Math.floor((clientX - rect.left) / (colW + gap));
-    const rawY = Math.floor((clientY - rect.top + el.scrollTop) / (rowH + gap));
-    return { x: Math.max(0, Math.min(cols - size.w, rawX)), y: Math.max(0, rawY) };
-  }
-  function getDefaultWidgetSize(type: DashboardWidgetType): { w: number; h: number } {
-    const s: Record<string,{w:number;h:number}> = { live_plot:{w:8,h:8}, numeric_card:{w:3,h:3}, bitfield:{w:4,h:4}, bar_array:{w:4,h:5}, matrix:{w:5,h:6}, status_led:{w:3,h:3}, raw_text:{w:4,h:4} };
-    return s[type] || {w:4,h:4};
-  }
-  function addWidgetAt(type: DashboardWidgetType, at?: { x: number; y: number }) {
-    const size = getDefaultWidgetSize(type); const id = `${type}-${Date.now()}`;
-    const widget: DashboardWidget = { id, type, title: type.replace(/_/g," "), layout: { x: at?.x ?? 0, y: at?.y ?? 0, w: size.w, h: size.h }, bindings: [], config: type==="bitfield"?{bits:32,layout:"row"}:{} };
-    commitCanvasChange(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: [...prev.widgets, widget] }));
-    setSelectedWidgetId(id); setDashboardMode("dashboard");
-  }
-
-  function duplicateDashboardWidget(id: string) {
-    setDashboardCanvas((prev) => {
-      const src = prev.widgets.find((w) => w.id === id);
-      if (!src) return prev;
-      const copy: DashboardWidget = { ...src, id: `${src.type}-${Date.now()}`, title: `${src.title} (copy)`, layout: { ...src.layout, y: src.layout.y + src.layout.h } };
-      return { ...prev, updatedAt: new Date().toISOString(), widgets: [...prev.widgets, copy] };
-    });
-  }
-
-  // ── Binding helpers ─────────────────────────────────────────────────
-  function inferValueTypeFromExpression(expr: string): WatchVariable["value_type"] {
-    const existing = watchVars.find((v) => v.expression === expr);
-    if (existing) return existing.value_type;
-    const lower = expr.toLowerCase();
-    if (lower.includes("yaw") || lower.includes("roll") || lower.includes("pitch") || lower.includes("angle") || lower.includes("float") || lower.includes("gyro") || lower.includes("acc")) return "float";
-    if (lower.includes("tick") || lower.includes("time") || lower.includes("flag") || lower.includes("state") || lower.includes("count")) return "u32";
-    return "u32";
-  }
-  function makeWidgetBinding(expression: string, valueType?: WatchVariable["value_type"], opts?: { source?: WidgetBinding["source"]; label?: string; shape?: number[]; scale?: number; offset?: number }): WidgetBinding {
-    const expr = expression.trim();
-    const vt = valueType || inferValueTypeFromExpression(expr);
-    const defaultSource: WidgetBinding["source"] = expr.startsWith("stream:") ? "stream" : "watch";
-    return { expression: expr, valueType: vt, source: opts?.source || defaultSource, label: opts?.label || expr, shape: opts?.shape, scale: opts?.scale ?? 1, offset: opts?.offset ?? 0 };
-  }
-  function normalizeWidgetBindings(bindings: WidgetBinding[]): WidgetBinding[] {
-    const seen = new Set<string>();
-    return (bindings || []).map((b) => ({ expression: (b.expression || "").trim(), valueType: b.valueType || inferValueTypeFromExpression(b.expression || ""), source: b.source || "watch", shape: b.shape, addressExpression: b.addressExpression, label: b.label || b.expression, scale: typeof b.scale === "number" ? b.scale : 1, offset: typeof b.offset === "number" ? b.offset : 0 })).filter((b) => { if (!b.expression || seen.has(b.expression)) return false; seen.add(b.expression); return true; });
-  }
-  function getLatestWatchValue(expression: string): { found: boolean; valueRaw: string | null; numericValue: number | null; valueType?: WatchVariable["value_type"]; status: "ok" | "error" | "stale" | "missing"; lastUpdateMs?: number | null } {
-    const v = watchVars.find((w) => w.expression === expression);
-    if (!v) return { found: false, valueRaw: null, numericValue: null, status: "missing" };
-    const raw = v.value ?? null;
-    const numeric = parseWatchNumericValue(raw);
-    if (v.error || v.last_error) return { found: true, valueRaw: raw, numericValue: numeric, valueType: v.value_type, status: "error", lastUpdateMs: v.last_update_ms ?? null };
-    if (v.stale) return { found: true, valueRaw: raw, numericValue: numeric, valueType: v.value_type, status: "stale", lastUpdateMs: v.last_update_ms ?? null };
-    return { found: true, valueRaw: raw, numericValue: numeric, valueType: v.value_type, status: raw == null ? "missing" : "ok", lastUpdateMs: v.last_update_ms ?? null };
-  }
-  // ── Expression drag payload ────────────────────────────────────────────
-  interface ExpressionDragPayload { expression: string; valueType?: WatchVariable["value_type"]; source: "watch"|"symbol"|"recent"|"quickTemplate"|"manual"|"stream"; label?: string; typeName?: string|null; }
-  function makeExpressionDragPayload(p: Omit<ExpressionDragPayload, "kind">): string { return JSON.stringify({ kind: "octolink.expression" as const, ...p }); }
-  function parseExpressionDragPayload(raw: string): ExpressionDragPayload|null {
-    try { if (!raw?.trim()) return null; if (raw.trim().startsWith("{")) { const p=JSON.parse(raw); if (p?.kind!=="octolink.expression"||!p.expression?.trim()) return null; return { expression:p.expression.trim(), valueType:p.valueType, source:p.source||"manual", label:p.label, typeName:p.typeName }; } const expr=raw.trim(); if(!expr)return null; return { expression:expr, valueType:inferValueTypeFromExpression(expr), source:"manual", label:expr.split(".").pop()||expr, typeName:null }; } catch { return null; }
-  }
-  function handleWidgetExpressionDragOver(e: React.DragEvent, widgetId: string) { const has=Array.from(e.dataTransfer.types).some(t=>t==="application/octolink-expression"||t==="text/plain"); if(!has)return; e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect="copy"; setBindingDropTargetId(widgetId); }
-  function handleWidgetExpressionDrop(e: React.DragEvent, widgetId: string) { e.preventDefault(); e.stopPropagation(); setBindingDropTargetId(null); const raw=e.dataTransfer.getData("application/octolink-expression")||e.dataTransfer.getData("text/plain"); const p=parseExpressionDragPayload(raw); if(!p)return; bindExpressionToWidget(widgetId, p.expression, { valueType: p.valueType??inferValueTypeFromExpression(p.expression), label: p.label??p.expression.split(".").pop()??p.expression, source:"watch", addMissingToWatch:true }); setSingleWidgetSelection(widgetId); }
-  function handleCanvasExpressionDrop(e: React.DragEvent) { const raw=e.dataTransfer.getData("application/octolink-expression"); const p=parseExpressionDragPayload(raw); if(!p)return; const pos=clientPointToGrid(e.clientX,e.clientY); const size=getDefaultWidgetSize("numeric_card"); const id=`numeric_card-${Date.now()}`; const w: DashboardWidget={id,type:"numeric_card",title:p.expression,layout:{x:pos.x,y:pos.y,w:size.w,h:size.h},bindings:[makeWidgetBinding(p.expression,p.valueType)],config:{}}; commitCanvasChange(prev=>({...prev,updatedAt:new Date().toISOString(),widgets:[...prev.widgets,w]})); setSelectedWidgetId(id); setDashboardMode("dashboard"); }
-
-  const [bindingDropTargetId, setBindingDropTargetId] = useState<string|null>(null);
-
-  // ── Widget binding status ──────────────────────────────────────────────
-  function getBindingStatus(b: WidgetBinding|undefined, wvs: WatchVariable[]): "no_binding"|"missing"|"no_data"|"ok"|"error"|"stale" { if(!b||!b.expression)return"no_binding"; if(b.source==="stream"||b.expression.startsWith("stream:")){const r=getBindingRuntimeValue(b);return r.status==="error"?"error":r.status==="stale"?"stale":!r.found?"missing":r.valueRaw==null?"no_data":"ok";} const wv=wvs.find(v=>v.expression===b.expression);if(!wv)return"missing";if(wv.stale)return"stale";if(wv.error||wv.last_error)return"error";if(wv.value==null||String(wv.value).trim()==="")return"no_data";return"ok"; }
-  function getWidgetBindingSummary(widget:DashboardWidget,wvs:WatchVariable[]):{status:string;label:string} { if(!widget.bindings||widget.bindings.length===0)return{status:"no_binding",label:t.noBinding||"No Binding"};const ss=widget.bindings.map(b=>getBindingStatus(b,wvs));if(ss.includes("error"))return{status:"error",label:t.bindingError||"Error"};if(ss.includes("stale"))return{status:"stale",label:t.bindingStale||"Stale"};if(ss.includes("missing"))return{status:"missing",label:t.missingWatch||"Missing"};if(ss.includes("no_data"))return{status:"no_data",label:t.noData||"No Data"};return{status:"ok",label:t.bindingOk||"OK"}; }
-  function getWatchExpressionUsage(expression:string):DashboardWidget[]{return dashboardCanvas.widgets.filter(w=>w.bindings?.some(b=>b.expression===expression));}
-
-  function bindExpressionToWidget(widgetId: string, expression: string, opts?: { valueType?: WatchVariable["value_type"]; label?: string; source?: string; addMissingToWatch?: boolean }) {
-    const expr = expression.trim();
-    if (!expr) return;
-    const vt = opts?.valueType || inferValueTypeFromExpression(expr);
-    const isStream = opts?.source === "stream" || expr.startsWith("stream:");
-    if (!isStream && opts?.addMissingToWatch !== false && !watchVars.some((v) => v.expression === expr)) {
-      addWatchExpression(expr, vt, { plotVisible: false });
-    }
-    const existing = dashboardCanvas.widgets.find(w => w.id === widgetId);
-    if (!existing) return;
-    if (existing.bindings?.some(b => b.expression === expr)) { setProfileMessage({ type: "info", text: language === "zh" ? `${expr} 已绑定` : `${expr} already bound` }); return; }
-    const bindingSource = isStream ? "stream" as const : (opts?.source as WidgetBinding["source"]) || "watch";
-    const nextBindings = normalizeWidgetBindings([...(existing.bindings || []), makeWidgetBinding(expr, vt, { source: bindingSource, label: opts?.label })]);
-    commitCanvasChange(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: prev.widgets.map(w => w.id !== widgetId ? w : { ...w, bindings: nextBindings }) }));
-    setProfileMessage({ type: "success", text: language === "zh" ? `已绑定 ${expr}` : `Bound ${expr}` });
-  }
-  function newDashboard() {
-    const next = createDefaultDashboard();
-    setDashboardCanvas(next);
-    setCurrentDashboardPath(null);
-    setDashboardDirty(false);
-    setSelectedWidgetId(null);
-    setSelectedWidgetIds([]);
-    setDashboardUndoStack([]);
-    setDashboardRedoStack([]);
-    setDashboardMode("dashboard");
-  }
-  async function saveDashboard() {
-    try {
-      const path = currentDashboardPath;
-      if (!path) { await saveDashboardAs(); return; }
-      const canvas = { ...dashboardCanvasRef.current, updatedAt: new Date().toISOString() };
-      await invoke("write_text_file", { path, contents: JSON.stringify(canvas, null, 2) });
-      setDashboardCanvas(canvas);
-      setDashboardDirty(false);
-      setProfileMessage({ type: "success", text: language === "zh" ? "仪表盘已保存" : "Dashboard saved" });
-    } catch (e) { setProfileMessage({ type: "error", text: `${language === "zh" ? "保存失败" : "Save failed"}: ${String(e)}` }); }
-  }
-  async function saveDashboardAs() {
-    try {
-      const canvas = { ...dashboardCanvasRef.current, updatedAt: new Date().toISOString() };
-      const defaultName = `${sanitizeFileName(canvas.name)}.octolink.dashboard.json`;
-      const selectedPath = await save({ title: language === "zh" ? "仪表盘另存为" : "Save Dashboard As", defaultPath: defaultName, filters: [{ name: "OctoLink Dashboard", extensions: ["octolink.dashboard.json"] }] }) as string | null;
-      if (!selectedPath) return;
-      await invoke("write_text_file", { path: selectedPath, contents: JSON.stringify(canvas, null, 2) });
-      setDashboardCanvas(canvas);
-      setCurrentDashboardPath(selectedPath);
-      setDashboardDirty(false);
-      setProfileMessage({ type: "success", text: language === "zh" ? "仪表盘已保存" : "Dashboard saved" });
-    } catch (e) { setProfileMessage({ type: "error", text: `${language === "zh" ? "保存失败" : "Save failed"}: ${String(e)}` }); }
-  }
-  async function openDashboard() {
-    try {
-      const selectedPath = await open({ title: language === "zh" ? "打开仪表盘" : "Open Dashboard", filters: [{ name: "OctoLink Dashboard", extensions: ["octolink.dashboard.json"] }] }) as string | null;
-      if (!selectedPath) return;
-      const contents = await invoke<string>("read_text_file", { path: selectedPath });
-      const parsed = JSON.parse(contents);
-      if (parsed.schemaVersion !== 1) { setProfileMessage({ type: "error", text: "Unsupported dashboard version" }); return; }
-      setDashboardCanvas(parsed as DashboardCanvas);
-      setCurrentDashboardPath(selectedPath);
-      setDashboardDirty(false);
-      setSelectedWidgetId(null); setSelectedWidgetIds([]);
-      setDashboardUndoStack([]); setDashboardRedoStack([]);
-      setDashboardMode("dashboard");
-      setProfileMessage({ type: "success", text: language === "zh" ? "仪表盘已加载" : "Dashboard loaded" });
-    } catch (e) { setProfileMessage({ type: "error", text: String(e) }); }
-  }
-
-  // ── Keyboard shortcuts ─────────────────────────────────────────────────
-  useEffect(() => {
-    function isTyping(t: EventTarget | null): boolean { return !!(t as HTMLElement)?.closest("input,textarea,select,[contenteditable]"); }
-    const onKey = (e: KeyboardEvent) => {
-      if (isTyping(e.target)) return;
-      const ctrl = e.ctrlKey || e.metaKey;
-      if (dashboardMode === "dashboard") {
-        if (ctrl && e.key === "z" && !e.shiftKey) { e.preventDefault(); undoCanvasChange(); }
-        else if (ctrl && e.key === "y" || (ctrl && e.key === "z" && e.shiftKey)) { e.preventDefault(); redoCanvasChange(); }
-        else if (ctrl && e.key === "c") { e.preventDefault(); copySelectedWidgets(); }
-        else if (ctrl && e.key === "v") { e.preventDefault(); pasteWidgets(); }
-        else if (ctrl && e.key === "s") { e.preventDefault(); saveWorkspace(); }
-        else if (ctrl && e.key === "d") { e.preventDefault(); duplicateSelectedWidgets(); }
-        else if (ctrl && e.key === "a") { e.preventDefault(); selectAllWidgets(); }
-        else if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); deleteSelectedWidgets(); }
-        else if (e.key === "ArrowLeft") { e.preventDefault(); dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id)).forEach(w => commitUpdateWidgetLayout(w.id, { x: w.layout.x - (e.shiftKey ? 4 : 1) })); }
-        else if (e.key === "ArrowRight") { e.preventDefault(); dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id)).forEach(w => commitUpdateWidgetLayout(w.id, { x: w.layout.x + (e.shiftKey ? 4 : 1) })); }
-        else if (e.key === "ArrowUp") { e.preventDefault(); dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id)).forEach(w => commitUpdateWidgetLayout(w.id, { y: w.layout.y - (e.shiftKey ? 4 : 1) })); }
-        else if (e.key === "ArrowDown") { e.preventDefault(); dashboardCanvas.widgets.filter(w => selectedWidgetIds.includes(w.id)).forEach(w => commitUpdateWidgetLayout(w.id, { y: w.layout.y + (e.shiftKey ? 4 : 1) })); }
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [dashboardMode, selectedWidgetIds, dashboardCanvas, dashboardUndoStack, dashboardRedoStack]);
-
-  // ── Symbol Cache ──────────────────────────────────────────────────────
-  interface SymbolCacheFile { kind: "octolink.symbol-cache"; schemaVersion: 1; elfPath: string; elfFingerprint: { size: number; modifiedMs: number }; createdAt: string; updatedAt: string; source: "offline-gdb"|"offline-gdb+nm"|"runtime-gdb"|"nm-fallback"|"workspace"; variables: GdbVariableSymbol[]; sourceFiles: string[]; typeInfoByExpression?: Record<string, GdbTypeInfo>; expandedByExpression?: Record<string, GdbExpandExpressionResult>; }
-  type SymbolLoadSource = "none"|"cache"|"offline-gdb"|"offline-gdb+nm"|"runtime-gdb"|"fallback-runtime"|"nm-fallback"|"error"|"workspace";
-  const [symbolLoadSource, setSymbolLoadSource] = useState<SymbolLoadSource>("none");
-  const [symbolLoadMessage, setSymbolLoadMessage] = useState("");
-  const symbolCacheRef = useRef<SymbolCacheFile | null>(null);
-  const lastSymbolListRef = useRef<GdbListVariablesResult | null>(null);
-  const [symbolCacheStats, setSymbolCacheStats] = useState({ variables: 0, typeInfo: 0, expanded: 0 });
-  function getSymbolCachePath(elf: string): string { return elf + ".octolink.symbol-cache.json"; }
-  function isSymbolCacheValid(cache: SymbolCacheFile, fp: { size: number; modifiedMs: number }): boolean { return cache?.schemaVersion === 1 && cache?.kind === "octolink.symbol-cache" && cache?.elfFingerprint?.size === fp.size && cache?.elfFingerprint?.modifiedMs === fp.modifiedMs; }
-  async function readSymbolCache(elfPath: string): Promise<SymbolCacheFile|null> { try { const path = getSymbolCachePath(elfPath); const raw = await invoke<string>("read_text_file", { path }); const parsed = JSON.parse(raw); if (parsed?.kind === "octolink.symbol-cache" && parsed?.schemaVersion === 1) return parsed as SymbolCacheFile; return null; } catch { return null; } }
-  async function writeSymbolCache(cache: SymbolCacheFile): Promise<void> { try { const path = getSymbolCachePath(cache.elfPath); await invoke("write_text_file", { path, contents: JSON.stringify(cache, null, 2) }); } catch {} }
-  async function getValidSymbolCache(elfPath: string): Promise<SymbolCacheFile | null> {
-    try {
-      const fp = await invoke<{size:number;modifiedMs:number}>("get_file_fingerprint",{path:elfPath});
-      const cache = await readSymbolCache(elfPath);
-      if (cache && isSymbolCacheValid(cache, fp)) return cache;
-      return null;
-    } catch { return null; }
-  }
-  async function updateSymbolCache(mutator: (cache: SymbolCacheFile) => void): Promise<void> {
-    if (!elfPath) return;
-    try {
-      let cache = symbolCacheRef.current;
-      if (!cache) {
-        const fp = await invoke<{size:number;modifiedMs:number}>("get_file_fingerprint",{path:elfPath}).catch(()=>null);
-        if (!fp) return;
-        cache = await readSymbolCache(elfPath);
-        if (!cache || !isSymbolCacheValid(cache, fp)) {
-          const lr = lastSymbolListRef.current;
-          if (!lr || !lr.variables) return;
-          cache = { kind:"octolink.symbol-cache", schemaVersion:1, elfPath, elfFingerprint:fp, createdAt:new Date().toISOString(), updatedAt:new Date().toISOString(), source:"offline-gdb", variables:lr.variables, sourceFiles:lr.sourceFiles||[], typeInfoByExpression:{}, expandedByExpression:{} };
-        }
-      }
-      mutator(cache);
-      cache.updatedAt = new Date().toISOString();
-      await writeSymbolCache(cache);
-      symbolCacheRef.current = cache;
-      setSymbolCacheStats({ variables:cache.variables?.length||0, typeInfo:Object.keys(cache.typeInfoByExpression||{}).length, expanded:Object.keys(cache.expandedByExpression||{}).length });
-    } catch {}
-  }
-
-  function mergeVariableResults(
-    primary: GdbListVariablesResult | null,
-    secondary: GdbListVariablesResult | null
-  ): GdbListVariablesResult | null {
-    const vars = new Map<string, GdbVariableSymbol>();
-    const sourceFiles = new Set<string>();
-
-    const addResult = (r: GdbListVariablesResult | null) => {
-      if (!r?.variables) return;
-      for (const sf of r.sourceFiles || []) {
-        if (sf) sourceFiles.add(sf);
-      }
-      for (const v of r.variables) {
-        if (!v || !v.name || !v.expression) continue;
-        if (v.expression.startsWith("/") || v.expression.startsWith("\\")) continue;
-        const key = v.expression || v.name;
-        const existing = vars.get(key);
-        if (existing) {
-          // Merge metadata: keep existing主体，补全缺失字段
-          const mergedSourceFile = existing.sourceFile && existing.sourceFile !== "unknown"
-            ? existing.sourceFile
-            : v.sourceFile;
-          const mergedSourcePath = existing.sourcePath || v.sourcePath;
-          vars.set(key, {
-            ...existing,
-            sourceFile: mergedSourceFile,
-            sourcePath: mergedSourcePath,
-            declaration: existing.declaration || v.declaration,
-            typeText: existing.typeText || v.typeText,
-          });
-        } else {
-          vars.set(key, v);
-        }
-      }
-    };
-
-    addResult(primary);
-    addResult(secondary);
-
-    const mergedVars = Array.from(vars.values()).sort((a, b) =>
-      (a.expression || a.name).localeCompare(b.expression || b.name)
-    );
-
-    if (mergedVars.length === 0) return null;
-
-    return {
-      success: true,
-      variables: mergedVars,
-      sourceFiles: Array.from(sourceFiles),
-      rawResponse: [
-        primary?.rawResponse || "",
-        secondary?.rawResponse || "",
-      ].filter(Boolean).join("\n\n--- merged with nm ---\n\n"),
-      elapsedMs: (primary?.elapsedMs || 0) + (secondary?.elapsedMs || 0),
-      error: null,
-      diagnostics: {
-        gdbCount: primary?.variables?.length || 0,
-        nmCount: secondary?.variables?.length || 0,
-        mergedCount: mergedVars.length,
-        gdbError: primary?.error || null,
-        nmError: secondary?.error || null,
-      } as unknown,
-    };
-  }
-
-  async function loadVariablesWithCache(forceReload: boolean) {
-    setVariableTreeLoading(true); setVariableTreeError(""); setSymbolLoadSource("none"); setSymbolLoadMessage("");
-    const offlineGdbPath = resolveOfflineGdbPath();
-    const offlineNmPath = resolveOfflineNmPath();
-    const loadErrors: string[] = [];
-
-    // Reset picker view when loading a fresh dataset
-    const shouldResetPickerView = forceReload || variableTree.length === 0;
-    if (shouldResetPickerView) {
-      resetVariablePickerViewState();
-    }
-
-    try {
-      if (!elfPath) { setSymbolLoadSource("error"); setSymbolLoadMessage(language==="zh"?"请先选择 ELF":"Select ELF first"); setVariableTreeLoading(false); return; }
-      if (forceReload) {
-        symbolCacheRef.current = null;
-        setVariableTree([]); setVariableSourceFiles([]);
-        // resetVariablePickerViewState already called above
-        setExpandedVariableIds({});
-      }
-      if (!forceReload) {
-        const cache = await getValidSymbolCache(elfPath);
-        if (cache) {
-          symbolCacheRef.current = cache;
-          setVariableTreeFromResult({success:true,variables:cache.variables,sourceFiles:cache.sourceFiles,rawResponse:"",elapsedMs:0});
-          if (cache.typeInfoByExpression) setSymbolTypeCache(cache.typeInfoByExpression);
-          setSymbolLoadSource("cache");
-          setSymbolLoadMessage(language==="zh"?"已从缓存加载":"Loaded from cache");
-          setSymbolCacheStats({variables:cache.variables?.length||0,typeInfo:Object.keys(cache.typeInfoByExpression||{}).length,expanded:Object.keys(cache.expandedByExpression||{}).length});
-          setVariableTreeLoading(false); return;
-        }
-      }
-      // Always try both GDB and NM, then merge
-      let gdbResult: GdbListVariablesResult | null = null;
-      let nmResult: GdbListVariablesResult | null = null;
-
-      if (variableProviderMode !== "nm") {
-        try {
-          gdbResult = await invoke<GdbListVariablesResult>("offline_gdb_list_variables",{req:{elfPath,gdbPath:offlineGdbPath}});
-        } catch (e) { loadErrors.push(`offline-gdb: ${String(e)}`); }
-        if (gdbResult && !gdbResult.success) { loadErrors.push(`offline-gdb: ${gdbResult.error || "no variables"}`); }
-      }
-
-      if (variableProviderMode !== "gdb") {
-        try {
-          nmResult = await invoke<GdbListVariablesResult>("offline_nm_list_variables",{req:{elfPath,nmPath:offlineNmPath,gdbPath:offlineGdbPath}});
-        } catch (e) { loadErrors.push(`nm: ${String(e)}`); }
-        if (nmResult && !nmResult.success) { loadErrors.push(`nm: ${nmResult.error || "no variables"}`); }
-      }
-
-      const mergedResult = variableProviderMode === "gdb"
-        ? (gdbResult?.success ? gdbResult : null)
-        : variableProviderMode === "nm"
-          ? (nmResult?.success ? nmResult : null)
-          : mergeVariableResults(
-              gdbResult?.success ? gdbResult : null,
-              nmResult?.success ? nmResult : null
-            );
-
-      if (mergedResult && mergedResult.variables.length > 0) {
-        lastSymbolListRef.current = mergedResult;
-        setVariableTreeFromResult(mergedResult);
-
-        const gdbCount = gdbResult?.variables?.length || 0;
-        const nmCount = nmResult?.variables?.length || 0;
-        const mergedCount = mergedResult.variables.length;
-
-        const src: SymbolLoadSource = variableProviderMode === "gdb" ? "offline-gdb"
-          : variableProviderMode === "nm" ? "nm-fallback"
-          : gdbCount > 0 && nmCount > 0 ? "offline-gdb+nm"
-          : gdbCount > 0 ? "offline-gdb" : "nm-fallback";
-        setSymbolLoadSource(src);
-
-        if (variableProviderMode === "merged") {
-          setSymbolLoadMessage(
-            language === "zh"
-              ? `已加载 ${mergedCount} 个变量（GDB ${gdbCount}，NM ${nmCount}）`
-              : `Loaded ${mergedCount} variables (GDB ${gdbCount}, NM ${nmCount})`
-          );
-        } else {
-          setSymbolLoadMessage(
-            language === "zh"
-              ? `已加载 ${mergedCount} 个变量（${variableProviderMode.toUpperCase()}）`
-              : `Loaded ${mergedCount} variables (${variableProviderMode.toUpperCase()})`
-          );
-        }
-
-        const fp2 = await invoke<{size:number;modifiedMs:number}>("get_file_fingerprint",{path:elfPath}).catch(()=>null);
-        if (fp2) {
-          const prevCache = symbolCacheRef.current;
-          await writeSymbolCache({
-            kind:"octolink.symbol-cache",schemaVersion:1,elfPath,elfFingerprint:fp2,
-            createdAt:(prevCache?.elfFingerprint?.size===fp2.size&&prevCache?.elfFingerprint?.modifiedMs===fp2.modifiedMs&&prevCache?.createdAt)?prevCache.createdAt:new Date().toISOString(),
-            updatedAt:new Date().toISOString(),source: variableProviderMode === "merged" ? "offline-gdb+nm" : variableProviderMode === "gdb" ? "offline-gdb" : "nm-fallback",
-            variables:mergedResult.variables,sourceFiles:mergedResult.sourceFiles,
-            typeInfoByExpression:prevCache?.typeInfoByExpression??{},
-            expandedByExpression:prevCache?.expandedByExpression??{},
-          });
-          symbolCacheRef.current = await readSymbolCache(elfPath);
-          setSymbolCacheStats({variables:mergedCount,typeInfo:Object.keys(prevCache?.typeInfoByExpression??{}).length,expanded:Object.keys(prevCache?.expandedByExpression??{}).length});
-        }
-        setVariableTreeLoading(false); return;
-      }
-      // Runtime GDB fallback
-      if (gdbStatus.running) {
-        loadGlobalVariables?.();
-        setSymbolLoadSource("fallback-runtime");
-        setSymbolLoadMessage(language==="zh"?"离线失败，回退在线":"Offline failed, using Runtime");
-      } else {
-        const details = loadErrors.join("\n");
-        setSymbolLoadSource("error");
-        setSymbolLoadMessage(language==="zh"?`离线解析失败：${loadErrors[loadErrors.length-1]||"未知错误"}`:`Offline load failed: ${loadErrors[loadErrors.length-1]||"unknown error"}`);
-        setVariableTreeError(language==="zh"?`变量加载失败。\n${details}`:`Variable load failed.\n${details}`);
-        console.warn("[VariablePicker] loadVariablesWithCache failed", { elfPath, offlineGdbPath, offlineNmPath, loadErrors });
-      }
-    } catch(e) {
-      const msg = String(e);
-      if (msg.includes("missing required key")) setVariableTreeError(language==="zh"?"离线 GDB 参数错误：缺少 req":"Offline GDB arg error: missing req");
-      else if (msg.includes("timeout")||msg.includes("timed out")) setVariableTreeError(language==="zh"?"离线 GDB 超时，请检查 GDB 路径和 ELF 调试信息":"Offline GDB timeout");
-      else if (msg.includes("spawn")||msg.includes("not found")) setVariableTreeError(language==="zh"?"无法启动 arm-none-eabi-gdb，请检查 GDB 路径":"Cannot start arm-none-eabi-gdb");
-      else setVariableTreeError(msg);
-      setSymbolLoadSource("error"); setSymbolLoadMessage(String(e));
-    } finally { setVariableTreeLoading(false); }
-  }
-  function setVariableTreeFromResult(result: GdbListVariablesResult) {
-    const seen = new Set<string>();
-    const nodes: VariableTreeNode[] = [];
-    for (const v of result.variables || []) {
-      if (!v?.name || !v?.expression) continue;
-      if (v.expression.startsWith("/") || v.expression.startsWith("\\")) continue;
-      const sourceKey = getVariableSymbolSourceKey(v);
-      const id = `var:${sourceKey}:${v.expression}`;
-      if (seen.has(id)) continue;
-      seen.add(id);
-      nodes.push({
-        id, name: v.name, expression: v.expression,
-        sourceFile: v.sourceFile || "unknown", sourcePath: v.sourcePath || null,
-        typeName: v.typeText || null, valueTypeHint: null,
-        drawable: true, expandable: true,
-        loadedChildren: false, loadingChildren: false,
-        children: [], raw: v,
-      });
-    }
-    console.debug("[VariablePicker] loaded variables", {
-      total: nodes.length,
-      files: Array.from(new Set(nodes.map(getVariableNodeSourceKey))).length,
-      selectedSourceFile,
-      variableSearch,
-      collapsedGroups: Object.values(collapsedVariableFileGroups).filter(Boolean).length,
-    });
-    setVariableTree(nodes);
-    setVariableSourceFiles(result.sourceFiles || []);
-  }
-
-  // ── Variable Picker state ───────────────────────────────────────────────
-  const [variablePickerOpen, setVariablePickerOpen] = useState(false);
-  const [_variableSourceFiles, setVariableSourceFiles] = useState<string[]>([]);
-  const [selectedSourceFile, setSelectedSourceFile] = useState<string>("all");
-  const [variableTree, setVariableTree] = useState<VariableTreeNode[]>([]);
-  const [variableTreeLoading, setVariableTreeLoading] = useState(false);
-  const [variableTreeError, setVariableTreeError] = useState("");
-  const [variableSearch, setVariableSearch] = useState("");
-  const [expandedVariableIds, setExpandedVariableIds] = useState<Record<string, boolean>>({});
-  const [selectedVariableNodeId, setSelectedVariableNodeId] = useState<string | null>(null);
-  const [collapsedVariableFileGroups, setCollapsedVariableFileGroups] = useState<Record<string, boolean>>({});
-  const [collapsedSourceDirs, setCollapsedSourceDirs] = useState<Record<string, boolean>>({});
-  type VariableProviderMode = "merged" | "gdb" | "nm";
-  const [variableProviderMode, setVariableProviderMode] = useState<VariableProviderMode>("merged");
-
-  // ── Variable Picker view reset helpers ──────────────────────────────
-  function resetVariablePickerViewState() {
-    setSelectedSourceFile("all");
-    setVariableSearch("");
-    setCollapsedVariableFileGroups({});
-    setCollapsedSourceDirs({});
-    setSelectedVariableNodeId(null);
-  }
-
-  function getValidVariableCount(): number {
-    return variableTree.filter((n) => !isInvalidVariableNode(n)).length;
-  }
-
-  function hasVariablePickerViewFilter(): boolean {
-    return normalizeSourceKey(selectedSourceFile) !== "all"
-      || variableSearch.trim().length > 0
-      || Object.values(collapsedVariableFileGroups).some(Boolean);
-  }
-
-  // ── Variable Picker auto-load (useEffect instead of render IIFE) ────
-  const variablePickerAutoLoadKeyRef = useRef<string>("");
-  useEffect(() => {
-    if (!variablePickerOpen) { variablePickerAutoLoadKeyRef.current = ""; return; }
-    if (!elfPath || variableTreeLoading || variableTree.length > 0) return;
-    if (symbolLoadSource !== "none") return;
-    const key = `${elfPath}|${gdbExePath}|${toolchainBinDir}`;
-    if (variablePickerAutoLoadKeyRef.current === key) return;
-    variablePickerAutoLoadKeyRef.current = key;
-    void loadVariablesWithCache(false);
-  }, [variablePickerOpen, elfPath, gdbExePath, toolchainBinDir, variableTreeLoading, variableTree.length, symbolLoadSource]);
-
-  // ── ELF path change: clear stale variable tree ──────────────────────
-  const lastElfPathForVariableTreeRef = useRef("");
-  useEffect(() => {
-    if (lastElfPathForVariableTreeRef.current === elfPath) return;
-    lastElfPathForVariableTreeRef.current = elfPath;
-    setVariableTree([]); setVariableSourceFiles([]);
-    resetVariablePickerViewState();
-    setExpandedVariableIds({});
-    setVariableTreeError(""); setSymbolLoadSource("none"); setSymbolLoadMessage("");
-  }, [elfPath]);
+  // ── Variable Picker actions (extracted to src/app/useVariablePickerActions.ts) ──
+  const {
+    variablePickerOpen, setVariablePickerOpen,
+    selectedSourceFile, setSelectedSourceFile,
+    variableTree,
+    variableTreeLoading,
+    variableTreeError,
+    variableSearch, setVariableSearch,
+    expandedVariableIds, setExpandedVariableIds,
+    selectedVariableNodeId, setSelectedVariableNodeId,
+    collapsedVariableFileGroups, setCollapsedVariableFileGroups,
+    collapsedSourceDirs, setCollapsedSourceDirs,
+    variableProviderMode, setVariableProviderMode,
+    resetVariablePickerViewState,
+    getValidVariableCount,
+    hasVariablePickerViewFilter,
+    loadVariablesWithCache,
+    loadGlobalVariables,
+    expandVariableNode,
+    addVariableNodeToWatch,
+    batchAddDrawableChildren,
+    getFilteredVariableTree,
+    getGroupedVariableTree,
+    sourceFilesForSidebar,
+    projectRootForVariablePicker,
+    sourceFileTree,
+  } = useVariablePickerActions({
+    elfPath, gdbExePath, toolchainBinDir,
+    gdbStatus, language, t,
+    setProfileMessage,
+    watchVars, setSelectedWatchId,
+    addWatchExpressionRef,
+    addToRecentAdded,
+    symbolLoadSource, setSymbolLoadSource,
+    symbolLoadMessage, setSymbolLoadMessage,
+    symbolCacheRef, lastSymbolListRef,
+    symbolCacheStats, setSymbolCacheStats,
+    symbolTypeCache, setSymbolTypeCache,
+  });
 
   // ── Plot autofit listener ─────────────────────────────────────────────
-  useEffect(() => {
-    const handler = () => {
-      setPlotXMode("auto_fit");
-      setAutoScaleY(true);
-      setChartYZoom(1);
-      setChartVersion((v) => v + 1);
-    };
-    window.addEventListener("octolink-plot-autofit", handler);
-    return () => window.removeEventListener("octolink-plot-autofit", handler);
-  }, []);
-
-  // ── Watch session tracking (for session-aware plot line breaks) ────────
-  const [watchSessionId, setWatchSessionId] = useState(0);
-  const watchSessionIdRef = useRef(0);
-  useEffect(() => { watchSessionIdRef.current = watchSessionId; }, [watchSessionId]);
-  function beginNewWatchSession() {
-    setWatchSessionId((prev) => {
-      const next = prev + 1;
-      watchSessionIdRef.current = next;
-      return next;
-    });
-  }
-
-  // ── Watch Analytics helper ────────────────────────────────────────────
-  interface WatchStats { count: number; min: number | null; max: number | null; mean: number | null; latest: number | null; delta: number | null; slopePerSec: number | null; ageMs: number | null; }
-  function computeWatchStats(points: WatchSamplePoint[], windowMs?: number): WatchStats {
-    const now = Date.now();
-    const cutoff = windowMs ? now - windowMs : 0;
-    const windowed = windowMs ? points.filter(p => p.t >= cutoff) : points;
-    const count = windowed.length;
-    if (count === 0) return { count: 0, min: null, max: null, mean: null, latest: null, delta: null, slopePerSec: null, ageMs: null };
-    let min = Infinity, max = -Infinity, sum = 0;
-    for (const p of windowed) {
-      if (p.value < min) min = p.value;
-      if (p.value > max) max = p.value;
-      sum += p.value;
-    }
-    const latest = windowed[count - 1].value;
-    const mean = sum / count;
-    const delta = count >= 2 ? latest - windowed[0].value : null;
-    const dt = count >= 2 ? (windowed[count - 1].t - windowed[0].t) / 1000 : 0;
-    const slopePerSec = dt > 0 && delta !== null ? delta / dt : null;
-    const ageMs = now - windowed[count - 1].t;
-    return { count, min: min === Infinity ? null : min, max: max === -Infinity ? null : max, mean, latest, delta, slopePerSec, ageMs };
-  }
-
-  // ── Session System ────────────────────────────────────────────────────
-  interface OctoLinkSession { schemaVersion: 1; name: string; startedAt: string; updatedAt: string; profileName: string; elfPath: string; markers: SessionMarker[]; watchVariables: { expression: string; valueType: string; visible: boolean }[]; layout: WorkspaceLayout; notes: string; }
-  const [sessionName, setSessionName] = useState(() => `Session ${new Date().toLocaleDateString()}`);
-  const [sessionNotes, setSessionNotes] = useState("");
-  const [sessionStartedAt, setSessionStartedAt] = useState(() => new Date().toISOString());
-  function buildSession(): OctoLinkSession {
-    return { schemaVersion: 1, name: sessionName, startedAt: sessionStartedAt, updatedAt: new Date().toISOString(), profileName: currentProfileName, elfPath, markers: sessionMarkers, watchVariables: watchVars.map(v => ({ expression: v.expression, valueType: v.value_type, visible: chartVisibleIds[v.id] === true })), layout: workspaceLayout, notes: sessionNotes };
-  }
-  async function saveSession() {
-    try {
-      const session = buildSession();
-      const defaultName = `${sanitizeFileName(sessionName)}.octosession.json`;
-      const selectedPath = await save({ title: "Save Session", defaultPath: defaultName, filters: [{ name: "OctoLink Session", extensions: ["octosession.json"] }] }) as string | null;
-      if (!selectedPath) return;
-      await invoke("write_text_file", { path: selectedPath, contents: JSON.stringify(session, null, 2) });
-      setProfileMessage({ type: "success", text: language === "zh" ? "会话已保存" : "Session saved" });
-    } catch (e) { setProfileMessage({ type: "error", text: String(e) }); }
-  }
-  async function openSession() {
-    try {
-      const selectedPath = await open({ title: "Open Session", filters: [{ name: "OctoLink Session", extensions: ["octosession.json"] }] }) as string | null;
-      if (!selectedPath) return;
-      const contents = await invoke<string>("read_text_file", { path: selectedPath });
-      const session = JSON.parse(contents) as OctoLinkSession;
-      if (session.schemaVersion !== 1) { setProfileMessage({ type: "error", text: "Unsupported session version" }); return; }
-      setSessionName(session.name);
-      setSessionNotes(session.notes || "");
-      setSessionStartedAt(session.startedAt);
-      if (session.markers) setSessionMarkers(session.markers);
-      if (session.layout) { setWorkspaceLayout(session.layout); wsLayoutRef.current = session.layout; }
-      setProfileMessage({ type: "success", text: language === "zh" ? "会话已加载" : "Session loaded" });
-    } catch (e) { setProfileMessage({ type: "error", text: String(e) }); }
-  }
-  function newSession() {
-    const yn = window.confirm(language === "zh" ? "新建会话将清空 markers 和历史数据，继续？" : "New session will clear markers and history. Continue?");
-    if (!yn) return;
-    setSessionMarkers([]);
-    watchHistoryRef.current = {};
-    setChartVersion(v => v + 1);
-    setSessionName(`Session ${new Date().toLocaleDateString()}`);
-    setSessionNotes("");
-    setSessionStartedAt(new Date().toISOString());
-  }
-
-  // ── Session Markers ────────────────────────────────────────────────────
-  const [sessionMarkers, setSessionMarkers] = useState<SessionMarker[]>([]);
-
-  function addSessionMarker(label: string) {
-    const marker: SessionMarker = {
-      id: `marker-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      t: Date.now(),
-      label,
-      sessionId: watchSessionIdRef.current,
-    };
-    setSessionMarkers((prev) => [...prev, marker]);
-  }
+  usePlotAutofitListener(setPlotXMode, setAutoScaleY, setChartYZoom, setChartVersion);
 
   // ── Variable Picker resizable pane widths ───────────────────────────────
-  const [pickerLeftWidth, setPickerLeftWidth] = useState<number>(() => {
-    try { return Number(localStorage.getItem("octolink.pickerLeftWidth")) || 280; } catch { return 280; }
-  });
-  const [pickerRightWidth, setPickerRightWidth] = useState<number>(() => {
-    try { return Number(localStorage.getItem("octolink.pickerRightWidth")) || 300; } catch { return 300; }
-  });
-  const pickerLeftRef = useRef(pickerLeftWidth);
-  const pickerRightRef = useRef(pickerRightWidth);
-  useEffect(() => { pickerLeftRef.current = pickerLeftWidth; }, [pickerLeftWidth]);
-  useEffect(() => { pickerRightRef.current = pickerRightWidth; }, [pickerRightWidth]);
-
-  const handlePickerResizerDown = useCallback((side: "left" | "right") => (e: React.PointerEvent) => {
-    const resizer = e.currentTarget as HTMLElement;
-    try { resizer.setPointerCapture(e.pointerId); } catch {}
-    resizer.classList.add("active");
-    const startX = e.clientX;
-    const startWidth = side === "left" ? pickerLeftRef.current : pickerRightRef.current;
-    const minW = side === "left" ? 220 : 260;
-    const maxW = 500;
-
-    const onMove = (ev: PointerEvent) => {
-      const delta = ev.clientX - startX;
-      const newWidth = side === "left" ? startWidth + delta : startWidth - delta;
-      const clamped = Math.max(minW, Math.min(maxW, Math.round(newWidth)));
-      if (side === "left") {
-        pickerLeftRef.current = clamped;
-        setPickerLeftWidth(clamped);
-      } else {
-        pickerRightRef.current = clamped;
-        setPickerRightWidth(clamped);
-      }
-    };
-
-    const onUp = () => {
-      resizer.classList.remove("active");
-      resizer.removeEventListener("pointermove", onMove);
-      resizer.removeEventListener("pointerup", onUp);
-      resizer.removeEventListener("pointercancel", onUp);
-      localStorage.setItem("octolink.pickerLeftWidth", String(pickerLeftRef.current));
-      localStorage.setItem("octolink.pickerRightWidth", String(pickerRightRef.current));
-    };
-
-    resizer.addEventListener("pointermove", onMove);
-    resizer.addEventListener("pointerup", onUp);
-    resizer.addEventListener("pointercancel", onUp);
-  }, []);
+  const { pickerLeftWidth, pickerRightWidth, handlePickerResizerDown } = useVariablePickerLayout();
 
   // ── Workspace resizable layout ──────────────────────────────────────────
-  interface WorkspaceLayout { leftWidth: number; rightWidth: number; consoleHeight: number; }
-  const DEFAULT_WORKSPACE_LAYOUT: WorkspaceLayout = { leftWidth: 300, rightWidth: 320, consoleHeight: 180 };
-  const [workspaceLayout, setWorkspaceLayout] = useState<WorkspaceLayout>(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem("octolink.workspaceLayout") || "");
-      if (saved && typeof saved.leftWidth === "number" && typeof saved.rightWidth === "number" && typeof saved.consoleHeight === "number") {
-        return {
-          leftWidth: Math.max(260, Math.min(460, saved.leftWidth)),
-          rightWidth: Math.max(260, Math.min(520, saved.rightWidth)),
-          consoleHeight: Math.max(120, Math.min(360, saved.consoleHeight)),
-        };
-      }
-    } catch {}
-    return DEFAULT_WORKSPACE_LAYOUT;
-  });
-  const wsLayoutRef = useRef(workspaceLayout);
-  useEffect(() => { wsLayoutRef.current = workspaceLayout; }, [workspaceLayout]);
-  useEffect(() => {
-    localStorage.setItem("octolink.workspaceLayout", JSON.stringify(workspaceLayout));
-  }, [workspaceLayout]);
-  function resetWorkspaceLayout() {
-    setWorkspaceLayout(DEFAULT_WORKSPACE_LAYOUT);
-    wsLayoutRef.current = DEFAULT_WORKSPACE_LAYOUT;
-  }
-
-  // ── Layout Presets ─────────────────────────────────────────────────────
-  const LAYOUT_PRESETS: Record<string, WorkspaceLayout> = {
-    balanced: { leftWidth: 300, rightWidth: 320, consoleHeight: 180 },
-    plot_focus: { leftWidth: 260, rightWidth: 280, consoleHeight: 90 },
-    watch_focus: { leftWidth: 260, rightWidth: 430, consoleHeight: 140 },
-    console_focus: { leftWidth: 300, rightWidth: 300, consoleHeight: 320 },
-    variable_work: { leftWidth: 360, rightWidth: 380, consoleHeight: 120 },
-  };
-  type LayoutPreset = keyof typeof LAYOUT_PRESETS;
-  function applyLayoutPreset(preset: LayoutPreset) {
-    const layout = LAYOUT_PRESETS[preset];
-    if (layout) {
-      setWorkspaceLayout(layout);
-      wsLayoutRef.current = layout;
-    }
-  }
-
-  // ── Dockable / Floating Panel System ────────────────────────────────────
-  type DockPanelId = "watch" | "console" | "inspector" | "dataSources";
-  type DockZone = "right" | "bottom" | "floating";
-  interface DockPanelState {
-    id: DockPanelId;
-    title: string;
-    zone: DockZone;
-    visible: boolean;
-    floating?: { x: number; y: number; w: number; h: number };
-  }
-  const DEFAULT_DOCK_PANELS: Record<DockPanelId, DockPanelState> = {
-    watch: { id: "watch", title: "Watch Variables", zone: "right", visible: true },
-    console: { id: "console", title: "Console", zone: "bottom", visible: true },
-    inspector: { id: "inspector", title: "Inspector", zone: "right", visible: true },
-    dataSources: { id: "dataSources", title: "Data Sources", zone: "right", visible: true },
-  };
-  function normalizeDockPanels(raw: any): Record<DockPanelId, DockPanelState> {
-    const merged: Record<string, DockPanelState> = {};
-    for (const key of Object.keys(DEFAULT_DOCK_PANELS) as DockPanelId[]) {
-      const def = DEFAULT_DOCK_PANELS[key];
-      if (raw && typeof raw === "object" && raw[key] && typeof raw[key] === "object") {
-        const r = raw[key];
-        let zone: DockZone = ["right","bottom","floating"].includes(r.zone) ? r.zone : getDefaultDockZone(key);
-        // Migrate old "left" zone to "right" since left sidebar is now fixed
-        if (zone === ("left" as any)) zone = "right";
-        const visible = typeof r.visible === "boolean" ? r.visible : true;
-        let floating = r.floating;
-        if (zone === "floating" && (!floating || typeof floating.x !== "number")) {
-          floating = defaultFloatingRect(key);
-        }
-        merged[key] = { id: key, title: r.title ?? def.title, zone, visible, floating };
-      } else {
-        merged[key] = { ...def };
-      }
-    }
-    return merged as Record<DockPanelId, DockPanelState>;
-  }
-  function getDefaultDockZone(id: DockPanelId): DockZone {
-    if (id === "console") return "bottom";
-    return "right";
-  }
-  function defaultFloatingRect(id: DockPanelId) {
-    return {
-      x: 120 + Math.floor(Math.random() * 200),
-      y: 60 + Math.floor(Math.random() * 100),
-      w: id === "console" ? 860 : id === "watch" ? 620 : 420,
-      h: id === "console" ? 560 : id === "watch" ? 460 : 520,
-    };
-  }
-  const [dockPanels, setDockPanels] = useState<Record<DockPanelId, DockPanelState>>(() => {
-    try {
-      // Try v4 first, fall back to v3 (ignoring activeSide from v3)
-      const saved = JSON.parse(localStorage.getItem("octolink.dockPanels.v4") || localStorage.getItem("octolink.dockPanels.v3") || "");
-      if (saved && typeof saved === "object") delete saved.activeSide; // strip legacy
-      return normalizeDockPanels(saved);
-    } catch { return DEFAULT_DOCK_PANELS; }
-  });
-  useEffect(() => {
-    localStorage.setItem("octolink.dockPanels.v4", JSON.stringify(dockPanels));
-  }, [dockPanels]);
-
-  // Zone-aware helpers — any panel can dock to any zone
-  const PANEL_ORDER: DockPanelId[] = ["dataSources", "watch", "inspector", "console"];
-
-  function getPanelsInZone(zone: Exclude<DockZone, "floating">): DockPanelId[] {
-    return PANEL_ORDER.filter(id => dockPanels[id]?.visible && dockPanels[id]?.zone === zone);
-  }
-
-  function hasDockZone(zone: Exclude<DockZone, "floating">): boolean {
-    return getPanelsInZone(zone).length > 0;
-  }
-
-  // Legacy helper kept for non-zone contexts (e.g. widget inspector conditional)
-  const isDockedVisible = (id: DockPanelId, zone: DockZone) =>
-    !!dockPanels[id]?.visible && dockPanels[id]?.zone === zone;
-
-  // Computed: which zones have visible docked panels
-  const hasRightDock = hasDockZone("right");
-  const hasBottomDock = hasDockZone("bottom");
-
-  // Fixed left sidebar width
-  const FIXED_LEFT_SIDEBAR_WIDTH = 260;
-
-  // Dynamic workbench grid columns: [rail 56px] [fixed left sidebar] [center fr] [right resizer] [right rail]
-  const workbenchGridColumns = [
-    "56px",
-    `${FIXED_LEFT_SIDEBAR_WIDTH}px`,
-    "minmax(0, 1fr)",
-    hasRightDock ? "6px" : "0px",
-    hasRightDock ? `${workspaceLayout.rightWidth}px` : "0px",
-  ].join(" ");
-
-  // Dynamic workbench grid rows: [row1: main content] [row2: bottom resizer] [row3: bottom dock]
-  const workbenchGridRows = hasBottomDock
-    ? `minmax(0, 1fr) 6px ${Math.max(160, workspaceLayout.consoleHeight)}px`
-    : `minmax(0, 1fr)`;
-
-  // Dock preview state (shown when dragging a floating panel near an edge)
-  type DockPreview = { zone: Exclude<DockZone, "floating">; rect: { x: number; y: number; w: number; h: number }; panelId: DockPanelId } | null;
-  const [dockPreview, setDockPreview] = useState<DockPreview>(null);
-
-  function getWorkbenchRect(): DOMRect | null {
-    return document.querySelector(".workbench")?.getBoundingClientRect() ?? null;
-  }
-
-  function getDockPreviewRect(zone: Exclude<DockZone, "floating">): { x: number; y: number; w: number; h: number } | null {
-    const rect = getWorkbenchRect();
-    if (!rect) return null;
-    const railW = 56;
-    const leftW = FIXED_LEFT_SIDEBAR_WIDTH;
-    // Always use target dimensions for preview — not conditional on current dock state
-    const rightW = Math.max(260, Math.min(520, workspaceLayout.rightWidth || DEFAULT_WORKSPACE_LAYOUT.rightWidth));
-    const bottomH = Math.max(160, Math.min(360, workspaceLayout.consoleHeight || DEFAULT_WORKSPACE_LAYOUT.consoleHeight));
-
-    if (zone === "right") {
-      return { x: rect.right - rightW, y: rect.top, w: rightW, h: rect.height };
-    }
-    if (zone === "bottom") {
-      return { x: rect.left + railW + leftW, y: rect.bottom - bottomH, w: rect.width - railW - leftW, h: bottomH };
-    }
-    return null;
-  }
-
-  function getDockZoneAtPoint(x: number, y: number, id: DockPanelId): DockPreview {
-    const rect = getWorkbenchRect();
-    if (!rect) return null;
-    const threshold = 96;
-
-    if (x > rect.right - threshold) {
-      const r = getDockPreviewRect("right");
-      return r && r.w > 0 && r.h > 0 ? { zone: "right", panelId: id, rect: r } : null;
-    }
-    if (y > rect.bottom - threshold) {
-      const r = getDockPreviewRect("bottom");
-      return r && r.w > 0 && r.h > 0 ? { zone: "bottom", panelId: id, rect: r } : null;
-    }
-    return null;
-  }
-
-  function floatPanel(id: DockPanelId) {
-    setDockPanels(prev => ({
-      ...prev,
-      [id]: {
-        ...prev[id],
-        zone: "floating",
-        visible: true,
-        floating: prev[id].floating ?? defaultFloatingRect(id),
-      },
-    }));
-  }
-
-  function floatPanelFromRect(id: DockPanelId, rect: DOMRect, _clientX: number, _clientY: number) {
-    const defaultW = id === "console" ? 860 : id === "watch" ? 620 : 420;
-    const defaultH = id === "console" ? 560 : id === "watch" ? 460 : 520;
-    setDockPanels(prev => ({
-      ...prev,
-      [id]: {
-        ...prev[id],
-        zone: "floating",
-        visible: true,
-        floating: {
-          x: Math.max(8, Math.min(window.innerWidth - defaultW - 8, rect.left)),
-          y: Math.max(52, Math.min(window.innerHeight - defaultH - 8, rect.top)),
-          w: prev[id].floating?.w ?? defaultW,
-          h: prev[id].floating?.h ?? defaultH,
-        },
-      },
-    }));
-  }
-
-  function dockPanelTo(id: DockPanelId, zone?: DockZone) {
-    const z = zone ?? getDefaultDockZone(id);
-    setDockPanels(prev => ({ ...prev, [id]: { ...prev[id], zone: z, visible: true } }));
-  }
-
-  function hidePanel(id: DockPanelId) {
-    setDockPanels(prev => ({ ...prev, [id]: { ...prev[id], visible: false } }));
-  }
-
-  function showPanel(id: DockPanelId) {
-    setDockPanels(prev => {
-      const p = prev[id] ?? DEFAULT_DOCK_PANELS[id];
-      const isFloating = p.zone === "floating";
-      return {
-        ...prev,
-        [id]: {
-          ...p,
-          visible: true,
-          zone: isFloating ? "floating" : getDefaultDockZone(id),
-          floating: p.floating ?? (isFloating ? defaultFloatingRect(id) : undefined),
-        },
-      };
-    });
-  }
-
-  // Floating panel drag/resize state
-  const floatingDragRef = useRef<{ id: DockPanelId; startX: number; startY: number; origX: number; origY: number; el: HTMLElement | null; lastZone: string | null; raf: number } | null>(null);
-  const floatingResizeRef = useRef<{ id: DockPanelId; startX: number; startY: number; origW: number; origH: number; el: HTMLElement | null; raf: number } | null>(null);
-  const floatingPanelRefs = useRef<Record<string, HTMLElement | null>>({});
-
-  // ── Unified global listener cleanup ─────────────────────────────────
-  // Prevents dangling window listeners after HMR / unmount.
-  const globalCleanupRef = useRef<Set<() => void>>(new Set());
-
-  function addGlobalListener<K extends keyof WindowEventMap>(
-    target: Window,
-    type: K,
-    listener: (ev: WindowEventMap[K]) => void,
-    options?: boolean | AddEventListenerOptions,
-  ) {
-    target.addEventListener(type, listener as EventListener, options);
-    const cleanup = () => { try { target.removeEventListener(type, listener as EventListener, options); } catch {} };
-    globalCleanupRef.current.add(cleanup);
-    return () => { cleanup(); globalCleanupRef.current.delete(cleanup); };
-  }
-
-  function cleanupTransientUiState() {
-    floatingDragRef.current = null;
-    floatingResizeRef.current = null;
-    dockDragCandidateRef.current = null;
-    marqueeRef.current = null;
-    widgetDragRef.current = null;
-    paletteDragRef.current = null;
-    exprDragRef.current = null;
-    try {
-      document.body.classList.remove(
-        "octolink-panel-dragging",
-        "octolink-panel-resizing",
-        "octolink-widget-dragging",
-        "octolink-palette-dragging",
-        "octolink-expr-dragging",
-        "octolink-resizing",
-      );
-      document.documentElement.classList.remove("octolink-no-select");
-    } catch {}
-    for (const cleanup of Array.from(globalCleanupRef.current)) { try { cleanup(); } catch {} }
-    globalCleanupRef.current.clear();
-    try { setDockPreview(null); } catch {}
-  }
-
-  useEffect(() => {
-    return () => { cleanupTransientUiState(); };
-  }, []);
-
-  function handleFloatingPanelPointerDown(id: DockPanelId, e: React.PointerEvent) {
-    const target = e.target as HTMLElement;
-    if (target.closest("button,input,select,textarea,.floating-panel-action,.dock-panel-resize-handle")) return;
-    if (e.button !== 0) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const panel = dockPanels[id];
-    if (!panel?.floating) return;
-    const el = floatingPanelRefs.current[id] ?? null;
-    floatingDragRef.current = { id, startX: e.clientX, startY: e.clientY, origX: panel.floating.x, origY: panel.floating.y, el, lastZone: null, raf: 0 };
-    document.body.classList.add("octolink-panel-dragging");
-    const onMove = (ev: PointerEvent) => {
-      const drag = floatingDragRef.current;
-      if (!drag) return;
-      const dx = ev.clientX - drag.startX;
-      const dy = ev.clientY - drag.startY;
-      const newX = Math.max(0, Math.min(window.innerWidth - 100, drag.origX + dx));
-      const newY = Math.max(0, Math.min(window.innerHeight - 60, drag.origY + dy));
-      // Direct DOM update via raf — no setState
-      if (drag.el) {
-        if (drag.raf) cancelAnimationFrame(drag.raf);
-        drag.raf = requestAnimationFrame(() => {
-          if (drag.el) drag.el.style.transform = `translate3d(${newX - drag.origX}px, ${newY - drag.origY}px, 0)`;
-        });
-      }
-      // Only update dock preview when zone changes
-      const preview = getDockZoneAtPoint(ev.clientX, ev.clientY, drag.id);
-      const zoneKey = preview?.zone ?? null;
-      if (zoneKey !== drag.lastZone) {
-        drag.lastZone = zoneKey;
-        setDockPreview(preview);
-      }
-    };
-    const removeMove = addGlobalListener(window, "pointermove", onMove);
-    const onUp = (ev: PointerEvent) => {
-      const drag = floatingDragRef.current;
-      const draggedId = drag?.id ?? null;
-      if (drag?.raf) cancelAnimationFrame(drag.raf);
-      if (drag?.el) drag.el.style.transform = "";
-      floatingDragRef.current = null;
-      document.body.classList.remove("octolink-panel-dragging");
-      removeMove();
-      removeUp();
-      setDockPreview(null);
-      if (!draggedId) return;
-      const preview = getDockZoneAtPoint(ev.clientX, ev.clientY, draggedId);
-      if (preview) {
-        dockPanelTo(draggedId, preview.zone);
-      } else {
-        // Commit final position
-        const dx = ev.clientX - (drag?.startX ?? ev.clientX);
-        const dy = ev.clientY - (drag?.startY ?? ev.clientY);
-        const finalX = Math.max(0, Math.min(window.innerWidth - 100, (drag?.origX ?? 0) + dx));
-        const finalY = Math.max(0, Math.min(window.innerHeight - 60, (drag?.origY ?? 0) + dy));
-        setDockPanels(prev => {
-          const p = prev[draggedId];
-          if (!p?.floating) return prev;
-          return { ...prev, [draggedId]: { ...p, floating: { ...p.floating, x: finalX, y: finalY } } };
-        });
-      }
-    };
-    const removeUp = addGlobalListener(window, "pointerup", onUp);
-  }
-
-  function handleFloatingResizePointerDown(id: DockPanelId, e: React.PointerEvent) {
-    e.preventDefault();
-    e.stopPropagation();
-    const panel = dockPanels[id];
-    if (!panel?.floating) return;
-    const el = floatingPanelRefs.current[id] ?? null;
-    floatingResizeRef.current = { id, startX: e.clientX, startY: e.clientY, origW: panel.floating.w, origH: panel.floating.h, el, raf: 0 };
-    document.body.classList.add("octolink-panel-resizing");
-    const onMove = (ev: PointerEvent) => {
-      const resize = floatingResizeRef.current;
-      if (!resize) return;
-      const dx = ev.clientX - resize.startX;
-      const dy = ev.clientY - resize.startY;
-      const newW = Math.max(320, resize.origW + dx);
-      const newH = Math.max(180, resize.origH + dy);
-      // Direct DOM update via raf — no setState
-      if (resize.el) {
-        if (resize.raf) cancelAnimationFrame(resize.raf);
-        resize.raf = requestAnimationFrame(() => {
-          if (resize.el) {
-            resize.el.style.width = `${newW}px`;
-            resize.el.style.height = `${newH}px`;
-          }
-        });
-      }
-    };
-    const removeMove = addGlobalListener(window, "pointermove", onMove);
-    const onUp = () => {
-      const resize = floatingResizeRef.current;
-      if (resize?.raf) cancelAnimationFrame(resize.raf);
-      // Commit final size
-      if (resize) {
-        const dx = 0; const dy = 0; // onUp doesn't have ev, use last known
-        const finalW = resize.el ? parseInt(resize.el.style.width) || resize.origW : resize.origW;
-        const finalH = resize.el ? parseInt(resize.el.style.height) || resize.origH : resize.origH;
-        if (resize.el) { resize.el.style.width = ""; resize.el.style.height = ""; }
-        setDockPanels(prev => {
-          const p = prev[resize.id];
-          if (!p?.floating) return prev;
-          return { ...prev, [resize.id]: { ...p, floating: { ...p.floating, w: finalW, h: finalH } } };
-        });
-      }
-      floatingResizeRef.current = null;
-      document.body.classList.remove("octolink-panel-resizing");
-      removeMove();
-      removeUp();
-    };
-    const removeUp = addGlobalListener(window, "pointerup", onUp);
-  }
-
-  // ── Docked panel drag-to-float ────────────────────────────────────────
-  type DockDragCandidate = { id: DockPanelId; startX: number; startY: number; sourceRect: DOMRect };
-  const dockDragCandidateRef = useRef<DockDragCandidate | null>(null);
-
-  function beginDockedPanelDrag(id: DockPanelId, e: React.PointerEvent) {
-    const target = e.target as HTMLElement;
-    if (target.closest("button,input,select,textarea,.panel-float-button,.floating-panel-action,.dock-panel-resize-handle")) return;
-    if (e.button !== 0) return;
-    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    dockDragCandidateRef.current = { id, startX: e.clientX, startY: e.clientY, sourceRect: rect };
-    const removeMove = addGlobalListener(window, "pointermove", onMove);
-    const onUp = () => {
-      dockDragCandidateRef.current = null;
-      removeMove();
-      removeUp();
-    };
-    const removeUp = addGlobalListener(window, "pointerup", onUp);
-    function onMove(ev: PointerEvent) {
-      if (!dockDragCandidateRef.current) return;
-      const dx = ev.clientX - dockDragCandidateRef.current.startX;
-      const dy = ev.clientY - dockDragCandidateRef.current.startY;
-      if (Math.abs(dx) > 12 || Math.abs(dy) > 12) {
-        const candidate = dockDragCandidateRef.current;
-        dockDragCandidateRef.current = null;
-        removeMove();
-        removeUp();
-        floatPanelFromRect(candidate.id, candidate.sourceRect, ev.clientX, ev.clientY);
-        setTimeout(() => {
-          setDockPanels(prev => {
-            const p = prev[candidate.id];
-            if (!p?.floating) return prev;
-            const el = floatingPanelRefs.current[candidate.id] ?? null;
-            floatingDragRef.current = { id: candidate.id, startX: ev.clientX, startY: ev.clientY, origX: p.floating.x, origY: p.floating.y, el, lastZone: null, raf: 0 };
-            return prev;
-          });
-          document.body.classList.add("octolink-panel-dragging");
-          const rmFloatMove = addGlobalListener(window, "pointermove", (ev2: PointerEvent) => {
-            const drag = floatingDragRef.current;
-            if (!drag) return;
-            const fdx = ev2.clientX - drag.startX;
-            const fdy = ev2.clientY - drag.startY;
-            const newX = Math.max(0, Math.min(window.innerWidth - 100, drag.origX + fdx));
-            const newY = Math.max(0, Math.min(window.innerHeight - 60, drag.origY + fdy));
-            if (drag.el) {
-              if (drag.raf) cancelAnimationFrame(drag.raf);
-              drag.raf = requestAnimationFrame(() => {
-                if (drag.el) drag.el.style.transform = `translate3d(${newX - drag.origX}px, ${newY - drag.origY}px, 0)`;
-              });
-            }
-            const preview = getDockZoneAtPoint(ev2.clientX, ev2.clientY, drag.id);
-            const zoneKey = preview?.zone ?? null;
-            if (zoneKey !== drag.lastZone) {
-              drag.lastZone = zoneKey;
-              setDockPreview(preview);
-            }
-          });
-          const rmFloatUp = addGlobalListener(window, "pointerup", (ev2: PointerEvent) => {
-            const drag = floatingDragRef.current;
-            const draggedId = drag?.id ?? null;
-            if (drag?.raf) cancelAnimationFrame(drag.raf);
-            if (drag?.el) drag.el.style.transform = "";
-            floatingDragRef.current = null;
-            document.body.classList.remove("octolink-panel-dragging");
-            rmFloatMove();
-            rmFloatUp();
-            setDockPreview(null);
-            if (!draggedId) return;
-            const preview = getDockZoneAtPoint(ev2.clientX, ev2.clientY, draggedId);
-            if (preview) {
-              dockPanelTo(draggedId, preview.zone);
-            } else {
-              const fdx = ev2.clientX - (drag?.startX ?? ev2.clientX);
-              const fdy = ev2.clientY - (drag?.startY ?? ev2.clientY);
-              const finalX = Math.max(0, Math.min(window.innerWidth - 100, (drag?.origX ?? 0) + fdx));
-              const finalY = Math.max(0, Math.min(window.innerHeight - 60, (drag?.origY ?? 0) + fdy));
-              setDockPanels(prev => {
-                const p = prev[draggedId];
-                if (!p?.floating) return prev;
-                return { ...prev, [draggedId]: { ...p, floating: { ...p.floating, x: finalX, y: finalY } } };
-              });
-            }
-          });
-        }, 0);
-      }
-    }
-  }
-
-  const handleWsResizerDown = useCallback((target: "right" | "console") => (e: React.PointerEvent) => {
-    const resizer = e.currentTarget as HTMLElement;
-    try { resizer.setPointerCapture(e.pointerId); } catch {}
-    resizer.classList.add("active");
-    document.body.classList.add("octolink-resizing");
-    const startX = e.clientX;
-    const startY = e.clientY;
-    const startLayout = { ...wsLayoutRef.current };
-
-    const onMove = (ev: PointerEvent) => {
-      const dx = ev.clientX - startX;
-      const dy = ev.clientY - startY;
-      const next = { ...wsLayoutRef.current };
-      if (target === "right") {
-        next.rightWidth = Math.max(260, Math.min(520, Math.round(startLayout.rightWidth - dx)));
-      } else if (target === "console") {
-        next.consoleHeight = Math.max(80, Math.min(360, Math.round(startLayout.consoleHeight - dy)));
-      }
-      wsLayoutRef.current = next;
-      setWorkspaceLayout(next);
-    };
-
-    const onUp = () => {
-      resizer.classList.remove("active");
-      document.body.classList.remove("octolink-resizing");
-      resizer.removeEventListener("pointermove", onMove);
-      resizer.removeEventListener("pointerup", onUp);
-      resizer.removeEventListener("pointercancel", onUp);
-      localStorage.setItem("octolink.workspaceLayout", JSON.stringify(wsLayoutRef.current));
-    };
-
-    resizer.addEventListener("pointermove", onMove);
-    resizer.addEventListener("pointerup", onUp);
-    resizer.addEventListener("pointercancel", onUp);
-  }, []);
+  const {
+    workspaceLayout, setWorkspaceLayout, wsLayoutRef,
+    resetWorkspaceLayout, applyLayoutPreset, handleWsResizerDown,
+  } = useWorkspaceLayout();
 
   // ── Command Palette state ────────────────────────────────────────────────
-  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
-  const [commandQuery, setCommandQuery] = useState("");
-  const [commandSelectedIdx, setCommandSelectedIdx] = useState(0);
+  const {
+    commandPaletteOpen, setCommandPaletteOpen,
+    commandQuery, setCommandQuery,
+    commandSelectedIdx, setCommandSelectedIdx,
+    getFilteredCommandActions,
+  } = useCommandPalette();
 
-  // ── Agent Bridge state ───────────────────────────────────────────────────
-  const [agentBridgeOpen, setAgentBridgeOpen] = useState(false);
-  const [agentBridgeEnabled, setAgentBridgeEnabled] = useState(() => {
-    return localStorage.getItem("octolink.agentBridgeEnabled") === "true";
-  });
-  const [agentSnapshotPath, setAgentSnapshotPath] = useState(() => {
-    return localStorage.getItem("octolink.agentSnapshotPath") || "";
-  });
-  const [agentSnapshotIntervalMs, setAgentSnapshotIntervalMs] = useState(() => {
-    return Number(localStorage.getItem("octolink.agentSnapshotIntervalMs") || "1000");
-  });
-  const [agentLastWriteMs, setAgentLastWriteMs] = useState<number | null>(null);
-  const [agentBridgeError, setAgentBridgeError] = useState("");
-  useEffect(() => { localStorage.setItem("octolink.agentBridgeEnabled", String(agentBridgeEnabled)); }, [agentBridgeEnabled]);
-  useEffect(() => { localStorage.setItem("octolink.agentSnapshotPath", agentSnapshotPath); }, [agentSnapshotPath]);
-  useEffect(() => { localStorage.setItem("octolink.agentSnapshotIntervalMs", String(agentSnapshotIntervalMs)); }, [agentSnapshotIntervalMs]);
+  // ── Agent Bridge state (extracted to src/app/useAgentBridge.ts) ────────
+  const {
+    agentBridgeOpen, setAgentBridgeOpen,
+    agentBridgeEnabled, setAgentBridgeEnabled,
+    agentSnapshotPath, setAgentSnapshotPath,
+    agentSnapshotIntervalMs, setAgentSnapshotIntervalMs,
+    agentLastWriteMs, setAgentLastWriteMs,
+    agentBridgeError, setAgentBridgeError,
+  } = useAgentBridge();
 
   // ── Debug Snapshot state ─────────────────────────────────────────────────
-  const [debugSnapshotOpen, setDebugSnapshotOpen] = useState(false);
-  const [debugSnapshotTab, setDebugSnapshotTab] = useState<"json" | "prompt" | "errors" | "watch">("json");
+  const { debugSnapshotOpen, setDebugSnapshotOpen, debugSnapshotTab, setDebugSnapshotTab } = useDebugSnapshot();
 
-  // ── Watch Group state ────────────────────────────────────────────────────
-  type WatchGroupMode = "flat" | "prefix";
-  const [watchGroupMode, setWatchGroupMode] = useState<WatchGroupMode>(() => {
-    return (localStorage.getItem("octolink.watchGroupMode") as WatchGroupMode) || "prefix";
+  // ── Watch Group state (extracted to src/app/useWatchGroupMode.ts) ────────
+  const { watchGroupMode, setWatchGroupMode } = useWatchGroupMode();
+
+  // ── Serial / Stream state (extracted to src/app/useSerialState.ts) ──────
+  const {
+    serialPorts, setSerialPorts,
+    serialStatus, setSerialStatus,
+    serialPortName, setSerialPortName,
+    serialBaudRate, setSerialBaudRate,
+    serialDataBits, setSerialDataBits,
+    serialStopBits, setSerialStopBits,
+    serialParity, setSerialParity,
+    serialFlowControl, setSerialFlowControl,
+    serialDecoderMode, setSerialDecoderMode,
+    serialTerminalPaused, setSerialTerminalPaused,
+    serialTerminalAutoScroll, setSerialTerminalAutoScroll,
+    serialTerminalViewMode, setSerialTerminalViewMode,
+    serialShowTimestamp, setSerialShowTimestamp,
+    serialTxInput, setSerialTxInput,
+    serialTxMode, setSerialTxMode,
+    serialAppendNewline, setSerialAppendNewline,
+  } = useSerialState();
+  // ── Serial / Stream handlers (extracted to src/app/useSerialHandlers.ts) ──
+  const {
+    streamHistoryRef, streamLatestRef, decoderMetricsRef,
+    serialTerminalLines, setSerialTerminalLines,
+    streamVariables, setStreamVariables,
+    _streamDataVersion,
+    refreshSerialPorts, openSerial, closeSerial,
+    handleTerminalSend, copySerialTerminal, saveSerialTerminal,
+    confirmAndClearStreamData, injectDemoSerialData,
+    getStreamValueByExpression,
+  } = useSerialHandlers({
+    serialPortName, serialBaudRate, serialDataBits, serialStopBits,
+    serialParity, serialFlowControl, serialDecoderMode,
+    showLogs, logTab, serialTerminalPaused,
+    language, maxStreamHistory: chartMaxPoints,
+    setSerialStatus, pushToast, setLogTab, setShowLogs,
+    setWorkspaceDirty, setProfileMessage,
   });
-  const [collapsedWatchGroups, setCollapsedWatchGroups] = useState<Record<string, boolean>>({});
-  useEffect(() => { localStorage.setItem("octolink.watchGroupMode", watchGroupMode); }, [watchGroupMode]);
 
-  // ── UI collapse state ───────────────────────────────────────────────────
-  const [showLogs, setShowLogs] = useState(false);
-  const [logTab, setLogTab] = useState<LogTab>("gdb");
-  const showLogsRef = useRef(false);
-  showLogsRef.current = showLogs;
-  const logTabRef = useRef<LogTab>("gdb");
-  logTabRef.current = logTab;
+  // ── Workspace file actions (extracted to src/app/useWorkspaceFileActions.ts) ──
+  const {
+    workspaceName, setWorkspaceName,
+    currentWorkspacePath,
+    recentWorkspaces,
+    applyingWorkspaceRef, workspaceLoadedRef,
+    saveWorkspace, saveWorkspaceAs,
+    openWorkspace, openRecentWorkspace, newWorkspace, addRecentWorkspace,
+  } = useWorkspaceFileActions({
+    language, t, setProfileMessage, pushToast,
+    workspaceDirty, setWorkspaceDirty,
+    elfPath, gdbExePath, toolchainBinDir,
+    ocdExePath, ocdScriptsDir, ocdMode, ocdCfgFile,
+    interfaceCfg, targetCfg, adapterSpeed,
+    ocdExtraCommands, disableTelnetTcl, deviceProfile,
+    watchMode, watchInterval, watchVars,
+    chartVisibleIds, plotChannelConfig,
+    chartWindowSec, chartYZoom, autoScaleY, plotYScaleMode,
+    plotXMode, plotXZoom, plotXPan,
+    dashboardCanvas,
+    serialPortName, serialBaudRate, serialDataBits, serialStopBits,
+    serialParity, serialFlowControl, serialDecoderMode,
+    serialTerminalViewMode, serialAppendNewline,
+    streamLatestRef,
+    symbolLoadSource, symbolLoadMessage, symbolCacheStats, symbolCacheRef,
+    symbolTypeCache,
+    selectedSourceFile, variableSearch, expandedVariableIds, selectedVariableNodeId,
+    collapsedVariableFileGroups, collapsedSourceDirs,
+    symbolSearch, includeFunctions, symbolTypeFilter,
+    recentWatchExpressions, recentAddedExpressions,
+    showLogs, logTab, activeLeftTab, dashboardMode, workspaceLayout,
+    setDashboardUndoStack, setDashboardRedoStack,
+    setSelectedWidgetId, setSelectedWidgetIds,
+    setElfPath, setGdbExePath, setToolchainBinDir,
+    setOcdExePath, setOcdScriptsDir, setOcdMode, setOcdCfgFile,
+    setInterfaceCfg, setTargetCfg, setAdapterSpeed, setOcdExtraCommands,
+    setDisableTelnetTcl, setDeviceProfile,
+    setWatchMode, setWatchInterval, setWatchVars,
+    setChartVisibleIds, setPlotChannelConfig,
+    setChartWindowSec, setChartYZoom, setAutoScaleY, setPlotYScaleMode,
+    setPlotXMode, setPlotXZoom, setPlotXPan, setChartVersion,
+    setDashboardCanvas,
+    setSerialPortName, setSerialBaudRate, setSerialDataBits, setSerialStopBits,
+    setSerialParity, setSerialFlowControl, setSerialDecoderMode,
+    setSerialTerminalViewMode, setSerialAppendNewline,
+    setStreamVariables,
+    setSymbolLoadSource, setSymbolLoadMessage, setSymbolCacheStats,
+    setSymbolCacheRef: (v) => { symbolCacheRef.current = v; }, setSymbolTypeCache,
+    resetVariablePickerViewState, setExpandedVariableIds, setSelectedVariableNodeId,
+    setSymbolSearch, setIncludeFunctions, setSymbolTypeFilter,
+    setRecentWatchExpressions, setRecentAddedExpressions,
+    setLanguage, setShowLogs, setLogTab, setActiveLeftTab, setDashboardMode, setWorkspaceLayout,
+  });
 
-  // center-stage is a single-row flex container; bottom dock is handled by workbench grid rows
-  const centerStageGridRows = "minmax(0, 1fr)";
-  const [autoScrollLogs, setAutoScrollLogs] = useState(false);
-  const [showVerboseLogs, setShowVerboseLogs] = useState(false);
-  const [selectedWatchId, setSelectedWatchId] = useState<string | null>(null);
+  // ── Keyboard shortcuts (extracted to src/app/useDashboardKeyboardShortcuts.ts) ──
+  useDashboardKeyboardShortcuts({
+    dashboardMode, selectedWidgetIds, dashboardCanvas,
+    dashboardUndoStack, dashboardRedoStack,
+    saveWorkspace, undoCanvasChange, redoCanvasChange,
+    copySelectedWidgets, pasteWidgets, duplicateSelectedWidgets,
+    selectAllWidgets, deleteSelectedWidgets, commitUpdateWidgetLayout,
+  });
 
-  // ── Serial / Stream state ─────────────────────────────────────────────
-  const [serialPorts, setSerialPorts] = useState<SerialPortInfo[]>([]);
-  const [serialStatus, setSerialStatus] = useState<SerialStatus>({ open: false, rxBytes: 0, txBytes: 0, message: "Serial closed" });
-  const [serialPortName, setSerialPortName] = useState("");
-  const [serialBaudRate, setSerialBaudRate] = useState(921600);
-  const [serialDataBits, setSerialDataBits] = useState(8);
-  const [serialStopBits, setSerialStopBits] = useState(1);
-  const [serialParity, setSerialParity] = useState("none");
-  const [serialFlowControl, setSerialFlowControl] = useState("none");
-  const [serialDecoderMode, setSerialDecoderMode] = useState<StreamDecoderMode>("raw");
-  const [serialTerminalLines, setSerialTerminalLines] = useState<SerialTerminalLine[]>([]);
-  const [serialTerminalPaused, setSerialTerminalPaused] = useState(false);
-  const [serialTerminalAutoScroll, setSerialTerminalAutoScroll] = useState(true);
-  const [serialTerminalViewMode, setSerialTerminalViewMode] = useState<"text"|"hex"|"mixed">("text");
-  const [serialShowTimestamp, setSerialShowTimestamp] = useState(false);
-  const [serialTxInput, setSerialTxInput] = useState("");
-  const [serialTxMode, setSerialTxMode] = useState<"text"|"hex">("text");
-  const [serialAppendNewline, setSerialAppendNewline] = useState<"none"|"lf"|"crlf">("crlf");
-  const [streamVariables, setStreamVariables] = useState<Record<string, StreamVariable>>({});
-  const streamLatestRef = useRef<Record<string, StreamVariable>>({});
-  const [_streamDataVersion, setStreamDataVersion] = useState(0);
-  // Auto-save workspace snapshot to localStorage
-  const cacheSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => {
-    if (!workspaceDirty) return;
-    if (cacheSaveTimerRef.current) clearTimeout(cacheSaveTimerRef.current);
-    cacheSaveTimerRef.current = setTimeout(() => {
-      try {
-        const ws = buildWorkspaceFromState();
-        localStorage.setItem("octolink.lastWorkspaceSnapshot", JSON.stringify({ ws, path: currentWorkspacePath, updatedAt: new Date().toISOString() }));
-      } catch {}
-    }, 500);
-    return () => { if (cacheSaveTimerRef.current) clearTimeout(cacheSaveTimerRef.current); };
-  }, [workspaceDirty, dashboardCanvas, watchVars, streamVariables, _streamDataVersion, symbolLoadSource, symbolLoadMessage, symbolCacheStats, symbolTypeCache, selectedSourceFile, variableSearch, expandedVariableIds, selectedVariableNodeId, collapsedVariableFileGroups, collapsedSourceDirs, symbolSearch, includeFunctions, symbolTypeFilter, recentWatchExpressions, recentAddedExpressions, plotXZoom]);
-  const serialDecodeBufferRef = useRef<number[]>([]);
-  const serialLineBufferRef = useRef<string>("");
-  const decoderMetricsRef = useRef<DecoderMetrics>({ framesOk: 0, crcError: 0, invalidHeader: 0, invalidLength: 0, resyncDropBytes: 0, decodeBufferLen: 0, lastCrcLogMs: 0, crcErrorSinceLastLog: 0 });
-  const streamHzTimestampsRef = useRef<Record<string, number[]>>({});
-  const serialAutoOpenedRef = useRef(false);
-  const serialDecoderModeRef = useRef<StreamDecoderMode>("raw");
-  serialDecoderModeRef.current = serialDecoderMode;
-  const serialTerminalPausedRef = useRef(false);
-  serialTerminalPausedRef.current = serialTerminalPaused;
-  const streamHistoryRef = useRef<Record<string, StreamSamplePoint[]>>({});
-  const MAX_TERMINAL_LINES = 2000;
-  // Serial RX UI batching refs (v0.9 performance patch)
-  const serialTerminalQueueRef = useRef<SerialTerminalLine[]>([]);
-  const serialRxBytesPendingRef = useRef(0);
-  const streamDirtyRef = useRef(false);
-  const serialUiFlushTimerRef = useRef<number | null>(null);
-  const lastSerialUiFlushRef = useRef(0);
-  const SERIAL_UI_FLUSH_MS = 50; // 20 FPS
-  const MAX_TERMINAL_APPEND_PER_FLUSH = 60;
-  // Data Sources panel
-  type DataSourceFilter = "all" | "gdb" | "stream";
-  const [dataSourceFilter, setDataSourceFilter] = useState<DataSourceFilter>("all");
-  const [dataSourceSearch, setDataSourceSearch] = useState("");
-  const [editingStreamNameKey, setEditingStreamNameKey] = useState<string | null>(null);
+  // ── Workspace rename (extracted to src/app/useWorkspaceRename.ts) ──────
+  const {
+    workspaceRenameOpen, setWorkspaceRenameOpen,
+    workspaceRenameDraft, setWorkspaceRenameDraft,
+    openRenameWorkspaceDialog, applyWorkspaceRename,
+  } = useWorkspaceRename({
+    workspaceName,
+    language,
+    setProfileMessage,
+    onRename(name) {
+      setWorkspaceName(name);
+      localStorage.setItem("octolink.workspaceName", name);
+      setWorkspaceDirty(true);
+      if (currentWorkspacePath) addRecentWorkspace(currentWorkspacePath, name);
+      setProfileMessage({ type: "success", text: language === "zh" ? "工作区已重命名" : "Workspace renamed" });
+    },
+  });
+
   function renameStreamVariable(key: string, displayName: string) {
     const name = displayName.trim();
     if (!name) return;
@@ -3010,1869 +496,207 @@ function App() {
     setStreamVariables(streamLatestRef.current);
     setWorkspaceDirty(true);
   }
-  const DEFAULT_MAX_RETAINED_PLOT_POINTS = 50000;
-  const [chartMaxPoints, setChartMaxPoints] = useState(() => {
-    const saved = Number(localStorage.getItem("octolink.chartMaxPoints"));
-    return Number.isFinite(saved) && saved >= 1000 ? saved : DEFAULT_MAX_RETAINED_PLOT_POINTS;
+
+  // ── Plot channel config (depends on chart state from useChartState) ──
+  const { getPlotConfigForVar, updatePlotChannelConfig, resetPlotChannelConfig, setGroupPlotVisible, setAllVariablesVisible } = usePlotChannelConfig({
+    chartVisibleIds, setChartVisibleIds, plotChannelConfig, setPlotChannelConfig, setChartVersion, watchVars,
   });
-  useEffect(() => { localStorage.setItem("octolink.chartMaxPoints", String(chartMaxPoints)); }, [chartMaxPoints]);
-  const MAX_STREAM_HISTORY = chartMaxPoints;
 
-  // ── Chart / History state ─────────────────────────────────────────────
-  const watchHistoryRef = useRef<WatchHistoryMap>({});
-  const [chartVisibleIds, setChartVisibleIds] = useState<Record<string, boolean>>({});
-  const [plotChannelConfig, setPlotChannelConfig] = useState<Record<string, PlotChannelConfig>>({});
-  const chartVisibleIdsRef=useRef<Record<string,boolean>>({});useEffect(()=>{chartVisibleIdsRef.current=chartVisibleIds;},[chartVisibleIds]);
-  const plotChannelConfigRef=useRef<Record<string,PlotChannelConfig>>({});useEffect(()=>{plotChannelConfigRef.current=plotChannelConfig;},[plotChannelConfig]);
-  const [chartWindowSec, setChartWindowSec] = useState(10);
-  const [chartVersion, setChartVersion] = useState(0);
-  useEffect(() => { setChartVersion((v) => v + 1); }, [appTheme]);
-  const [autoScaleY, setAutoScaleY] = useState(true);
-  const lastChartUpdateRef = useRef(0);
-  const chartPendingRef = useRef(false);
-
-  // ── Dirty tracking ─────────────────────────────────────────────────────
-  useEffect(() => {
-    if (!profileInitializedRef.current) return;
-    if (applyingProfileRef.current || applyingWorkspaceRef.current) return;
-    setProfileDirty(true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [elfPath, gdbExePath, toolchainBinDir, ocdMode, ocdExePath, ocdScriptsDir, ocdCfgFile,
-    interfaceCfg, targetCfg, adapterSpeed, ocdExtraCommands, disableTelnetTcl, deviceProfile,
-    watchMode, watchInterval, chartWindowSec, chartYZoom, autoScaleY, plotYScaleMode, plotXMode, language, showLogs, logTab]);
-
-  useEffect(() => {
-    if (!profileInitializedRef.current) return;
-    if (applyingProfileRef.current || applyingWorkspaceRef.current) return;
-    setProfileDirty(true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [watchVars.length, chartVisibleIds, plotChannelConfig]);
-
-  useEffect(() => {
-    profileInitializedRef.current = true;
-  }, []);
-
-  // ── Startup restore (profile) ──────────────────────────────────────────
-  useEffect(() => {
-    async function restoreProfile() {
-      if (workspaceLoadedRef.current) return; // workspace already loaded, skip profile
-      const savedPath = localStorage.getItem("octolink.currentProfilePath");
-      if (savedPath) {
-        try {
-          const contents = await invoke<string>("read_text_file", { path: savedPath });
-          const parsed = JSON.parse(contents);
-          const profile = validateProfile(parsed);
-          applyProfile(profile);
-          setCurrentProfilePath(savedPath);
-          setCurrentProfileName(profile.name);
-          addRecentProfile(savedPath, profile.name);
-          setProfileDirty(false);
-        } catch {
-          setProfileMessage({ type: "error", text: `${t.profileLoadError}: ${savedPath}` });
-          setCurrentProfilePath(null);
-        }
-      }
-    }
-    restoreProfile();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // ── DevTools state ──────────────────────────────────────────────────────
-  const [status, setStatus] = useState<BackendStatus | null>(null);
-  const [tools, setTools] = useState<ToolStatus[]>([]);
-  const [miCommand, setMiCommand] = useState('-interpreter-exec console "info registers"');
-  const [expression, setExpression] = useState("uwTick");
-  const [evalLoading, setEvalLoading] = useState(false);
-  const [evalResult, setEvalResult] = useState<EvaluateExpressionResult | null>(null);
-  const [memBytesResult, setMemBytesResult] = useState<ReadMemoryBytesResult | null>(null);
-  const [monitorResult, setMonitorResult] = useState<OpenOcdMonitorResult | null>(null);
-  const [evalError, setEvalError] = useState("");
-  const [runBeforeHaltMs, setRunBeforeHaltMs] = useState(100);
-  const [skippedPolls, setSkippedPolls] = useState(0);
-
-  const OCD_NOISE_PATTERNS = [
-    "accepting 'telnet' connection", "dropped 'telnet' connection",
-    "error during read: Bad file descriptor", "accepting 'tcl' connection",
-    "dropped 'tcl' connection", "attempted 'gdb' connection rejected",
-    "rejected 'gdb' connection",
-  ];
-
-  // ── Effects ─────────────────────────────────────────────────────────────
-
-  useEffect(() => {
-    if (applyingWorkspaceRef.current) return;
-    localStorage.setItem("octolink.elfPath", elfPath);
-  }, [elfPath]);
-
-  useEffect(() => {
-    invoke<OpenOcdPreset[]>("get_openocd_presets").then(setPresets).catch(() => {});
-  }, []);
-
-  useEffect(() => {
-    const unlisten = listen<OpenOcdLogEvent>("openocd-log", (event) => {
-      const { stream, line } = event.payload;
-      if (!showVerboseLogs) {
-        const lower = line.toLowerCase();
-        if (OCD_NOISE_PATTERNS.some((p) => lower.includes(p))) return;
-      }
-      setOcdLogs((prev) => [...prev, `[${stream}] ${line}`].slice(-MAX_LOG_LINES));
-    });
-    return () => { unlisten.then((fn) => fn()); };
-  }, [showVerboseLogs]);
-
-  const lastOcdRefresh = useRef(0);
-  useEffect(() => {
-    const unlisten = listen("openocd-status-updated", () => {
-      const now = Date.now();
-      if (now - lastOcdRefresh.current < 500) return;
-      lastOcdRefresh.current = now;
-      invoke<OpenOcdStatus>("get_openocd_status").then(setOcdStatus).catch(() => {});
-    });
-    return () => { unlisten.then((fn) => fn()); };
-  }, []);
-
-  useEffect(() => {
-    const unlisten = listen<GdbLogEvent>("gdb-log", (event) => {
-      const { stream, line } = event.payload;
-      setGdbLogs((prev) => [...prev, `[${stream}] ${line}`].slice(-MAX_LOG_LINES));
-    });
-    return () => { unlisten.then((fn) => fn()); };
-  }, []);
-
-  useEffect(() => {
-    if (autoScrollLogs) ocdLogEndRef.current?.scrollIntoView({ behavior: "auto" });
-  }, [ocdLogs, autoScrollLogs]);
-
-  useEffect(() => {
-    if (autoScrollLogs) gdbLogEndRef.current?.scrollIntoView({ behavior: "auto" });
-  }, [gdbLogs, autoScrollLogs]);
-
-  useEffect(() => {
-    return () => { if (intervalRef.current) clearInterval(intervalRef.current); };
-  }, []);
-
-  // ── Helpers ─────────────────────────────────────────────────────────────
-
-  function buildOpenOcdConfig(): OpenOcdConfig {
-    if (ocdMode === "custom") {
-      return {
-        mode: "custom",
-        executablePath: ocdExePath || null,
-        scriptsDir: ocdScriptsDir || null,
-        cfgFiles: ocdCfgFile.trim() ? [ocdCfgFile.trim()] : null,
-        commands: ocdExtraCommands.trim()
-          ? ocdExtraCommands.split("\n").map((l) => l.trim()).filter(Boolean)
-          : null,
-        disableTelnetTcl,
-      };
-    }
-    return {
-      mode: "split",
-      interfaceCfg: interfaceCfg || null,
-      targetCfg: targetCfg || null,
-      adapterSpeed: parseInt(adapterSpeed, 10) || 10000,
-      disableTelnetTcl,
-    };
-  }
-
-  function previewCommand(): string {
-    const cfg = buildOpenOcdConfig();
-    const exe = cfg.executablePath || "openocd";
-    const parts: string[] = [exe];
-    if (cfg.scriptsDir) parts.push(`-s ${cfg.scriptsDir}`);
-    if (cfg.mode === "custom" && cfg.cfgFiles) {
-      cfg.cfgFiles.forEach((f) => parts.push(`-f ${f}`));
-    } else {
-      if (cfg.interfaceCfg) parts.push(`-f interface/${cfg.interfaceCfg}`);
-      if (cfg.targetCfg) parts.push(`-f target/${cfg.targetCfg}`);
-    }
-    if (cfg.adapterSpeed) parts.push(`-c "adapter speed ${cfg.adapterSpeed}"`);
-    if (cfg.commands) cfg.commands.forEach((c) => parts.push(`-c "${c}"`));
-    if (cfg.disableTelnetTcl) parts.push(`-c "tcl_port disabled; telnet_port disabled"`);
-    return parts.join(" ");
-  }
-
-  function toHex(value: string | null | undefined): string | null {
-    if (!value) return null;
-    const n = Number(value);
-    if (!Number.isFinite(n) || n < 0) return null;
-    return "0x" + Math.floor(n).toString(16).toUpperCase();
-  }
-
-  function parseWatchNumericValue(value: string | null | undefined): number | null {
-    if (value == null) return null;
-    const trimmed = value.trim();
-    if (!trimmed) return null;
-    if (trimmed.startsWith("0x") || trimmed.startsWith("0X")) {
-      const n = parseInt(trimmed, 16);
-      return Number.isFinite(n) ? n : null;
-    }
-    const n = Number(trimmed);
-    return Number.isFinite(n) ? n : null;
-  }
-
-  function scheduleChartUpdate() {
-    if (chartPendingRef.current) return;
-    const now = Date.now();
-    const elapsed = now - lastChartUpdateRef.current;
-    if (elapsed >= 100) {
-      lastChartUpdateRef.current = now;
-      setChartVersion((v) => v + 1);
-    } else {
-      chartPendingRef.current = true;
-      setTimeout(() => {
-        chartPendingRef.current = false;
-        lastChartUpdateRef.current = Date.now();
-        setChartVersion((v) => v + 1);
-      }, 100 - elapsed);
-    }
-  }
-
-  function appendWatchSample(id: string, rawValue: string) {
-    const n = parseWatchNumericValue(rawValue);
-    if (n == null) return;
-    const now = Date.now();
-    const list = watchHistoryRef.current[id] ?? [];
-    list.push({ t: now, value: n, raw: rawValue, sessionId: watchSessionIdRef.current });
-    // Trim by max points only (no time-based trimming)
-    if (list.length > chartMaxPoints) {
-      list.splice(0, list.length - chartMaxPoints);
-    }
-    watchHistoryRef.current[id] = list;
-    scheduleChartUpdate();
-  }
-
-  // ── Watch Variable Overwrite ────────────────────────────────────────────
-
-  function patchWatchVar(id: string, patch: Partial<WatchVariable>) {
-    setWatchVars(prev => prev.map(v => v.id === id ? { ...v, ...patch } : v));
-  }
-
-  function setWatchOverwriteInput(id: string, value: string) {
-    patchWatchVar(id, { overwrite_input: value });
-  }
-
-  async function submitWatchOverwrite(id: string) {
-    const target = watchVars.find(v => v.id === id);
-    if (!target) return;
-    const newValue = (target.overwrite_input ?? "").trim();
-    if (!newValue) {
-      patchWatchVar(id, {
-        overwrite_status: "error",
-        overwrite_message: language === "zh" ? "覆写值为空" : "Empty value",
-      });
-      return;
-    }
-    if (!gdbStatus.running) {
-      patchWatchVar(id, {
-        overwrite_status: "error",
-        overwrite_message: language === "zh" ? "GDB 未启动" : "GDB is not running",
-      });
-      return;
-    }
-
-    patchWatchVar(id, {
-      overwrite_busy: true,
-      overwrite_status: "writing",
-      overwrite_message: language === "zh" ? "写入中..." : "Writing...",
-    });
-
-    try {
-      const result = await invoke<SetGdbVariableResult>("set_gdb_variable", {
-        request: {
-          expression: target.expression,
-          value: newValue,
-          timeoutMs: 2000,
-          haltIfRunning: true,
-          verify: true,
-        },
-      });
-
-      patchWatchVar(id, {
-        overwrite_busy: false,
-        overwrite_status: result.success && result.verified ? "ok" : result.success ? "mismatch" : "error",
-        overwrite_message: result.error ?? (
-          result.verified
-            ? (language === "zh" ? "写入成功" : "Write OK")
-            : (language === "zh" ? "已写入，但回读不一致" : "Written, readback differs")
-        ),
-        last_write_value: result.requestedValue,
-        last_write_readback: result.readbackValue ?? null,
-        last_write_ms: Date.now(),
-        value: result.readbackValue ?? target.value,
-        error: result.success ? null : (result.error ?? "write failed"),
-        last_error: result.success ? null : (result.error ?? "write failed"),
-        last_update_ms: result.readbackValue != null ? Date.now() : target.last_update_ms,
-        stale: false,
-      });
-
-      if (result.readbackValue != null) {
-        appendWatchSample(id, result.readbackValue);
-        setChartVersion(v => v + 1);
-      }
-
-      refreshGdbStatus();
-      pushToast(result.success ? (result.verified ? "success" : "warning") : "error",
-        language === "zh" ? "变量覆写" : "Variable overwrite",
-        `${target.expression} = ${newValue}${result.readbackValue != null ? ` → ${result.readbackValue}` : ""}`
-      );
-    } catch (e) {
-      patchWatchVar(id, {
-        overwrite_busy: false,
-        overwrite_status: "error",
-        overwrite_message: String(e),
-        last_error: String(e),
-        stale: true,
-      });
-      pushToast("error", language === "zh" ? "变量覆写失败" : "Overwrite failed", String(e));
-    }
-  }
-
-  // ── OpenOCD handlers ────────────────────────────────────────────────────
-
-  async function startOpenOcd() {
-    setOcdLoading(true);
-    setOcdError("");
-    try {
-      const result = await startOpenOcdInner();
-      setOcdStatus(result);
-    } catch (e) { setOcdError(String(e)); } finally { setOcdLoading(false); }
-  }
-
-  async function stopOpenOcd() {
-    setOcdLoading(true);
-    setOcdError("");
-    try {
-      const result = await invoke<OpenOcdStatus>("stop_openocd");
-      setOcdStatus(result);
-    } catch (e) { setOcdError(String(e)); } finally { setOcdLoading(false); }
-  }
-
-  async function killAllOpenOcd() {
-    if (!window.confirm("Kill ALL openocd.exe processes on this computer?")) return;
-    setOcdLoading(true);
-    try {
-      await invoke<string>("kill_all_openocd_processes");
-      const r = await invoke<OpenOcdStatus>("get_openocd_status");
-      setOcdStatus(r);
-    } catch (e) { setOcdError(String(e)); } finally { setOcdLoading(false); }
-  }
-
-  // ── Inner helpers (no UI state) ───────────────────────────────────────────
-
-  async function startOpenOcdInner(): Promise<OpenOcdStatus> {
-    return await invoke<OpenOcdStatus>("start_openocd", { config: buildOpenOcdConfig() });
-  }
-  async function startGdbInner(): Promise<GdbStatus> {
-    return await invoke<GdbStatus>("start_gdb", { config: { elf_path: elfPath || null, gdb_path: gdbExePath || null } });
-  }
-  async function connectGdbInner(): Promise<ConnectGdbResult> {
-    return await invoke<ConnectGdbResult>("connect_gdb_to_openocd");
-  }
-  async function waitForOpenOcdReady(maxWaitMs = 6000): Promise<OpenOcdStatus> {
-    const deadline = Date.now() + maxWaitMs;
-    let status = await invoke<OpenOcdStatus>("get_openocd_status");
-    while (!status.gdb_server_ready && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 400));
-      status = await invoke<OpenOcdStatus>("get_openocd_status");
-    }
-    return status;
-  }
-
-  // ── Connect to Device ────────────────────────────────────────────────────
-
-  async function connectToDevice() {
-    setConnectLoading(true);
-    setConnectError("");
-    try {
-      // Step 1: OpenOCD
-      setConnectStep(t.startingOcd);
-      let ocd = ocdStatus;
-      if (!ocd.running || !ocd.gdb_server_ready) {
-        ocd = await startOpenOcdInner();
-        setOcdStatus(ocd);
-        ocd = await waitForOpenOcdReady();
-        setOcdStatus(ocd);
-      }
-      if (!ocd.gdb_server_ready) throw new Error("OpenOCD GDB server is not ready");
-
-      // Step 2: GDB
-      setConnectStep(t.startingGdb);
-      let gdb = gdbStatus;
-      if (!gdb.running) {
-        gdb = await startGdbInner();
-        setGdbStatus(gdb);
-      }
-
-      // Step 3: Connect
-      setConnectStep(t.connectingGdb);
-      if (!gdb.connected_to_target) {
-        const result = await connectGdbInner();
-        setGdbStatus(result.status);
-        if (!result.success) throw new Error(result.message);
-      }
-
-      setConnectStep(t.connected);
-    } catch (e) {
-      setConnectError(String(e));
-    } finally {
-      setConnectLoading(false);
-    }
-  }
-
-  // ── Disconnect ───────────────────────────────────────────────────────────
-
-  async function disconnectDevice() {
-    setDisconnectLoading(true);
-    setConnectError("");
-    setConnectStep("");
-    stopWatchPolling();
-    try { await invoke<GdbStatus>("stop_gdb"); } catch { /* ignore */ }
-    try { await invoke<OpenOcdStatus>("stop_openocd"); } catch { /* ignore */ }
-    setGdbStatus({ running: false, pid: null, elf_path: null, connected_to_target: false, target_state: "unknown", last_stop_reason: null, last_exit_code: null, message: "GDB is not running" });
-    setOcdStatus((prev) => ({ ...prev, running: false, gdb_server_ready: false, target_ready: false }));
-    setDisconnectLoading(false);
-  }
-
-  // ── GDB handlers ────────────────────────────────────────────────────────
-
-  async function startGdb() {
-    setGdbLoading(true);
-    setGdbError("");
-    try {
-      const result = await startGdbInner();
-      setGdbStatus(result);
-    } catch (e) { setGdbError(String(e)); } finally { setGdbLoading(false); }
-  }
-
-  async function stopGdb() {
-    setGdbLoading(true);
-    setGdbError("");
-    try {
-      const result = await invoke<GdbStatus>("stop_gdb");
-      setGdbStatus(result);
-    } catch (e) { setGdbError(String(e)); } finally { setGdbLoading(false); }
-  }
-
-  async function connectToOpenOcd() {
-    setGdbError("");
-    if (!ocdStatus.gdb_server_ready) {
-      if (!window.confirm("OpenOCD has not reported GDB server ready. Continue?")) return;
-    }
-    try {
-      const result = await connectGdbInner();
-      setGdbStatus(result.status);
-      if (!result.success) setGdbError(result.message);
-    } catch (e) {
-      setGdbStatus((prev) => ({ ...prev, connected_to_target: false }));
-      setGdbError(String(e));
-    }
-  }
-
-  async function refreshGdbStatus() {
-    try { setGdbStatus(await invoke<GdbStatus>("get_gdb_status")); } catch (e) { setGdbError(String(e)); }
-  }
-
-  // ── Target controls ─────────────────────────────────────────────────────
-
-  async function continueTarget() {
-    setGdbError("");
-    try { await invoke<GdbCommandResult>("continue_target"); setGdbStatus((p) => ({ ...p, target_state: "running" })); }
-    catch (e) { setGdbError(String(e)); }
-  }
-
-  async function interruptTarget() {
-    setGdbError("");
-    try { await invoke<GdbCommandResult>("interrupt_target"); refreshGdbStatus(); }
-    catch (e) { setGdbError(String(e)); }
-  }
-
-  async function resetHaltTarget() {
-    setGdbError("");
-    try { await invoke<GdbCommandResult>("reset_halt_target"); setGdbStatus((p) => ({ ...p, target_state: "stopped" })); }
-    catch (e) { setGdbError(String(e)); }
-  }
-
-  async function resetRunTarget() {
-    setGdbError("");
-    try { await invoke<GdbCommandResult>("reset_run_target"); setGdbStatus((p) => ({ ...p, target_state: "running" })); }
-    catch (e) { setGdbError(String(e)); }
-  }
-
-  // ── Display Poll watch ──────────────────────────────────────────────────
-
-  async function configureDisplayWatch() {
-    const enabled = watchVars.filter((v) => v.enabled);
-    if (enabled.length === 0) { setWatchError("No enabled watches to configure."); return; }
-    setWatchError("");
-    try {
-      const result = await invoke<DisplayWatchConfigResult>("configure_gdb_display_watch", {
-        request: { expressions: enabled.map((v) => v.expression) },
-      });
-      if (result.success) displayMapRef.current = result.displayMap;
-      else setWatchError(result.error ?? "Failed to configure display watch");
-    } catch (e) { setWatchError(String(e)); }
-  }
-
-  async function doGdbDisplayPoll() {
-    if (pollingRef.current) return;
-    pollingRef.current = true;
-    const pollStart = Date.now();
-    try {
-      const result = await invoke<DisplayPollResult>("poll_gdb_display", { request: { timeoutMs: 500 } });
-      if (result.values.length > 0) {
-        // Append to history for each successful numeric value
-        for (const pv of result.values) {
-          if (pv.success && pv.value != null) {
-            const wv = watchVars.find((v) => v.expression === pv.expression);
-            if (wv) appendWatchSample(wv.id, pv.value);
-          }
-        }
-        setWatchVars((prev) =>
-          prev.map((v) => {
-            const pv = result.values.find((p) => p.expression === v.expression);
-            if (!pv) return v;
-            return {
-              ...v,
-              value: pv.success ? (pv.value ?? null) : v.value,
-              error: pv.success ? null : (pv.error ?? null),
-              last_error: pv.success ? null : (pv.error ?? null),
-              raw_response: pv.rawLine,
-              last_update_ms: pv.timestampMs,
-              success_count: v.success_count + (pv.success ? 1 : 0),
-              error_count: v.error_count + (pv.success ? 0 : 1),
-              stale: false,
-            };
-          })
-        );
-      }
-      setLastPollStatus(result.error ? "error" : "ok");
-      setLastPollElapsed(result.elapsedMs);
-    } catch {
-      setLastPollStatus("error");
-      setLastPollElapsed(Date.now() - pollStart);
-    } finally {
-      pollingRef.current = false;
-    }
-  }
-
-  // ── Generic watch poll (for old modes) ──────────────────────────────────
-
-  async function doWatchPoll() {
-    if (watchMode === "gdb_display_poll") return doGdbDisplayPoll();
-    if (pollingRef.current) { setSkippedPolls((c) => c + 1); return; }
-    pollingRef.current = true;
-    const pollStart = Date.now();
-    try {
-      const enabled = watchVars.filter((v) => v.enabled);
-      if (enabled.length === 0) return;
-      const result = await invoke<WatchPollResult>("watch_poll", {
-        request: {
-          expressions: enabled.map((v) => v.expression),
-          timeout_ms: 500,
-          mode: watchMode,
-          run_before_halt_ms: runBeforeHaltMs,
-        },
-      });
-      if (result.batch && !result.error) {
-        setWatchVars((prev) =>
-          prev.map((v) => {
-            const r = result.batch!.results.find((r) => r.expression === v.expression);
-            if (!r) return v;
-            return {
-              ...v,
-              value: r.success ? r.value : v.value,
-              error: r.success ? null : r.error,
-              last_error: r.success ? null : r.error,
-              raw_response: r.raw_response,
-              last_update_ms: r.timestamp_ms,
-              success_count: v.success_count + (r.success ? 1 : 0),
-              error_count: v.error_count + (r.success ? 0 : 1),
-              stale: false,
-            };
-          })
-        );
-      } else if (result.error) {
-        setWatchVars((prev) =>
-          prev.map((v) => (v.enabled ? { ...v, stale: true, last_error: result.error ?? v.last_error } : v))
-        );
-      }
-      setWatchPollInfo({
-        targetBefore: result.target_state_before,
-        targetAfter: result.target_state_after,
-        resumed: result.resumed,
-        warning: result.warning ?? null,
-        error: result.error ?? null,
-        steps: result.steps,
-      });
-      setLastPollStatus(result.error ? "error" : result.warning ? "warn" : "ok");
-      setLastPollElapsed(result.elapsed_ms);
-      refreshGdbStatus();
-    } catch (e) {
-      const msg = String(e);
-      if (msg.includes("Watch poll is already running")) {
-        setSkippedPolls((c) => c + 1);
-        setLastPollStatus("skipped");
-      } else { setLastPollStatus("error"); }
-      setLastPollElapsed(Date.now() - pollStart);
-    } finally { pollingRef.current = false; }
-  }
-
-  async function startWatchPolling() {
-    if (intervalRef.current) return;
-    let effectiveInterval = watchInterval;
-    if (watchMode === "gdb_display_poll" && watchInterval < 100) {
-      effectiveInterval = 100; setWatchInterval(100);
-    }
-    if ((watchMode === "sample_running" || watchMode === "openocd_memory_sample") && watchInterval < 3000) {
-      effectiveInterval = 3000; setWatchInterval(3000);
-    }
-    if (watchMode === "gdb_display_poll") await configureDisplayWatch();
-    beginNewWatchSession();
-    setWatchRunning(true);
-    setSkippedPolls(0);
-    setLastPollStatus("");
-    setLastPollElapsed(null);
-    intervalRef.current = setInterval(doWatchPoll, effectiveInterval);
-  }
-
-  function stopWatchPolling() {
-    if (intervalRef.current) { clearInterval(intervalRef.current); intervalRef.current = null; }
-    setWatchRunning(false);
-  }
-
-  // ── Plot channel config helpers ─────────────────────────────────────────
-
-  function getPlotConfigForVar(v: WatchVariable, index: number): PlotChannelConfig {
-    const cfg = plotChannelConfig[v.id];
-    if (cfg) return cfg;
-    return {
-      visible: chartVisibleIds[v.id] === true,
-      color: CHART_COLORS[index % CHART_COLORS.length],
-      lineWidth: 1.5,
-      yMode: "auto",
-      yScale: 1,
-    };
-  }
-
-  function updatePlotChannelConfig(id: string, patch: Partial<PlotChannelConfig>) {
-    setPlotChannelConfig((prev) => {
-      const existing = prev[id] ?? {
-        visible: chartVisibleIds[id] === true,
-        color: CHART_COLORS[0],
-        lineWidth: 1.5,
-        yMode: "auto" as const,
-        yScale: 1,
-      };
-      return { ...prev, [id]: { ...existing, ...patch } };
-    });
-    if (patch.visible !== undefined) {
-      setChartVisibleIds((prev) => ({ ...prev, [id]: patch.visible! }));
-    }
-    setChartVersion((v) => v + 1);
-  }
-
-  function resetPlotChannelConfig(id: string, index: number) {
-    const defaults: PlotChannelConfig = {
-      visible: true,
-      color: CHART_COLORS[index % CHART_COLORS.length],
-      lineWidth: 1.5,
-      yMode: "auto",
-      yScale: 1,
-    };
-    setPlotChannelConfig((prev) => ({ ...prev, [id]: defaults }));
-    setChartVisibleIds((prev) => ({ ...prev, [id]: true }));
-    setChartVersion((v) => v + 1);
-  }
-
-  function setVariablesPlotVisible(ids: string[], visible: boolean) {
-    if (ids.length === 0) return;
-    setChartVisibleIds((prev) => {
-      const next = { ...prev };
-      for (const id of ids) next[id] = visible;
-      return next;
-    });
-    setPlotChannelConfig((prev) => {
-      const next = { ...prev };
-      for (const id of ids) {
-        const idx = watchVars.findIndex((v) => v.id === id);
-        const existing = next[id];
-        next[id] = {
-          visible,
-          color: existing?.color ?? CHART_COLORS[Math.max(0, idx) % CHART_COLORS.length],
-          lineWidth: existing?.lineWidth ?? 1.5,
-          yMode: existing?.yMode ?? "auto",
-          yMin: existing?.yMin,
-          yMax: existing?.yMax,
-          yScale: existing?.yScale ?? 1,
-        };
-      }
-      return next;
-    });
-    setChartVersion((v) => v + 1);
-  }
-
-  function setGroupPlotVisible(vars: WatchVariable[], visible: boolean) {
-    setVariablesPlotVisible(vars.map((v) => v.id), visible);
-  }
-
-  function setAllVariablesVisible(visible: boolean) {
-    setVariablesPlotVisible(watchVars.map((v) => v.id), visible);
-  }
-
-  function clearAllWatchValues() {
-    watchHistoryRef.current = {};
-    setWatchVars((prev) =>
-      prev.map((v) => ({
-        ...v,
-        value: null,
-        error: null,
-        raw_response: "",
-        last_update_ms: null,
-        success_count: 0,
-        error_count: 0,
-        stale: false,
-        last_error: null,
-      }))
-    );
-    setChartVersion((v) => v + 1);
-  }
-
-  async function copyVariableName(expression: string) {
-    try {
-      await navigator.clipboard.writeText(expression);
-      setProfileMessage({ type: "success", text: `${t.copied}: ${expression}` });
-    } catch {
-      setProfileMessage({ type: "error", text: "Failed to copy" });
-    }
-  }
-
-  // ── Watch CRUD ──────────────────────────────────────────────────────────
-
-  function addWatchExpression(expression: string, valueTypeOverride?: WatchVariable["value_type"], options?: { plotVisible?: boolean }) {
-    const expr = expression.trim();
-    if (!expr) return;
-    if (watchVars.some((v) => v.expression === expr)) {
-      // Already exists, select it
-      const existing = watchVars.find((v) => v.expression === expr);
-      if (existing) setSelectedWatchId(existing.id);
-      setProfileMessage({ type: "info", text: `${t.alreadyAdded}: ${expr}` });
-      return;
-    }
-    const newId = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-    const idx = watchVars.length;
-    const rawType = valueTypeOverride || valueType;
-    // Resolve "auto" to u32 as fallback (caller should resolve auto before calling)
-    const vType: WatchVariable["value_type"] = rawType === "auto" ? "u32" : rawType;
-    const plotVisible = options?.plotVisible ?? true;
-    setWatchVars((prev) => [
-      ...prev,
-      {
-        id: newId,
-        expression: expr, enabled: true, value_type: vType,
-        success_count: 0, error_count: 0,
-      },
-    ]);
-    setChartVisibleIds((prev) => ({ ...prev, [newId]: plotVisible }));
-    setPlotChannelConfig((prev) => ({
-      ...prev,
-      [newId]: {
-        visible: plotVisible,
-        color: CHART_COLORS[idx % CHART_COLORS.length],
-        lineWidth: 1.5,
-        yMode: "auto",
-        yScale: 1,
-      },
-    }));
-    setSelectedWatchId(newId);
-    addRecentWatchExpression(expr);
-    setProfileDirty(true);
-  }
-
-  async function addWatch() {
-    const expr = watchInput.trim();
-    if (!expr) return;
-
-    if (valueType === "auto") {
-      // Try unified type query (cache → offline → runtime)
-      const info = await querySymbolType(expr, false, { silent: true });
-      if (info && info.success && info.valueTypeHint) {
-        const vType = info.valueTypeHint as WatchVariable["value_type"];
-        if (info.expandable && !info.drawable) {
-          addWatchExpression(expr, "raw", { plotVisible: false });
-          setProfileMessage({ type: "info", text: `${expr}: ${t.complex}. ${t.addRaw}` });
-        } else {
-          addWatchExpression(expr, vType);
-        }
-        setWatchInput("");
-        return;
-      }
-      // Fallback to guess based on name
-      const guessed = guessValueTypeFromSymbol({ name: expr, address: "0x0", symbolType: "D", sectionHint: ".data", isFunction: false, isVariable: true });
-      addWatchExpression(expr, guessed);
-    } else {
-      addWatchExpression(expr, valueType);
-    }
-    setWatchInput("");
-  }
-
-  function addRecentWatchExpression(expr: string) {
-    setRecentWatchExpressions((prev) => {
-      const filtered = prev.filter((e) => e !== expr);
-      return [expr, ...filtered].slice(0, 10);
-    });
-  }
-
-  // ── Symbol Browser helpers ──────────────────────────────────────────────
-
-  async function loadElfSymbols() {
-    if (!elfPath.trim()) {
-      setSymbolsError(language === "zh" ? "请先选择 ELF 文件" : "Please select an ELF file first");
-      return;
-    }
-    setSymbolsLoading(true);
-    setSymbolsError("");
-    try {
-      const result = await invoke<ListElfSymbolsResult>("list_elf_symbols", {
-        request: {
-          elfPath,
-          toolchainBinDir: toolchainBinDir || null,
-          nmPath: null,
-          includeFunctions,
-          maxSymbols: 8000,
-        },
-      });
-      if (!result.success) {
-        setSymbolsError(result.error || "Failed to load symbols");
-        return;
-      }
-      setSymbols(result.symbols);
-    } catch (e) {
-      setSymbolsError(String(e));
-    } finally {
-      setSymbolsLoading(false);
-    }
-  }
-
-  async function queryGdbType(expression: string, includePtype = false): Promise<GdbTypeInfo | null> {
-    try {
-      return await invoke<GdbTypeInfo>("gdb_query_type", {
-        request: { expression, includePtype },
-      });
-    } catch (e) {
-      setProfileMessage({ type: "error", text: String(e) });
-      return null;
-    }
-  }
-
-  async function querySymbolType(
-    expression: string,
-    includePtype = false,
-    options?: { force?: boolean; silent?: boolean }
-  ): Promise<GdbTypeInfo | null> {
-    const expr = expression.trim();
-    if (!expr) return null;
-    // Check cache first
-    if (!options?.force) {
-      const cached = symbolTypeCache[expr];
-      if (cached) return cached;
-      const cacheEntry = symbolCacheRef.current?.typeInfoByExpression?.[expr];
-      if (cacheEntry) {
-        setSymbolTypeCache((prev) => ({ ...prev, [expr]: cacheEntry }));
-        return cacheEntry;
-      }
-    }
-    // Try offline GDB query
-    if (elfPath) {
-      try {
-        const info = await invoke<GdbTypeInfo>("offline_gdb_query_type", {
-          req: { elfPath, gdbPath: gdbExePath || null, expression: expr },
-        });
-        if (info) {
-          setSymbolTypeCache((prev) => ({ ...prev, [expr]: info }));
-          // Write to cache
-          await updateSymbolCache((c) => {
-            if (!c.typeInfoByExpression) c.typeInfoByExpression = {};
-            c.typeInfoByExpression[expr] = info;
-          });
-          return info;
-        }
-      } catch {}
-    }
-    // Fallback to runtime GDB
-    if (gdbStatus.running) {
-      const info = await queryGdbType(expr, includePtype);
-      if (info) {
-        setSymbolTypeCache((prev) => ({ ...prev, [expr]: info }));
-        return info;
-      }
-    }
-    if (!options?.silent) {
-      setProfileMessage({ type: "info", text: language === "zh" ? `无法查询类型: ${expr}` : `Cannot query type: ${expr}` });
-    }
-    return null;
-  }
-
-  async function resolveSymbolType(symbol: ElfSymbol) {
-    setSymbolTypeLoading((prev) => ({ ...prev, [symbol.name]: true }));
-    const info = await querySymbolType(symbol.name, false, { force: true });
-    setSymbolTypeLoading((prev) => ({ ...prev, [symbol.name]: false }));
-    if (info) {
-      setSymbolTypeCache((prev) => ({ ...prev, [symbol.name]: info }));
-      if (!info.success) {
-        setProfileMessage({ type: "info", text: `${t.typeQueryFailed}: ${info.error || "unknown"}` });
-      }
-    }
-  }
-
-  function guessValueTypeFromSymbol(symbol: ElfSymbol): WatchVariable["value_type"] {
-    const name = symbol.name.toLowerCase();
-
-    if (name.includes("yaw") || name.includes("roll") || name.includes("pitch") ||
-        name.includes("angle") || name.includes("gyro") || name.includes("acc") ||
-        name.includes("temp") || name.includes("float")) return "float";
-
-    if (name.includes("tick") || name.includes("count") || name.includes("cnt") ||
-        name.includes("time") || name.includes("timestamp")) return "u32";
-
-    if (symbol.size === 4) return "u32";
-    if (symbol.size === 2) return "u16";
-    if (symbol.size === 1) return "u8";
-
-    return "u32";
-  }
-
-  function addWatchFromSymbol(symbol: ElfSymbol) {
-    const cached = symbolTypeCache[symbol.name];
-    if (cached && cached.success) {
-      if (cached.expandable && !cached.drawable) {
-        // Complex type - add as raw, not visible in plot
-        addWatchExpression(symbol.name, "raw", { plotVisible: false });
-        setProfileMessage({ type: "info", text: `${symbol.name}: ${t.complex}. ${t.addRaw}` });
-      } else if (cached.valueTypeHint) {
-        addWatchExpression(symbol.name, cached.valueTypeHint as WatchVariable["value_type"]);
-      } else {
-        addWatchExpression(symbol.name, guessValueTypeFromSymbol(symbol));
-      }
-    } else {
-      // No cache - use guess
-      const guessed = guessValueTypeFromSymbol(symbol);
-      addWatchExpression(symbol.name, guessed);
-      if (!gdbStatus.running) {
-        setProfileMessage({ type: "info", text: `${t.startGdbForTypes}. ${t.guessType}: ${guessed}` });
-      }
-    }
-  }
-
-  // ── Variable Picker helpers ─────────────────────────────────────────────
-
-  function isInvalidVariableNode(node: VariableTreeNode): boolean {
-    const name = node.name.trim();
-    const expr = node.expression.trim();
-    if (!name || !expr) return true;
-    if (name === "File" || expr === "File") return true;
-    if (name.endsWith("variables:") || expr.endsWith("variables:")) return true;
-    if (expr.startsWith("/") || expr.startsWith("\\")) return true;
-    if (expr.includes("gnu-tools") || expr.includes("newlib") || expr.includes("arm-none-eabi")) return true;
-    return false;
-  }
-
-  async function loadGlobalVariables() {
-    setVariableTreeLoading(true);
-    setVariableTreeError("");
-    try {
-      const result = await invoke<GdbListVariablesResult>("gdb_list_global_variables", {
-        request: { includeStatic: true, includeFunctions: false, maxVariables: 50000, includeSystemFiles: false },
-      });
-      if (!result.success) {
-        setVariableTreeError(result.error || "Failed to list variables");
-        return;
-      }
-      const backendSourceFiles = uniqueSourceKeys(result.sourceFiles);
-      setVariableSourceFiles(backendSourceFiles);
-      const nodes: VariableTreeNode[] = result.variables
-        .filter((v) => {
-          if (!v.name || !v.expression) return false;
-          if (v.expression.startsWith("/") || v.expression.startsWith("\\")) return false;
-          if (v.expression.includes("gnu-tools") || v.expression.includes("newlib")) return false;
-          return true;
-        })
-        .map((v) => {
-          const sourceKey = getVariableSymbolSourceKey(v);
-          return {
-            id: `var:${sourceKey}:${v.expression}`,
-            name: v.name,
-            expression: v.expression,
-            sourceFile: v.sourceFile || "unknown",
-            sourcePath: v.sourcePath || null,
-            typeName: v.typeText || null,
-            valueTypeHint: null,
-            drawable: true,
-            expandable: true,
-            loadedChildren: false,
-            loadingChildren: false,
-            children: [],
-            raw: v,
-          };
-        });
-      setVariableTree(nodes);
-    } catch (e) {
-      setVariableTreeError(String(e));
-    } finally {
-      setVariableTreeLoading(false);
-    }
-  }
-
-  function findNodeById(nodes: VariableTreeNode[], id: string): VariableTreeNode | null {
-    for (const n of nodes) {
-      if (n.id === id) return n;
-      if (n.children) {
-        const found = findNodeById(n.children, id);
-        if (found) return found;
-      }
-    }
-    return null;
-  }
-
-  function updateNodeInTree(nodes: VariableTreeNode[], id: string, updater: (n: VariableTreeNode) => VariableTreeNode): VariableTreeNode[] {
-    return nodes.map((n) => {
-      if (n.id === id) return updater(n);
-      if (n.children) return { ...n, children: updateNodeInTree(n.children, id, updater) };
-      return n;
-    });
-  }
-
-  async function expandSymbolExpression(
-    expression: string,
-    maxArrayItems = 16,
-    options?: { force?: boolean; silent?: boolean }
-  ): Promise<GdbExpandExpressionResult | null> {
-    const expr = expression.trim();
-    if (!expr) return null;
-    // Check cache first
-    if (!options?.force) {
-      const cached = symbolCacheRef.current?.expandedByExpression?.[expr];
-      if (cached) return cached;
-    }
-    // Try offline GDB expand
-    if (elfPath) {
-      try {
-        const result = await invoke<GdbExpandExpressionResult>("offline_gdb_expand_expression", {
-          req: { elfPath, gdbPath: gdbExePath || null, expression: expr, maxArrayItems },
-        });
-        if (result?.success) {
-          await updateSymbolCache((c) => {
-            if (!c.expandedByExpression) c.expandedByExpression = {};
-            c.expandedByExpression[expr] = result;
-          });
-          return result;
-        }
-      } catch {}
-    }
-    // Fallback to runtime GDB
-    if (gdbStatus.running) {
-      try {
-        const result = await invoke<GdbExpandExpressionResult>("gdb_expand_expression", {
-          request: { expression: expr, maxArrayItems },
-        });
-        if (result?.success) return result;
-      } catch {}
-    }
-    if (!options?.silent) {
-      setProfileMessage({ type: "info", text: language === "zh" ? `无法展开: ${expr}` : `Cannot expand: ${expr}` });
-    }
-    return null;
-  }
-
-  async function expandVariableNode(nodeId: string) {
-    const node = findNodeById(variableTree, nodeId);
-    if (!node) return;
-
-    // Toggle collapse if already loaded
-    if (node.loadedChildren) {
-      setExpandedVariableIds((prev) => ({ ...prev, [nodeId]: !prev[nodeId] }));
-      return;
-    }
-
-    // Load children
-    setVariableTree((prev) => updateNodeInTree(prev, nodeId, (n) => ({ ...n, loadingChildren: true })));
-    try {
-      const result = await expandSymbolExpression(node.expression, 16);
-      if (!result) {
-        setProfileMessage({ type: "error", text: "Failed to expand" });
-        setVariableTree((prev) => updateNodeInTree(prev, nodeId, (n) => ({ ...n, loadingChildren: false })));
-        return;
-      }
-      if (!result.success) {
-        setProfileMessage({ type: "error", text: result.error || "Failed to expand" });
-        setVariableTree((prev) => updateNodeInTree(prev, nodeId, (n) => ({ ...n, loadingChildren: false })));
-        return;
-      }
-      if (result.children.length === 0) {
-        setProfileMessage({ type: "info", text: language === "zh" ? "未解析到子字段，可查看 raw ptype" : "No child fields parsed; check raw ptype" });
-        setVariableTree((prev) => updateNodeInTree(prev, nodeId, (n) => ({ ...n, loadingChildren: false })));
-        return;
-      }
-      const parentNodeSourceKey = getVariableNodeSourceKey(node);
-      const childNodes: VariableTreeNode[] = result.children.map((c) => ({
-        id: `var:${parentNodeSourceKey}:${c.expression}`,
-        name: c.name,
-        expression: c.expression,
-        sourceFile: node.sourceFile,
-        sourcePath: node.sourcePath || null,
-        typeName: c.typeName || null,
-        valueTypeHint: c.valueTypeHint || null,
-        drawable: c.drawable,
-        expandable: c.expandable,
-        loadedChildren: false,
-        loadingChildren: false,
-        children: [],
-      }));
-      setVariableTree((prev) => updateNodeInTree(prev, nodeId, (n) => ({
-        ...n,
-        children: childNodes,
-        loadedChildren: true,
-        loadingChildren: false,
-        typeName: result.typeName || n.typeName,
-      })));
-      setExpandedVariableIds((prev) => ({ ...prev, [nodeId]: true }));
-    } catch (e) {
-      setProfileMessage({ type: "error", text: String(e) });
-      setVariableTree((prev) => updateNodeInTree(prev, nodeId, (n) => ({ ...n, loadingChildren: false })));
-    }
-  }
-
-  function addVariableNodeToWatch(node: VariableTreeNode) {
-    const expr = node.expression;
-    const existing = watchVars.find((v) => v.expression === expr);
-    if (existing) {
-      setSelectedWatchId(existing.id);
-      setProfileMessage({ type: "info", text: `${t.alreadyAdded}: ${expr}` });
-      return;
-    }
-    if (!node.drawable && node.expandable) {
-      setProfileMessage({ type: "info", text: t.complexTypeHint });
-      return;
-    }
-    const vt = (node.valueTypeHint as WatchVariable["value_type"]) || "raw";
-    addWatchExpression(expr, vt, { plotVisible: node.drawable });
-    addToRecentAdded(expr);
-  }
-
-  function collectDrawableLeaves(node: VariableTreeNode): VariableTreeNode[] {
-    const result: VariableTreeNode[] = [];
-    function walk(n: VariableTreeNode) {
-      if (n.drawable && !n.expandable) result.push(n);
-      for (const c of n.children ?? []) walk(c);
-    }
-    walk(node);
-    return result;
-  }
-
-  function batchAddDrawableChildren(parentNode: VariableTreeNode) {
-    if (!parentNode.loadedChildren || !parentNode.children || parentNode.children.length === 0) {
-      setProfileMessage({ type: "info", text: language === "zh" ? "请先展开节点" : "Expand the node first" });
-      return;
-    }
-    const leaves = collectDrawableLeaves(parentNode);
-    if (leaves.length === 0) {
-      setProfileMessage({ type: "info", text: language === "zh" ? "没有可绘图的叶子成员" : "No drawable leaf members" });
-      return;
-    }
-    let added = 0;
-    for (const leaf of leaves) {
-      const existing = watchVars.find((v) => v.expression === leaf.expression);
-      if (!existing) {
-        const vt = (leaf.valueTypeHint as WatchVariable["value_type"]) || "raw";
-        addWatchExpression(leaf.expression, vt, { plotVisible: true });
-        addToRecentAdded(leaf.expression);
-        added++;
-      }
-    }
-    const msg = t.addedNVariables.replace("{n}", String(added));
-    setProfileMessage({ type: "success", text: msg });
-  }
-
-  function getFilteredVariableTree(): VariableTreeNode[] {
-    let filtered = variableTree.filter((n) => !isInvalidVariableNode(n));
-    const selectedKey = normalizeSourceKey(selectedSourceFile);
-    if (selectedKey !== "all") {
-      filtered = filtered.filter((n) => normalizeSourceKey(getVariableNodeSourceKey(n)) === selectedKey);
-    }
-    if (variableSearch.trim()) {
-      const q = variableSearch.toLowerCase();
-      filtered = filtered.filter((n) =>
-        n.name.toLowerCase().includes(q)
-        || n.expression.toLowerCase().includes(q)
-        || (n.sourceFile || "").toLowerCase().includes(q)
-        || (n.sourcePath || "").toLowerCase().includes(q)
-      );
-    }
-    return filtered;
-  }
-
-  function normalizeSourceKey(key: string | null | undefined): string {
-    if (!key) return "unknown";
-    const trimmed = key.trim();
-    if (!trimmed) return "unknown";
-    if (trimmed === "all" || trimmed === t.allFiles) return "all";
-    return trimmed;
-  }
-
-  function getVariableNodeSourceKey(node: VariableTreeNode): string {
-    return node.sourcePath || node.sourceFile || "unknown";
-  }
-
-  function getVariableSymbolSourceKey(v: GdbVariableSymbol): string {
-    return v.sourcePath || v.sourceFile || "unknown";
-  }
-
-  // getNodeSourceKey alias removed — use getVariableNodeSourceKey directly
-
-  function displaySourceFileName(pathOrName: string): string {
-    const key = normalizeSourceKey(pathOrName);
-    if (key === "all") return t.allFiles;
-    if (key === "unknown") return t.unknownSource;
-    const normalized = key.replace(/\\/g, "/");
-    const parts = normalized.split("/").filter(Boolean);
-    if (parts.length === 0) return key;
-    if (parts.length >= 3) return `${parts[parts.length - 3]}/${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
-    if (parts.length >= 2) return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
-    return parts[0];
-  }
-
-  function uniqueSourceKeys(keys: string[]): string[] {
-    const seen = new Set<string>();
-    const result: string[] = [];
-    for (const raw of keys) {
-      const key = normalizeSourceKey(raw);
-      if (key === "unknown" || key === "all") continue;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      result.push(key);
-    }
-    return result;
-  }
-
-  // ── Path normalization & project root inference ─────────────────────────
-
-  function normalizeFsPath(path: string): string {
-    return path.replace(/\\/g, "/").replace(/\/+/g, "/");
-  }
-
-  function splitPath(path: string): string[] {
-    return normalizeFsPath(path).split("/").filter(Boolean);
-  }
-
-  function longestCommonPrefix(partsList: string[][]): string[] {
-    if (partsList.length === 0) return [];
-    const prefix: string[] = [];
-    for (let i = 0; ; i++) {
-      const first = partsList[0][i];
-      if (!first) break;
-      if (partsList.every((parts) => parts[i] === first)) {
-        prefix.push(first);
-      } else {
-        break;
-      }
-    }
-    return prefix;
-  }
-
-  function inferProjectRootFromSourceKeys(sourceKeys: string[]): string {
-    const valid = sourceKeys
-      .filter((k) => k !== "all" && k !== "unknown")
-      .map(normalizeFsPath)
-      .filter((p) => p.includes("/"));
-
-    if (valid.length === 0) return "";
-
-    const partsList = valid.map(splitPath);
-    let prefix = longestCommonPrefix(partsList);
-
-    // Don't eat meaningful project directories
-    const rootMarkers = new Set([
-      "Core", "User", "Drivers", "Middlewares", "USB_DEVICE",
-      "CommonTables", "Src", "task", "bsp", "components",
-      "application", "Application",
-    ]);
-
-    while (prefix.length > 0 && rootMarkers.has(prefix[prefix.length - 1])) {
-      prefix = prefix.slice(0, -1);
-    }
-
-    return prefix.join("/");
-  }
-
-  function getSourceDisplayPath(sourceKey: string, projectRoot: string): string {
-    const key = normalizeFsPath(normalizeSourceKey(sourceKey));
-    const root = normalizeFsPath(projectRoot);
-
-    if (key === "all") return t.allFiles;
-    if (key === "unknown") return t.unknownSource;
-
-    let relative = key;
-
-    if (root && key.toLowerCase().startsWith(root.toLowerCase() + "/")) {
-      relative = key.slice(root.length + 1);
-    }
-
-    // If no common root, try truncating from known project markers
-    const markers = [
-      "/Core/", "/User/", "/Drivers/", "/Middlewares/",
-      "/USB_DEVICE/", "/CommonTables/", "/Src/", "/task/",
-      "/bsp/", "/components/", "/application/", "/Application/",
-    ];
-
-    for (const marker of markers) {
-      const idx = relative.indexOf(marker);
-      if (idx >= 0) {
-        relative = relative.slice(idx + 1);
-        break;
-      }
-    }
-
-    // If still too long, keep only last 5 segments
-    const parts = relative.split("/").filter(Boolean);
-    if (parts.length > 5) {
-      relative = parts.slice(-5).join("/");
-    }
-
-    return relative || key;
-  }
-
-  function basenamePath(path: string): string {
-    const parts = normalizeFsPath(path).split("/").filter(Boolean);
-    return parts[parts.length - 1] || path;
-  }
-
-  // (stripProjectPrefix removed — all call sites now use getSourceDisplayPath with explicit projectRoot)
-
-  // ── Source File Tree builder ───────────────────────────────────────────
-
-  // (SourceFileTreeNode interface is defined at the top level near VariableTreeNode)
-
-  function buildSourceFileTree(sourceKeys: string[], nodes: VariableTreeNode[], projectRoot: string): SourceFileTreeNode[] {
-    const root: SourceFileTreeNode = { id: "root", name: "root", isFile: false, count: 0, children: [] };
-    const countByKey = new Map<string, number>();
-    for (const node of nodes) {
-      const key = getVariableNodeSourceKey(node);
-      countByKey.set(key, (countByKey.get(key) || 0) + 1);
-    }
-
-    for (const sourceKey of sourceKeys) {
-      if (sourceKey === "all" || sourceKey === "unknown") continue;
-      const displayPath = getSourceDisplayPath(sourceKey, projectRoot);
-      const parts = displayPath.split("/").filter(Boolean);
-      if (parts.length === 0) continue;
-
-      let cur = root;
-      let currentDisplayId = "";
-      for (let i = 0; i < parts.length; i++) {
-        const part = parts[i];
-        const isFile = i === parts.length - 1;
-        currentDisplayId = currentDisplayId ? `${currentDisplayId}/${part}` : part;
-        const childId = isFile
-          ? `file:${sourceKey}`
-          : `dir:${currentDisplayId}`;
-        let child = cur.children.find((c) => c.id === childId);
-        if (!child) {
-          child = {
-            id: childId,
-            name: part,
-            fullPath: isFile ? sourceKey : undefined,
-            displayPath: isFile ? displayPath : currentDisplayId,
-            isFile,
-            count: isFile ? (countByKey.get(sourceKey) || 0) : 0,
-            children: [],
-          };
-          cur.children.push(child);
-        }
-        cur = child;
-      }
-    }
-
-    function sortTree(node: SourceFileTreeNode) {
-      node.children.sort((a, b) => {
-        if (a.isFile !== b.isFile) return a.isFile ? 1 : -1;
-        return a.name.localeCompare(b.name);
-      });
-      node.children.forEach(sortTree);
-    }
-    function accumulateCount(node: SourceFileTreeNode): number {
-      if (node.isFile) return node.count;
-      node.count = node.children.reduce((sum, child) => sum + accumulateCount(child), 0);
-      return node.count;
-    }
-
-    sortTree(root);
-    accumulateCount(root);
-    return root.children;
-  }
-
-  function getGroupedVariableTree(projectRoot: string): Record<string, VariableTreeNode[]> {
-    const nodes = getFilteredVariableTree();
-    const groups: Record<string, VariableTreeNode[]> = {};
-    for (const node of nodes) {
-      const key = normalizeSourceKey(getVariableNodeSourceKey(node));
-      if (key === "unknown") continue;
-      if (!groups[key]) groups[key] = [];
-      groups[key].push(node);
-    }
-    return Object.fromEntries(
-      Object.entries(groups).sort(([a], [b]) => getSourceDisplayPath(a, projectRoot).localeCompare(getSourceDisplayPath(b, projectRoot)))
-    );
-  }
-
-  const sourceFilesForSidebar: string[] = (() => {
-    const fromNodes = variableTree
-      .filter((n) => !isInvalidVariableNode(n))
-      .map(getVariableNodeSourceKey)
-      .map(normalizeSourceKey)
-      .filter((sf) => sf !== "unknown" && sf !== "all");
-    const cleaned = Array.from(new Set(fromNodes)).sort((a, b) => a.localeCompare(b));
-    return ["all", ...cleaned];
-  })();
-
-  const projectRootForVariablePicker = useMemo(() => {
-    return inferProjectRootFromSourceKeys(sourceFilesForSidebar.filter((k) => k !== "all"));
-  }, [sourceFilesForSidebar]);
-
-  const sourceFileTree = buildSourceFileTree(
-    sourceFilesForSidebar.filter((k) => k !== "all"),
-    variableTree.filter((n) => !isInvalidVariableNode(n)),
-    projectRootForVariablePicker
-  );
-
-  // Reset selectedSourceFile if it's no longer in the sidebar list
-  useEffect(() => {
-    const keys = new Set(sourceFilesForSidebar.map(normalizeSourceKey));
-    if (!keys.has(normalizeSourceKey(selectedSourceFile))) {
-      setSelectedSourceFile("all");
-    }
-  }, [sourceFilesForSidebar, selectedSourceFile]);
-
-  // ── Command Palette helpers ──────────────────────────────────────────────
-
-  const GROUP_ICONS: Record<string, string> = {
-    Device: "◉", Watch: "◇", Variables: "⧉", Plot: "⌁", Profile: "◆", Tools: "⚙",
+  // ── Session System (extracted to src/app/useSession.ts) ────────────────
+  const {
+    sessionName,
+    sessionMarkers, setSessionMarkers,
+    saveSession, openSession, newSession, addSessionMarker,
+  } = useSession({
+    watchHistoryRef, watchSessionIdRef, setChartVersion,
+    setWorkspaceLayout, wsLayoutRef,
+    currentProfileName, elfPath, watchVars, chartVisibleIds,
+    language, setProfileMessage, t,
+  });
+
+  // ── Profile file actions (extracted to src/app/useProfileFileActions.ts) ──
+  const {
+    applyingProfileRef,
+    applyProfile,
+    newProfile,
+    openProfile,
+    saveProfile,
+    saveProfileAs,
+    exportWatchDataCsv,
+  } = useProfileFileActions({
+    language, t,
+    currentProfilePath, currentProfileName,
+    setCurrentProfilePath, setCurrentProfileName,
+    setProfileDirty, setProfileMessage, addRecentProfile,
+    pushToast,
+    setActiveMenu: setActiveMenu as (v: string | null) => void,
+    workspaceLoadedRef, applyingWorkspaceRef,
+    watchHistoryRef, streamHistoryRef, streamLatestRef,
+    setConnectStep, setConnectError,
+    sessionMarkers,
+    workspaceName, sessionName,
+    elfPath, gdbExePath, toolchainBinDir,
+    ocdMode, ocdExePath, ocdScriptsDir, ocdCfgFile,
+    interfaceCfg, targetCfg, adapterSpeed,
+    ocdExtraCommands, disableTelnetTcl, deviceProfile,
+    watchMode, watchInterval, watchVars,
+    chartVisibleIds, plotChannelConfig,
+    chartWindowSec, chartYZoom, autoScaleY, plotYScaleMode,
+    plotXMode, plotXZoom,
+    showLogs, logTab,
+    setElfPath, setGdbExePath, setToolchainBinDir,
+    setOcdMode, setOcdExePath, setOcdScriptsDir, setOcdCfgFile,
+    setInterfaceCfg, setTargetCfg, setAdapterSpeed,
+    setOcdExtraCommands, setDisableTelnetTcl, setDeviceProfile,
+    setWatchMode, setWatchInterval, setWatchVars,
+    setChartVisibleIds, setPlotChannelConfig,
+    setChartWindowSec, setChartYZoom, setAutoScaleY, setPlotYScaleMode,
+    setPlotXMode, setPlotXZoom, setChartVersion,
+    setSelectedWatchId, setWatchRunning,
+    setLanguage, setShowLogs, setLogTab,
+  });
+
+  // ── Startup / Profile restore (extracted to src/app/useStartupProfileRestore.ts) ──
+  useStartupProfileRestore({
+    applyingProfileRef, applyingWorkspaceRef, workspaceLoadedRef,
+    applyProfile, setCurrentProfilePath, setCurrentProfileName,
+    addRecentProfile, setProfileDirty, setProfileMessage,
+    elfPath, gdbExePath, toolchainBinDir,
+    ocdMode, ocdExePath, ocdScriptsDir, ocdCfgFile,
+    interfaceCfg, targetCfg, adapterSpeed,
+    ocdExtraCommands, disableTelnetTcl, deviceProfile,
+    watchMode, watchInterval, chartWindowSec, chartYZoom, autoScaleY,
+    plotYScaleMode, plotXMode, language, showLogs, logTab,
+    watchVarsLength: watchVars.length, chartVisibleIds, plotChannelConfig,
+    t,
+  });
+
+  // ── Backend log/status effects (extracted to src/app/useBackendLogEffects.ts) ──
+  useBackendLogEffects({
+    showVerboseLogs,
+    setOcdLogs, setOcdStatus, setGdbLogs,
+    ocdLogEndRef, gdbLogEndRef,
+    autoScrollLogs,
+  });
+
+  // ── Watch actions (extracted to src/app/useWatchActions.ts) ─────────────
+  // Refs to break circular dependency between useWatchActions and useDeviceDebugActions
+  const refreshGdbStatusRef = useRef<() => void>(() => {});
+  const stopWatchPollingRef = useRef<() => void>(() => {});
+  const {
+    startWatchPolling, stopWatchPolling,
+    clearAllWatchValues, copyVariableName,
+    writeWatchVariable, addWatchExpression, addWatch,
+    removeWatch, clearWatch, clearChartHistory,
+  } = useWatchActions({
+    watchVars, watchWriteDrafts, watchInput, valueType,
+    watchRunning, watchInterval, watchMode, runBeforeHaltMs,
+    selectedWatchId, chartMaxPoints,
+    gdbStatus, language, t,
+    setWatchVars, setWatchWriteDrafts, setWatchWriteStatus,
+    setWatchInput, setWatchRunning, setWatchInterval,
+    setWatchError, setWatchPollInfo, setLastPollStatus, setLastPollElapsed,
+    setSkippedPolls, setSelectedWatchId, setChartVisibleIds,
+    setPlotChannelConfig, setChartVersion, setRecentWatchExpressions,
+    setProfileDirty, setProfileMessage, setSessionMarkers, setWatchSessionId,
+    watchHistoryRef, watchSessionIdRef, displayMapRef, streamHistoryRef,
+    querySymbolType,
+    refreshGdbStatus: () => refreshGdbStatusRef.current(),
+  });
+  stopWatchPollingRef.current = stopWatchPolling;
+  addWatchExpressionRef.current = addWatchExpression;
+
+  // ── Dashboard interactions (extracted to src/app/useDashboardInteractions.ts) ──
+  const {
+    dashboardGridRef, expressionDrag, paletteDrag, paletteDropPreview,
+    bindingDropTargetId, setBindingDropTargetId, draggingWidgetId,
+    clientPointToGrid, addWidgetAt, updateWidgetConfig,
+    inferValueTypeFromExpression, makeWidgetBinding, normalizeWidgetBindings,
+    getLatestWatchValue, makeExpressionDragPayload,
+    getWidgetBindingSummary, bindExpressionToWidget, getBindingRuntimeValue,
+    beginExpressionPointerDrag, beginWidgetMove, beginWidgetResize,
+    beginPalettePointerDrag,
+    handleWidgetExpressionDragOver, handleWidgetExpressionDrop, handleCanvasExpressionDrop,
+  } = useDashboardInteractions({
+    watchVars, dashboardCanvas, dashboardCanvasRef,
+    selectedWidgetIds, language, t,
+    addWatchExpression, setDashboardMode, setSelectedWidgetId,
+    setDashboardDirty, setProfileMessage, setDashboardCanvas,
+    commitCanvasChange, setDashboardUndoStack, setDashboardRedoStack,
+    updateWidgetLayout, setSingleWidgetSelection, getStreamValueByExpression,
+  });
+
+  // ── Device debug actions (extracted to src/app/useDeviceDebugActions.ts) ──
+  const {
+    previewCommand,
+    startOpenOcd, stopOpenOcd, killAllOpenOcd,
+    connectToDevice, disconnectDevice,
+    startGdb, stopGdb, connectToOpenOcd, refreshGdbStatus,
+    continueTarget, interruptTarget, resetHaltTarget, resetRunTarget,
+  } = useDeviceDebugActions({
+    ocdMode, ocdExePath, ocdScriptsDir, ocdCfgFile,
+    interfaceCfg, targetCfg, adapterSpeed, ocdExtraCommands, disableTelnetTcl,
+    elfPath, gdbExePath,
+    ocdStatus, gdbStatus,
+    setOcdStatus, setOcdLoading, setOcdError,
+    setGdbStatus, setGdbLoading, setGdbError,
+    setConnectLoading, setConnectStep, setConnectError,
+    setDisconnectLoading,
+    stopWatchPolling: () => stopWatchPollingRef.current(),
+    t,
+  });
+  refreshGdbStatusRef.current = refreshGdbStatus;
+
+  // ── Agent Snapshot Writer (extracted to src/app/useAgentSnapshotWriter.ts) ──
+  const { buildAgentSnapshot, writeAgentSnapshot } = useAgentSnapshotWriter({
+    language,
+    agentBridgeEnabled, agentSnapshotPath, agentSnapshotIntervalMs,
+    currentProfileName, currentProfilePath, profileDirty,
+    elfPath, deviceProfile, ocdCfgFile,
+    ocdStatus, gdbStatus,
+    watchRunning, watchMode, watchInterval, watchVars,
+    plotChannelConfig, chartVisibleIds,
+    plotXMode, plotYScaleMode, chartWindowSec,
+    sessionMarkers, dashboardCanvas, dashboardMode,
+    variableTree, selectedSourceFile, variableSearch,
+    gdbLogs, ocdLogs,
+    connectError, watchError, gdbError, ocdError,
+    variableTreeError, symbolsError, agentBridgeError,
+    setAgentBridgeError, setAgentLastWriteMs,
+  });
+
+  // ── Command Actions Bridge (extracted to src/app/useCommandActionsBridge.ts) ──
+  const commandActionsState: CommandActionsState = {
+    ocdStatus, gdbStatus, watchRunning, watchVars,
+    selectedWidgetIds, widgetClipboard, dashboardCanvas,
+    dashboardUndoStack, dashboardRedoStack, language,
+    variableTree, symbols, gdbConnected: gdbStatus.connected_to_target,
   };
 
-  function getFilteredCommandActions() {
-    const actions = getCommandActions();
-    if (!commandQuery.trim()) return actions;
-    const q = commandQuery.toLowerCase();
-    return actions.filter((a) =>
-      a.title.toLowerCase().includes(q)
-      || (a.subtitle || "").toLowerCase().includes(q)
-      || a.group.toLowerCase().includes(q)
-      || a.keywords.some((k) => k.includes(q))
-    );
-  }
+  const commandActionsCallbacks: CommandActionsCallbacks = {
+    connectToDevice, disconnectDevice, startOpenOcd, stopOpenOcd, startGdb, connectToOpenOcd,
+    startWatchPolling, stopWatchPolling, clearChartHistory, clearWatch,
+    setAllVariablesVisible, setVariablePickerOpen, loadGlobalVariables,
+    setSymbolBrowserOpen, loadElfSymbols, exportWatchDataCsv,
+    setPlotXMode, setPlotYScaleMode, setChartVersion,
+    newProfile, openProfile, saveProfile, saveProfileAs,
+    setSettingsOpen, setDevToolsOpen, setDebugSnapshotOpen, setAgentBridgeOpen,
+    resetWorkspaceLayout, applyLayoutPreset,
+    newSession, saveSession, openSession,
+    setDashboardMode, setActiveLeftTab, saveDashboard: () => { void saveDashboard(); }, openDashboard, newDashboard,
+    undoCanvasChange, redoCanvasChange, copySelectedWidgets, pasteWidgets,
+    deleteSelectedWidgets, selectAllWidgets, duplicateSelectedWidgets,
+    saveWorkspace, openWorkspace,
+  };
 
-  function groupCommandActions(actions: CommandAction[]): Record<string, CommandAction[]> {
-    const groups: Record<string, CommandAction[]> = {};
-    for (const a of actions) {
-      if (!groups[a.group]) groups[a.group] = [];
-      groups[a.group].push(a);
-    }
-    return groups;
-  }
-
-  // ── Watch Group helpers ──────────────────────────────────────────────────
-
-  function getWatchGroupName(expr: string): string {
-    // ins_data.yaw -> ins_data
-    if (expr.includes(".")) return expr.split(".")[0];
-    // motor[0].speed -> motor[0]
-    const arrMatch = expr.match(/^(\w+\[\d+\])/);
-    if (arrMatch) return arrMatch[1];
-    return language === "zh" ? "全局" : "Global";
-  }
-
-  function getGroupedWatchVars() {
-    if (watchGroupMode === "flat") return null;
-    const groups: Record<string, typeof watchVars> = {};
-    const filtered = watchVars.filter((v) => !watchFilter || v.expression.toLowerCase().includes(watchFilter.toLowerCase()));
-    for (const v of filtered) {
-      const g = getWatchGroupName(v.expression);
-      if (!groups[g]) groups[g] = [];
-      groups[g].push(v);
-    }
-    return groups;
-  }
-
-  // ── Agent Bridge / Snapshot helpers ──────────────────────────────────────
-
-  function buildAgentSnapshot() {
-    const errors: string[] = [];
-    if (connectError) errors.push(`connect: ${connectError}`);
-    if (watchError) errors.push(`watch: ${watchError}`);
-    if (gdbError) errors.push(`gdb: ${gdbError}`);
-    if (ocdError) errors.push(`ocd: ${ocdError}`);
-    if (variableTreeError) errors.push(`variables: ${variableTreeError}`);
-    if (symbolsError) errors.push(`symbols: ${symbolsError}`);
-    if (agentBridgeError) errors.push(`agent: ${agentBridgeError}`);
-    for (const v of watchVars) {
-      if (v.error) errors.push(`${v.expression}: ${v.error}`);
-      if (v.last_error) errors.push(`${v.expression}: ${v.last_error}`);
-    }
-
-    const okCount = watchVars.filter((v) => !v.stale && !v.error && v.last_update_ms != null).length;
-    const staleCount = watchVars.filter((v) => v.stale).length;
-    const latestValues = watchVars.slice(0, 5).map((v) => {
-      const val = v.value ?? "?";
-      return `${v.expression}=${val}`;
-    }).join(", ");
-
-    return {
-      schemaVersion: 1 as const,
-      kind: "octolink.agentSnapshot" as const,
-      generatedAt: new Date().toISOString(),
-      profile: {
-        name: currentProfileName,
-        path: currentProfilePath,
-        dirty: profileDirty,
-      },
-      project: {
-        elfPath,
-        deviceProfile,
-        openocdCfgFile: ocdCfgFile,
-      },
-      target: {
-        openocdRunning: ocdStatus.running,
-        gdbRunning: gdbStatus.running,
-        gdbConnected: gdbStatus.connected_to_target,
-        targetState: gdbStatus.target_state,
-        targetReady: ocdStatus.target_ready,
-      },
-      watch: {
-        running: watchRunning,
-        mode: watchMode,
-        intervalMs: watchInterval,
-        variables: watchVars.map((v) => ({
-          expression: v.expression,
-          group: getWatchGroupName(v.expression),
-          valueType: v.value_type,
-          value: v.value ?? null,
-          numericValue: parseWatchNumericValue(v.value),
-          status: (v.stale ? "stale" : v.error ? "error" : v.last_update_ms != null ? "ok" : "unknown") as "ok" | "error" | "stale" | "unknown",
-          plotVisible: plotChannelConfig[v.id]?.visible ?? chartVisibleIds[v.id] === true,
-          successCount: v.success_count,
-          errorCount: v.error_count,
-          lastUpdateMs: v.last_update_ms ?? null,
-          lastError: v.last_error ?? null,
-        })),
-      },
-      plot: {
-        xMode: plotXMode,
-        yScaleMode: plotYScaleMode,
-        windowSec: chartWindowSec,
-        visibleCount: watchVars.filter((v) => chartVisibleIds[v.id] === true).length,
-      },
-      markers: sessionMarkers.slice(-20),
-      dashboard: {
-        name: dashboardCanvas.name,
-        mode: dashboardMode,
-        widgetCount: dashboardCanvas.widgets.length,
-        widgets: dashboardCanvas.widgets.map(w => ({ id: w.id, type: w.type, title: w.title, bindings: w.bindings.map(b => b.expression) })),
-      },
-      variablePicker: {
-        loadedVariables: variableTree.length,
-        selectedSourceFile,
-        search: variableSearch,
-      },
-      logs: {
-        recentGdb: gdbLogs.slice(-50),
-        recentOpenOcd: ocdLogs.slice(-50),
-      },
-      errors,
-      summary: `Target ${gdbStatus.running ? "running" : "stopped"}. GDB ${gdbStatus.connected_to_target ? "connected" : "disconnected"}. ${watchVars.length} watch variables. ${okCount} OK, ${staleCount} stale. ${latestValues}`,
-    };
-  }
-
-  function buildAgentPromptFromSnapshot(snapshot: ReturnType<typeof buildAgentSnapshot>): string {
-    const lines = [
-      "# OctoLink Debug Snapshot",
-      "",
-      `**Profile:** ${snapshot.profile.name}${snapshot.profile.dirty ? " (modified)" : ""}`,
-      `**ELF:** ${snapshot.project.elfPath}`,
-      `**Target:** ${snapshot.target.targetState} | OpenOCD ${snapshot.target.openocdRunning ? "running" : "stopped"} | GDB ${snapshot.target.gdbConnected ? "connected" : "disconnected"}`,
-      "",
-      "## Watch Variables",
-      ...snapshot.watch.variables.map((v) => `- ${v.expression} = ${v.value ?? "?"} [${v.status}] (${v.group})`),
-      "",
-      "## Summary",
-      snapshot.summary,
-    ];
-    if (snapshot.errors.length > 0) {
-      lines.push("", "## Errors", ...snapshot.errors.map((e) => `- ${e}`));
-    }
-    return lines.join("\n");
-  }
-
-  async function writeAgentSnapshot() {
-    if (!agentSnapshotPath) {
-      setAgentBridgeError("No snapshot path set");
-      return;
-    }
-    try {
-      const snapshot = buildAgentSnapshot();
-      await invoke("write_text_file", { path: agentSnapshotPath, contents: JSON.stringify(snapshot, null, 2) });
-      setAgentLastWriteMs(Date.now());
-      setAgentBridgeError("");
-    } catch (e) {
-      setAgentBridgeError(String(e));
-    }
-  }
-
-  // Agent Bridge auto-write interval
-  useEffect(() => {
-    if (!agentBridgeEnabled || !agentSnapshotPath) return;
-    const id = setInterval(writeAgentSnapshot, Math.max(250, agentSnapshotIntervalMs));
-    return () => clearInterval(id);
-  }, [agentBridgeEnabled, agentSnapshotPath, agentSnapshotIntervalMs, watchVars, gdbStatus, ocdStatus]);
-
-  // ── Command Palette ──────────────────────────────────────────────────────
-
-  interface CommandAction {
-    id: string;
-    title: string;
-    subtitle?: string;
-    group: string;
-    keywords: string[];
-    enabled: boolean;
-    run: () => void | Promise<void>;
-    shortcut?: string;
-    preventInInput?: boolean;
-  }
-
-  function isEditableTarget(target: EventTarget | null): boolean {
-    const el = target as HTMLElement | null;
-    if (!el) return false;
-    const tag = el.tagName?.toLowerCase();
-    return tag === "input" || tag === "textarea" || tag === "select" || el.isContentEditable;
-  }
-
-  function normalizeKeyCombo(e: KeyboardEvent): string {
-    const parts: string[] = [];
-    if (e.ctrlKey || e.metaKey) parts.push("Ctrl");
-    if (e.altKey) parts.push("Alt");
-    if (e.shiftKey) parts.push("Shift");
-    let key = e.key;
-    if (key === " ") key = "Space";
-    else if (key.length === 1) key = key.toUpperCase();
-    else if (key.startsWith("Arrow")) key = key.replace("Arrow", "");
-    else key = key[0].toUpperCase() + key.slice(1);
-    parts.push(key);
-    return parts.join("+");
-  }
-
-  function formatShortcut(shortcut: string): string {
-    const isMac = navigator.platform.toLowerCase().includes("mac");
-    return shortcut
-      .replace(/Ctrl/g, isMac ? "⌘" : "Ctrl")
-      .replace(/Shift/g, isMac ? "⇧" : "Shift")
-      .replace(/Alt/g, isMac ? "⌥" : "Alt")
-      .replace(/\+/g, " ");
-  }
-
-  function runCommandAction(action: CommandAction) {
-    if (!action.enabled) return;
-    void Promise.resolve(action.run()).catch((e) => {
-      console.error("[command action failed]", action.id, e);
-      setProfileMessage({ type: "error", text: String(e) });
-    });
-  }
-
-  function getCommandActions(): CommandAction[] {
-    return [
-      { id: "connect", title: t.connectToDevice, group: "Device", keywords: ["connect", "device", "openocd", "gdb"], enabled: true, run: connectToDevice },
-      { id: "disconnect", title: t.disconnect, group: "Device", keywords: ["disconnect", "stop"], enabled: ocdStatus.running || gdbStatus.running, run: disconnectDevice },
-      { id: "start-ocd", title: t.startOpenOcd, group: "Device", keywords: ["openocd", "start"], enabled: !ocdStatus.running, run: startOpenOcd },
-      { id: "stop-ocd", title: t.stopOpenOcd, group: "Device", keywords: ["openocd", "stop"], enabled: ocdStatus.running, run: stopOpenOcd },
-      { id: "start-gdb", title: t.startGdb, group: "Device", keywords: ["gdb", "start"], enabled: !gdbStatus.running, run: startGdb },
-      { id: "connect-gdb", title: t.connect, group: "Device", keywords: ["gdb", "connect"], enabled: gdbStatus.running && !gdbStatus.connected_to_target, run: connectToOpenOcd },
-      { id: "start-watch", title: t.startWatch, group: "Watch", keywords: ["watch", "start", "poll"], enabled: watchVars.length > 0 && !watchRunning && gdbStatus.connected_to_target, run: startWatchPolling },
-      { id: "stop-watch", title: t.stopWatch, group: "Watch", keywords: ["watch", "stop"], enabled: watchRunning, run: stopWatchPolling },
-      { id: "clear-history", title: t.clearHistory, group: "Watch", keywords: ["clear", "history"], enabled: true, run: clearChartHistory },
-      { id: "add-watch", title: t.addWatch, group: "Watch", keywords: ["add", "watch", "variable"], enabled: true, run: () => { const el = document.querySelector(".watch-input") as HTMLInputElement | null; if (el) el.focus(); } },
-      { id: "show-all", title: t.showAll, group: "Watch", keywords: ["show", "all", "visible"], enabled: true, run: () => setAllVariablesVisible(true) },
-      { id: "hide-all", title: t.hideAll, group: "Watch", keywords: ["hide", "all", "visible"], enabled: true, run: () => setAllVariablesVisible(false) },
-      { id: "var-picker", title: t.variablePicker, group: "Variables", keywords: ["variable", "picker", "browse", "global"], enabled: true, run: () => { setVariablePickerOpen(true); if (variableTree.length === 0 && gdbStatus.running) loadGlobalVariables(); } },
-      { id: "reload-vars", title: t.reloadVariables, group: "Variables", keywords: ["reload", "variables"], enabled: gdbStatus.running, run: loadGlobalVariables },
-      { id: "symbol-browser", title: t.symbolBrowser, group: "Variables", keywords: ["symbol", "browser", "nm"], enabled: true, run: () => { setSymbolBrowserOpen(true); if (symbols.length === 0) loadElfSymbols(); } },
-      { id: "export-csv", title: t.exportWatchDataCsv, group: "Plot", keywords: ["export", "csv", "data"], enabled: true, run: exportWatchDataCsv },
-      { id: "x-auto", title: `${t.xMode}: ${t.autoFit}`, group: "Plot", keywords: ["x", "mode", "auto", "fit"], enabled: true, run: () => { setPlotXMode("auto_fit"); setChartVersion((v) => v + 1); } },
-      { id: "x-rolling", title: `${t.xMode}: ${t.rollingWindow}`, group: "Plot", keywords: ["x", "mode", "rolling"], enabled: true, run: () => { setPlotXMode("rolling"); setChartVersion((v) => v + 1); } },
-      { id: "x-full", title: `${t.xMode}: ${t.fullHistory}`, group: "Plot", keywords: ["x", "mode", "full", "history"], enabled: true, run: () => { setPlotXMode("full_history"); setChartVersion((v) => v + 1); } },
-      { id: "y-global", title: `${t.yScaleMode}: ${t.globalScale}`, group: "Plot", keywords: ["y", "mode", "global"], enabled: true, run: () => setPlotYScaleMode("global") },
-      { id: "y-perchannel", title: `${t.yScaleMode}: ${t.perChannelScale}`, group: "Plot", keywords: ["y", "mode", "per", "channel"], enabled: true, run: () => setPlotYScaleMode("per_channel") },
-      { id: "y-stacked", title: `${t.yScaleMode}: ${t.stackedScale}`, group: "Plot", keywords: ["y", "mode", "stacked"], enabled: true, run: () => setPlotYScaleMode("stacked") },
-      { id: "new-profile", title: t.newProfile, group: "Profile", keywords: ["new", "profile"], enabled: true, run: newProfile },
-      { id: "open-profile", title: t.openProfile, group: "Profile", keywords: ["open", "profile"], enabled: true, run: openProfile },
-      { id: "save-profile", title: t.saveProfile, group: "Profile", keywords: ["save", "profile"], enabled: true, run: saveProfile },
-      { id: "save-profile-as", title: t.saveProfileAs, group: "Profile", keywords: ["save", "profile", "as"], enabled: true, run: saveProfileAs },
-      { id: "settings", title: t.settings, group: "Tools", keywords: ["settings", "config"], enabled: true, run: () => setSettingsOpen(true) },
-      { id: "dev-tools", title: t.developerTools, group: "Tools", keywords: ["dev", "tools", "debug"], enabled: true, run: () => setDevToolsOpen(true) },
-      { id: "debug-snapshot", title: t.debugSnapshot, group: "Tools", keywords: ["debug", "snapshot", "json"], enabled: true, run: () => setDebugSnapshotOpen(true) },
-      { id: "agent-bridge", title: t.agentBridge, group: "Tools", keywords: ["agent", "bridge", "snapshot"], enabled: true, run: () => setAgentBridgeOpen(true) },
-      { id: "reset-layout", title: t.resetLayout, group: "View", keywords: ["reset", "layout", "workspace"], enabled: true, run: resetWorkspaceLayout },
-      { id: "layout-balanced", title: `${t.layoutPreset}: ${t.balanced}`, group: "View", keywords: ["layout", "balanced"], enabled: true, run: () => applyLayoutPreset("balanced") },
-      { id: "layout-plot", title: `${t.layoutPreset}: ${t.plotFocus}`, group: "View", keywords: ["layout", "plot"], enabled: true, run: () => applyLayoutPreset("plot_focus") },
-      { id: "layout-watch", title: `${t.layoutPreset}: ${t.watchFocus}`, group: "View", keywords: ["layout", "watch"], enabled: true, run: () => applyLayoutPreset("watch_focus") },
-      { id: "layout-console", title: `${t.layoutPreset}: ${t.consoleFocus}`, group: "View", keywords: ["layout", "console"], enabled: true, run: () => applyLayoutPreset("console_focus") },
-      { id: "layout-varwork", title: `${t.layoutPreset}: ${t.variableWork}`, group: "View", keywords: ["layout", "variable"], enabled: true, run: () => applyLayoutPreset("variable_work") },
-      { id: "new-session", title: t.newSession, group: "Session", keywords: ["new", "session"], enabled: true, run: newSession },
-      { id: "save-session", title: t.saveSession, group: "Session", keywords: ["save", "session"], enabled: true, run: saveSession },
-      { id: "open-session", title: t.openSession, group: "Session", keywords: ["open", "session"], enabled: true, run: openSession },
-      { id: "dashboard-classic", title: language === "zh" ? "经典工作台" : "Classic Workspace", group: "Dashboard", keywords: ["classic", "workspace"], enabled: true, run: () => setDashboardMode("classic") },
-      { id: "dashboard-canvas", title: t.dashboardCanvas, group: "Dashboard", keywords: ["dashboard", "canvas"], enabled: true, run: () => setDashboardMode("dashboard") },
-      { id: "widget-palette", title: t.widgetPalette, group: "Dashboard", keywords: ["widget", "palette", "add"], enabled: true, run: () => setActiveLeftTab("widgets") },
-      { id: "save-dashboard", title: t.saveDashboard, group: "Dashboard", keywords: ["save", "dashboard"], enabled: true, run: saveDashboard },
-      { id: "open-dashboard", title: t.openDashboard, group: "Dashboard", keywords: ["open", "dashboard"], enabled: true, run: openDashboard },
-      { id: "new-dashboard", title: t.newDashboard, group: "Dashboard", keywords: ["new", "dashboard"], enabled: true, run: newDashboard },
-      // ── Edit commands ──
-      { id: "edit.undo", title: language === "zh" ? "撤销" : "Undo", group: "Edit", keywords: ["undo", "撤销"], enabled: dashboardUndoStack.length > 0, shortcut: "Ctrl+Z", run: undoCanvasChange },
-      { id: "edit.redo", title: language === "zh" ? "重做" : "Redo", group: "Edit", keywords: ["redo", "重做"], enabled: dashboardRedoStack.length > 0, shortcut: "Ctrl+Y", run: redoCanvasChange },
-      { id: "edit.copy", title: language === "zh" ? "复制组件" : "Copy Widget", group: "Edit", keywords: ["copy", "widget", "复制"], enabled: selectedWidgetIds.length > 0, shortcut: "Ctrl+C", run: copySelectedWidgets },
-      { id: "edit.paste", title: language === "zh" ? "粘贴组件" : "Paste Widget", group: "Edit", keywords: ["paste", "widget", "粘贴"], enabled: widgetClipboard.length > 0, shortcut: "Ctrl+V", run: pasteWidgets },
-      { id: "edit.cut", title: language === "zh" ? "剪切组件" : "Cut Widget", group: "Edit", keywords: ["cut", "widget", "剪切"], enabled: selectedWidgetIds.length > 0, shortcut: "Ctrl+X", run: () => { copySelectedWidgets(); deleteSelectedWidgets(); } },
-      { id: "edit.delete", title: language === "zh" ? "删除组件" : "Delete Widget", group: "Edit", keywords: ["delete", "remove", "删除"], enabled: selectedWidgetIds.length > 0, shortcut: "Delete", run: deleteSelectedWidgets },
-      { id: "edit.select-all", title: language === "zh" ? "全选组件" : "Select All Widgets", group: "Edit", keywords: ["select all", "全选"], enabled: dashboardCanvas.widgets.length > 0, shortcut: "Ctrl+A", run: selectAllWidgets },
-      { id: "edit.duplicate", title: language === "zh" ? "复制一份" : "Duplicate Widget", group: "Edit", keywords: ["duplicate", "copy", "复制一份"], enabled: selectedWidgetIds.length > 0, shortcut: "Ctrl+D", run: duplicateSelectedWidgets },
-      // ── Workspace commands ──
-      { id: "workspace.save", title: language === "zh" ? "保存工作区" : "Save Workspace", group: "Workspace", keywords: ["save", "workspace", "保存"], enabled: true, shortcut: "Ctrl+S", run: saveWorkspace },
-      { id: "workspace.open", title: language === "zh" ? "打开工作区" : "Open Workspace", group: "Workspace", keywords: ["open", "workspace", "打开"], enabled: true, shortcut: "Ctrl+O", run: openWorkspace },
-      // ── Tab commands ──
-      { id: "tab.device", title: language === "zh" ? "设备面板" : "Device Panel", group: "View", keywords: ["device", "tab", "设备"], enabled: true, shortcut: "Ctrl+1", run: () => setActiveLeftTab("device") },
-      { id: "tab.variables", title: language === "zh" ? "变量面板" : "Variables Panel", group: "View", keywords: ["variables", "tab", "变量"], enabled: true, shortcut: "Ctrl+2", run: () => setActiveLeftTab("variables") },
-      { id: "tab.watch", title: language === "zh" ? "监视面板" : "Watch Panel", group: "View", keywords: ["watch", "tab", "监视"], enabled: true, shortcut: "Ctrl+3", run: () => setActiveLeftTab("watch") },
-      { id: "tab.widgets", title: language === "zh" ? "组件面板" : "Widgets Panel", group: "View", keywords: ["widgets", "tab", "组件"], enabled: true, shortcut: "Ctrl+4", run: () => setActiveLeftTab("widgets") },
-      { id: "tab.stream", title: language === "zh" ? "串口面板" : "Stream Panel", group: "View", keywords: ["stream", "tab", "串口"], enabled: true, shortcut: "Ctrl+5", run: () => setActiveLeftTab("stream") },
-    ];
-  }
-
-  // ── Unified keyboard shortcut handler ───────────────────────────────
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const combo = normalizeKeyCombo(e);
-      const editable = isEditableTarget(e.target);
-
-      // Command Palette: always available
-      if (combo === "Ctrl+K" || combo === "Ctrl+Shift+P") {
-        e.preventDefault(); e.stopPropagation();
-        setCommandPaletteOpen((v) => combo === "Ctrl+K" ? !v : true);
-        setCommandQuery(""); setCommandSelectedIdx(0);
-        return;
-      }
-
-      // Command Palette open: Escape closes
-      if (commandPaletteOpen && combo === "Escape") {
-        e.preventDefault(); setCommandPaletteOpen(false); return;
-      }
-
-      // Ctrl+S: save workspace (always, even in input)
-      if (combo === "Ctrl+S") {
-        e.preventDefault(); e.stopPropagation();
-        void saveWorkspace(); return;
-      }
-
-      // Ctrl+O: open workspace (always, even in input)
-      if (combo === "Ctrl+O") {
-        e.preventDefault(); e.stopPropagation();
-        void openWorkspace(); return;
-      }
-
-      // In editable fields, let browser handle Ctrl+Z/C/V/X/Y/A/D
-      if (editable) return;
-
-      // Backspace -> Delete for widget deletion
-      const normalized = combo === "Backspace" ? "Delete" : combo;
-
-      // Ctrl+Shift+Z -> redo
-      let action = getCommandActions().find((a) => a.shortcut === normalized && a.enabled);
-      if (!action && combo === "Ctrl+Shift+Z") {
-        action = getCommandActions().find((a) => a.id === "edit.redo" && a.enabled);
-      }
-      if (!action) return;
-
-      e.preventDefault(); e.stopPropagation();
-      runCommandAction(action);
-    };
-
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [commandPaletteOpen, dashboardCanvas, selectedWidgetId, selectedWidgetIds,
-      watchRunning, watchVars, activeLeftTab, ocdStatus, gdbStatus,
-      workspaceDirty, dashboardUndoStack, dashboardRedoStack, widgetClipboard]);
-
-  function removeWatch(id: string) {
-    setWatchVars((prev) => prev.filter((v) => v.id !== id));
-    delete watchHistoryRef.current[id];
-    setChartVisibleIds((prev) => { const n = { ...prev }; delete n[id]; return n; });
-    setPlotChannelConfig((prev) => { const n = { ...prev }; delete n[id]; return n; });
-    if (selectedWatchId === id) setSelectedWatchId(null);
-    setChartVersion((v) => v + 1);
-  }
-  function clearWatch() {
-    stopWatchPolling();
-    setWatchVars([]);
-    watchHistoryRef.current = {};
-    setChartVisibleIds({});
-    setPlotChannelConfig({});
-    setSelectedWatchId(null);
-    setChartVersion((v) => v + 1);
-  }
-  function clearChartHistory() {
-    watchHistoryRef.current = {};
-    streamHistoryRef.current = {};
-    setSessionMarkers([]);
-    setChartVersion((v) => v + 1);
-  }
-
-  // ── DevTools handlers ───────────────────────────────────────────────────
-
-  async function checkStatus() {
-    try { setStatus(await invoke<BackendStatus>("get_backend_status")); } catch { setStatus(null); }
-  }
-
-  async function checkToolchain() {
-    try { setTools(await invoke<ToolStatus[]>("check_toolchain")); } catch { setTools([]); }
-  }
-
-  async function evaluateExpr() {
-    setEvalLoading(true); setEvalError(""); setEvalResult(null);
-    try {
-      setEvalResult(await invoke<EvaluateExpressionResult>("evaluate_expression", {
-        request: { expression, timeout_ms: 2000 },
-      }));
-    } catch (e) { setEvalError(String(e)); } finally { setEvalLoading(false); }
-  }
-
-  async function readCpuid() {
-    setEvalLoading(true); setEvalError(""); setEvalResult(null); setMemBytesResult(null); setMonitorResult(null);
-    try { setEvalResult(await invoke<EvaluateExpressionResult>("read_memory_u32", { address: "0xE000ED00" })); }
-    catch (e) { setEvalError(String(e)); } finally { setEvalLoading(false); }
-  }
-
-  async function readCpuidByBytes() {
-    setEvalLoading(true); setEvalError(""); setEvalResult(null); setMemBytesResult(null); setMonitorResult(null);
-    try { setMemBytesResult(await invoke<ReadMemoryBytesResult>("read_memory_bytes", { address: "0xE000ED00", length: 4 })); }
-    catch (e) { setEvalError(String(e)); } finally { setEvalLoading(false); }
-  }
-
-  async function readCpuidByMdw() {
-    setEvalLoading(true); setEvalError(""); setEvalResult(null); setMemBytesResult(null); setMonitorResult(null);
-    try { setMonitorResult(await invoke<OpenOcdMonitorResult>("monitor_mdw", { address: "0xE000ED00", count: 1 })); }
-    catch (e) { setEvalError(String(e)); } finally { setEvalLoading(false); }
-  }
-
-  async function sendCustomMiCommand() {
-    setGdbError("");
-    try { await invoke<GdbCommandResult>("send_gdb_mi_command", { command: miCommand }); }
-    catch (e) { setGdbError(String(e)); }
-  }
+  const { getCommandActions } = useCommandActionsBridge({
+    t,
+    commandPaletteOpen, setCommandPaletteOpen,
+    setCommandQuery, setCommandSelectedIdx,
+    commandActionsState, commandActionsCallbacks,
+    setProfileMessage,
+    saveWorkspace, openWorkspace,
+  });
 
   // ── Render ──────────────────────────────────────────────────────────────
 
@@ -4880,1500 +704,142 @@ function App() {
   const gdbOk = gdbStatus.running && gdbStatus.connected_to_target;
   const isDeviceConnected = ocdStatus.running && gdbStatus.running && gdbStatus.connected_to_target;
 
-  // ── Serial Commands ───────────────────────────────────────────────────
-  async function refreshSerialPorts() {
-    try { const ports = await invoke<SerialPortInfo[]>("list_serial_ports"); setSerialPorts(ports); if (ports.length > 0 && !serialPortName) setSerialPortName(ports[0].portName); } catch (e) { setProfileMessage({ type: "error", text: String(e) }); }
-  }
-  async function openSerial() {
-    if (!serialPortName) { pushToast("error", language === "zh" ? "未选择串口" : "No port selected"); return; }
-    try {
-      const status = await invoke<SerialStatus>("open_serial", { request: { portName: serialPortName, baudRate: Number(serialBaudRate), dataBits: Number(serialDataBits), stopBits: Number(serialStopBits), parity: serialParity, flowControl: serialFlowControl, timeoutMs: 50 } });
-      setSerialStatus(status);
-      if (status.lastError) { pushToast("error", language === "zh" ? "串口打开失败" : "Serial open failed", status.lastError); return; }
-      pushToast("success", language === "zh" ? "串口已打开" : "Serial opened", `${serialPortName} @ ${serialBaudRate}`);
-      setLogTab("serial");
-      setShowLogs(true);
-    } catch (e) { pushToast("error", language === "zh" ? "串口打开失败" : "Serial open failed", String(e)); }
-  }
-  async function closeSerial() {
-    try { const status = await invoke<SerialStatus>("close_serial"); setSerialStatus(status); serialAutoOpenedRef.current = false; pushToast("info", language === "zh" ? "串口已关闭" : "Serial closed"); } catch (e) { pushToast("error", language === "zh" ? "串口关闭失败" : "Serial close failed", String(e)); }
-  }
-  async function refreshSerialStatus() {
-    try { const status = await invoke<SerialStatus>("get_serial_status"); setSerialStatus(status); } catch {}
-  }
-  async function sendSerial() {
-    if (!serialTxInput.trim()) return;
-    try {
-      let bytes: number[];
-      if (serialTxMode === "hex") {
-        const hex = serialTxInput.replace(/0x/gi, "").replace(/\s+/g, " ").trim();
-        bytes = hex.split(" ").filter(s => s.length > 0).map(s => parseInt(s, 16)).filter(n => !isNaN(n));
-      } else {
-        const text = serialTxInput;
-        const withNewline = serialAppendNewline === "lf" ? text + "\n" : serialAppendNewline === "crlf" ? text + "\r\n" : text;
-        bytes = Array.from(new TextEncoder().encode(withNewline));
-      }
-      if (bytes.length === 0) return;
-      const status = await invoke<SerialStatus>("write_serial", { request: { data: bytes } });
-      setSerialStatus(status);
-      const hex = bytes.map(b => b.toString(16).padStart(2, "0").toUpperCase()).join(" ");
-      const text = new TextDecoder().decode(new Uint8Array(bytes));
-      appendTerminalLine("tx", text, hex, bytes);
-      setSerialTxInput("");
-    } catch (e) { appendTerminalLine("system", `TX Error: ${e}`, "", []); }
-  }
-  function appendTerminalLine(direction: "rx"|"tx"|"system", text: string, hex: string, bytes: number[]) {
-    const line: SerialTerminalLine = { id: `sl-${Date.now()}-${Math.random().toString(36).slice(2,6)}`, t: Date.now(), direction, text, hex, bytes };
-    serialTerminalQueueRef.current.push(line);
-    if (serialTerminalQueueRef.current.length > 2000) {
-      serialTerminalQueueRef.current = serialTerminalQueueRef.current.slice(-1000);
-    }
-    scheduleSerialUiFlush();
-  }
-  function scheduleSerialUiFlush() {
-    if (serialUiFlushTimerRef.current != null) return;
-    const now = performance.now();
-    const elapsed = now - lastSerialUiFlushRef.current;
-    const delay = Math.max(0, SERIAL_UI_FLUSH_MS - elapsed);
-    serialUiFlushTimerRef.current = window.setTimeout(() => {
-      serialUiFlushTimerRef.current = null;
-      flushSerialUi();
-    }, delay);
-  }
-  function flushSerialUi() {
-    lastSerialUiFlushRef.current = performance.now();
-    const queuedLines = serialTerminalQueueRef.current;
-    serialTerminalQueueRef.current = [];
-    const pendingBytes = serialRxBytesPendingRef.current;
-    serialRxBytesPendingRef.current = 0;
-    if (queuedLines.length > 0) {
-      const linesToAppend = queuedLines.length > MAX_TERMINAL_APPEND_PER_FLUSH ? queuedLines.slice(-MAX_TERMINAL_APPEND_PER_FLUSH) : queuedLines;
-      setSerialTerminalLines(prev => {
-        const next = prev.concat(linesToAppend);
-        return next.length > MAX_TERMINAL_LINES ? next.slice(-MAX_TERMINAL_LINES) : next;
-      });
-    }
-    if (pendingBytes > 0) {
-      setSerialStatus(prev => ({ ...prev, rxBytes: prev.rxBytes + pendingBytes }));
-    }
-    if (streamDirtyRef.current) {
-      streamDirtyRef.current = false;
-      setStreamVariables({ ...streamLatestRef.current });
-      setStreamDataVersion(v => v + 1);
-    }
-    if (serialTerminalQueueRef.current.length > 0 || serialRxBytesPendingRef.current > 0 || streamDirtyRef.current) {
-      scheduleSerialUiFlush();
-    }
-  }
-  function clearSerialTerminal() { setSerialTerminalLines([]); }
-  async function copySerialTerminal() {
-    const text = serialTerminalLines.map(l => `[${l.direction.toUpperCase()}] ${l.text}`).join("\n");
-    try { await navigator.clipboard.writeText(text); setProfileMessage({ type: "success", text: language === "zh" ? "已复制" : "Copied" }); } catch {}
-  }
-  async function saveSerialTerminal() {
-    try {
-      const text = serialTerminalLines.map(l => `[${new Date(l.t).toISOString()}] [${l.direction.toUpperCase()}] ${l.text}\t${l.hex}`).join("\n");
-      const path = await save({ title: "Save Terminal Log", defaultPath: `serial_${new Date().toISOString().slice(0,10)}.log`, filters: [{ name: "Log", extensions: ["log", "txt"] }] }) as string | null;
-      if (path) { await invoke("write_text_file", { path, contents: text }); setProfileMessage({ type: "success", text: language === "zh" ? "已保存" : "Saved" }); }
-    } catch {}
-  }
-
-
-  // ── Serial RX Handler ──────────────────────────────────────────────────
-  function isLikelyBinary(bytes: number[]): boolean {
-    if (bytes.length === 0) return false;
-    const sample = bytes.slice(0, Math.min(bytes.length, 128));
-    let bad = 0;
-    for (const b of sample) {
-      const printable = b === 9 || b === 10 || b === 13 || (b >= 32 && b <= 126);
-      if (!printable) bad++;
-    }
-    return bad / sample.length > 0.25;
-  }
-  function formatSerialRxForTerminal(event: SerialRxEvent): { text: string; hex: string; bytes: number[] } {
-    const bytes = event.bytes;
-    const maxPreview = 160;
-    const preview = bytes.slice(0, maxPreview);
-    const truncated = bytes.length > maxPreview;
-    const hex = preview.map(b => b.toString(16).padStart(2, "0").toUpperCase()).join(" ") + (truncated ? ` … +${bytes.length - maxPreview}B` : "");
-    let text: string;
-    if (isLikelyBinary(bytes)) {
-      text = `[binary ${bytes.length}B]`;
-    } else {
-      text = event.textLossy;
-      if (text.length > 300) text = text.slice(0, 300) + ` … +${text.length - 300} chars`;
-    }
-    return { text, hex, bytes: preview };
-  }
-  function handleSerialRx(event: SerialRxEvent) {
-    const mode = serialDecoderModeRef.current;
-    // In binary mode, skip terminal line generation unless terminal is visible and not paused
-    // This avoids creating expensive SerialTerminalLine objects for every chunk at high frequency
-    const isBinaryMode = mode === "octolink_binary";
-    const shouldShowTerminal = !isBinaryMode || (!serialTerminalPausedRef.current && showLogsRef.current && logTabRef.current === "serial");
-    if (shouldShowTerminal) {
-      const formatted = formatSerialRxForTerminal(event);
-      appendTerminalLine("rx", formatted.text, formatted.hex, formatted.bytes);
-    }
-    serialRxBytesPendingRef.current += event.bytes.length;
-    // Auto-open serial console on first data
-    if (!serialAutoOpenedRef.current) {
-      serialAutoOpenedRef.current = true;
-      setLogTab("serial");
-      setShowLogs(true);
-    }
-    // Decode — always accumulate bytes for binary mode regardless of terminal visibility
-    if (isBinaryMode) {
-      // Use push instead of spread for better performance on large buffers
-      const buf = serialDecodeBufferRef.current;
-      for (let i = 0; i < event.bytes.length; i++) buf.push(event.bytes[i]);
-      decodeOctolinkBinary();
-    } else {
-      serialDecodeBufferRef.current = [...serialDecodeBufferRef.current, ...event.bytes];
-      if (mode === "line_kv") decodeLineKV(event.textLossy);
-      else if (mode === "json_lines") decodeJsonLines(event.textLossy);
-    }
-  }
-
-  function decodeLineKV(text: string) {
-    serialLineBufferRef.current += text;
-    if (serialLineBufferRef.current.length > 8192) {
-      appendTerminalLine("system", "Line buffer overflow, clearing", "", []);
-      serialLineBufferRef.current = serialLineBufferRef.current.slice(-4096);
-    }
-    const parts = serialLineBufferRef.current.split(/[\r\n]+/);
-    serialLineBufferRef.current = parts.pop() || "";
-    for (const line of parts) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      const match = trimmed.match(/^(\w[\w.]*)\s*[:=,\s]\s*(-?[\d.]+(?:[eE][+-]?\d+)?)\s*$/);
-      if (match) {
-        const key = `stream:${match[1]}`;
-        const name = match[1];
-        const val = parseFloat(match[2]);
-        const vt: WatchVariable["value_type"] = Number.isInteger(val) ? (val >= 0 ? "u32" : "i32") : "float";
-        updateStreamVariable(key, name, vt, val, trimmed);
-      }
-    }
-  }
-
-  function decodeJsonLines(text: string) {
-    serialLineBufferRef.current += text;
-    if (serialLineBufferRef.current.length > 8192) {
-      appendTerminalLine("system", "Line buffer overflow, clearing", "", []);
-      serialLineBufferRef.current = serialLineBufferRef.current.slice(-4096);
-    }
-    const parts = serialLineBufferRef.current.split(/[\r\n]+/);
-    serialLineBufferRef.current = parts.pop() || "";
-    for (const line of parts) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      try {
-        const obj = JSON.parse(trimmed);
-        if (typeof obj !== "object" || !obj) continue;
-        const key = obj.id != null ? `stream:${obj.id}` : obj.name ? `stream:${obj.name}` : null;
-        if (!key) continue;
-        const name = obj.name || String(obj.id || key);
-        const vt = mapJsonTypeToValueType(obj.type);
-        const val = obj.value;
-        const shape = obj.shape;
-        updateStreamVariable(key, name, vt, val, trimmed, shape);
-      } catch {}
-    }
-  }
-
-  function mapJsonTypeToValueType(t?: string): WatchVariable["value_type"] {
-    if (!t) return "float";
-    const tl = t.toLowerCase();
-    if (tl.includes("float")) return "float";
-    if (tl.includes("u32") || tl.includes("uint32")) return "u32";
-    if (tl.includes("i32") || tl.includes("int32")) return "i32";
-    if (tl.includes("u16") || tl.includes("uint16")) return "u16";
-    if (tl.includes("i16") || tl.includes("int16")) return "i16";
-    if (tl.includes("u8") || tl.includes("uint8")) return "u8";
-    if (tl.includes("i8") || tl.includes("int8")) return "i8";
-    return "raw";
-  }
-
-  // ── OctoLink Binary Decoder ────────────────────────────────────────────
-  const OCTO_MAX_SHAPE_DIMS = 4;
-  const OCTO_MAX_PAYLOAD = 128;
-  const OCTO_MAX_FRAME_LEN = 142; // 2+1+2+1+1+4+2+128+1
-  const OCTO_DECODE_BUFFER_LIMIT = 8192;
-
-  const OCTO_VALUE_TYPE_SIZES: Record<number, number | null> = {
-    1: 4, 2: 4, 3: 4,  // i32, u32, f32
-    4: 2, 5: 2,         // i16, u16
-    6: 1, 7: 1,         // i8, u8
-    8: null,            // raw: any
-    9: null, 10: null, 11: null, // arrays: checked separately
-  };
-
-  function expectedPayloadOk(vt: number, payloadLen: number, shape: number[]): boolean {
-    if (payloadLen === 0) return false;
-    if (payloadLen > OCTO_MAX_PAYLOAD) return false;
-    switch (vt) {
-      case 1: case 2: case 3: return payloadLen === 4;
-      case 4: case 5: return payloadLen === 2;
-      case 6: case 7: return payloadLen === 1;
-      case 8: return payloadLen >= 1 && payloadLen <= OCTO_MAX_PAYLOAD; // raw
-      case 9: // f32 array
-        if (payloadLen % 4 !== 0) return false;
-        return shape.length >= 1 ? payloadLen === shape[0] * 4 : true;
-      case 10: // u16 array
-        if (payloadLen % 2 !== 0) return false;
-        return shape.length >= 1 ? payloadLen === shape[0] * 2 : true;
-      case 11: // u8 matrix
-        return shape.length >= 2 ? payloadLen === shape[0] * shape[1] : true;
-      default: return false;
-    }
-  }
-
-  function throttleCrcLog(metrics: DecoderMetrics) {
-    const now = Date.now();
-    if (now - metrics.lastCrcLogMs > 1000) {
-      if (metrics.crcErrorSinceLastLog > 0) {
-        appendTerminalLine("system", `[decoder] CRC errors: ${metrics.crcErrorSinceLastLog}, resync drops: ${metrics.resyncDropBytes}B, buf: ${metrics.decodeBufferLen}`, "", []);
-        metrics.crcErrorSinceLastLog = 0;
-        metrics.lastCrcLogMs = now;
-      }
-    }
-  }
-
-  function decodeOctolinkBinary() {
-    let buf = serialDecodeBufferRef.current;
-    const m = decoderMetricsRef.current;
-    while (buf.length >= 10) {
-      // Find SOF
-      const sof = buf.indexOf(0xA5);
-      if (sof < 0) { buf = []; break; }
-      if (sof > 0) { m.resyncDropBytes += sof; buf = buf.slice(sof); }
-      if (buf.length < 10) break;
-      // Validate second byte
-      if (buf[1] !== 0x5A) { buf = buf.slice(1); continue; }
-      // Header: [0]=0xA5 [1]=0x5A [2]=version [3]=varIdLo [4]=varIdHi [5]=valueType [6]=shapeLen
-      const version = buf[2];
-      if (version !== 1) { m.invalidHeader++; buf = buf.slice(2); continue; }
-      const varId = buf[3] | (buf[4] << 8);
-      const valueType = buf[5];
-      const shapeLen = buf[6];
-      // Hard bound: shapeLen
-      if (shapeLen > OCTO_MAX_SHAPE_DIMS) { m.invalidLength++; buf = buf.slice(1); continue; }
-      // Validate valueType
-      if (!(valueType in OCTO_VALUE_TYPE_SIZES) && valueType !== 8 && valueType !== 9 && valueType !== 10 && valueType !== 11) { m.invalidHeader++; buf = buf.slice(1); continue; }
-      const shapeStart = 7;
-      const payloadLenIndex = shapeStart + shapeLen;
-      if (buf.length < payloadLenIndex + 2) break; // need more data, legitimate wait
-      const payloadLen = buf[payloadLenIndex] | (buf[payloadLenIndex + 1] << 8);
-      // Hard bound: payloadLen
-      if (payloadLen > OCTO_MAX_PAYLOAD) { m.invalidLength++; buf = buf.slice(1); continue; }
-      const payloadStart = payloadLenIndex + 2;
-      const crcIndex = payloadStart + payloadLen;
-      const totalLen = crcIndex + 1;
-      // Hard bound: totalLen
-      if (totalLen > OCTO_MAX_FRAME_LEN) { m.invalidLength++; buf = buf.slice(1); continue; }
-      if (buf.length < totalLen) break; // need more data, legitimate wait
-      // Extract shape and payload
-      const shape = shapeLen > 0 ? Array.from(buf.slice(shapeStart, shapeStart + shapeLen)) : [];
-      // Validate payload length matches expected for valueType
-      if (!expectedPayloadOk(valueType, payloadLen, shape)) { m.invalidLength++; buf = buf.slice(1); continue; }
-      const payload = buf.slice(payloadStart, payloadStart + payloadLen);
-      // CRC: XOR from index 2 (version) to last payload byte
-      let crc = 0;
-      for (let i = 2; i < crcIndex; i++) crc ^= buf[i];
-      const expectedCrc = buf[crcIndex];
-      if (crc !== expectedCrc) {
-        m.crcError++;
-        m.crcErrorSinceLastLog++;
-        // Resync: find next SOF instead of dropping 1 byte
-        const nextSof = buf.indexOf(0xA5, 1);
-        if (nextSof >= 0) {
-          m.resyncDropBytes += nextSof;
-          buf = buf.slice(nextSof);
-        } else {
-          buf = [];
-        }
-        throttleCrcLog(m);
-        continue;
-      }
-      // Frame OK
-      m.framesOk++;
-      const parsed = parseOctolinkPayload(valueType, payload, shape);
-      if (parsed.value !== null) {
-        updateStreamVariable(`stream:${varId}`, `var_${varId}`, parsed.vt, parsed.value, `bin:${varId}`, shape.length > 0 ? shape : undefined);
-      }
-      buf = buf.slice(totalLen);
-    }
-    // Enforce buffer size limit
-    if (buf.length > OCTO_DECODE_BUFFER_LIMIT) {
-      const nextSof = buf.lastIndexOf(0xA5);
-      buf = nextSof > 0 ? buf.slice(nextSof) : buf.slice(-OCTO_DECODE_BUFFER_LIMIT / 2);
-    }
-    m.decodeBufferLen = buf.length;
-    serialDecodeBufferRef.current = buf;
-  }
-
-  function parseOctolinkPayload(valueType: number, payload: number[], _shape: number[]): { vt: WatchVariable["value_type"]; value: number | number[] | null } {
-    const dv = new DataView(new Uint8Array(payload).buffer);
-    const pl = payload.length;
-    switch (valueType) {
-      case 1: return { vt: "i32", value: pl >= 4 ? dv.getInt32(0, true) : null };
-      case 2: return { vt: "u32", value: pl >= 4 ? dv.getUint32(0, true) : null };
-      case 3: return { vt: "float", value: pl >= 4 ? dv.getFloat32(0, true) : null };
-      case 4: return { vt: "i16", value: pl >= 2 ? dv.getInt16(0, true) : null };
-      case 5: return { vt: "u16", value: pl >= 2 ? dv.getUint16(0, true) : null };
-      case 6: return { vt: "i8", value: pl >= 1 ? dv.getInt8(0) : null };
-      case 7: return { vt: "u8", value: pl >= 1 ? dv.getUint8(0) : null };
-      case 9: { // float32 array
-        const arr: number[] = [];
-        for (let i = 0; i + 3 < pl; i += 4) arr.push(dv.getFloat32(i, true));
-        return { vt: "float", value: arr };
-      }
-      case 10: { // u16 array
-        const arr: number[] = [];
-        for (let i = 0; i + 1 < pl; i += 2) arr.push(dv.getUint16(i, true));
-        return { vt: "u16", value: arr };
-      }
-      case 11: { // u8 matrix
-        const arr: number[] = [];
-        for (let i = 0; i < pl; i++) arr.push(dv.getUint8(i));
-        return { vt: "u8", value: arr };
-      }
-      default: return { vt: "raw", value: null };
-    }
-  }
-
-
-  function formatStreamDisplayValue(value: unknown): string {
-    if (typeof value === "number") return Number.isFinite(value) ? value.toFixed(3) : String(value);
-    if (Array.isArray(value)) return `[${value.slice(0, 8).join(", ")}${value.length > 8 ? ", ..." : ""}]`;
-    if (value == null) return "—";
-    return String(value);
-  }
-
-  function updateStreamVariable(key: string, name: string, valueType: WatchVariable["value_type"], value: unknown, raw: string, shape?: number[]) {
-    const now = Date.now();
-    const existing = streamLatestRef.current[key];
-    let lastValue: number | string | number[] | null = null;
-    if (typeof value === "number" && Number.isFinite(value)) {
-      lastValue = value;
-      const point: StreamSamplePoint = { t: now, value, raw, source: "serial" };
-      if (!streamHistoryRef.current[key]) streamHistoryRef.current[key] = [];
-      streamHistoryRef.current[key].push(point);
-      if (streamHistoryRef.current[key].length > MAX_STREAM_HISTORY) streamHistoryRef.current[key] = streamHistoryRef.current[key].slice(-MAX_STREAM_HISTORY);
-    } else if (Array.isArray(value)) {
-      lastValue = value;
-      for (let i = 0; i < value.length; i++) {
-        if (typeof value[i] === "number") {
-          const ak = `${key}[${i}]`;
-          if (!streamHistoryRef.current[ak]) streamHistoryRef.current[ak] = [];
-          streamHistoryRef.current[ak].push({ t: now, value: value[i], raw: `${raw}[${i}]`, source: "serial" });
-          if (streamHistoryRef.current[ak].length > MAX_STREAM_HISTORY) streamHistoryRef.current[ak] = streamHistoryRef.current[ak].slice(-MAX_STREAM_HISTORY);
-        }
-      }
-      const firstNumber = value.find((x) => typeof x === "number" && Number.isFinite(x)) as number | undefined;
-      if (firstNumber !== undefined) {
-        if (!streamHistoryRef.current[key]) streamHistoryRef.current[key] = [];
-        streamHistoryRef.current[key].push({ t: now, value: firstNumber, raw, source: "serial" });
-        if (streamHistoryRef.current[key].length > MAX_STREAM_HISTORY) streamHistoryRef.current[key] = streamHistoryRef.current[key].slice(-MAX_STREAM_HISTORY);
-      }
-    } else {
-      lastValue = raw;
-    }
-    // Hz estimation: track last 20 timestamps per variable
-    let hz = existing?.hz ?? 0;
-    if (!streamHzTimestampsRef.current[key]) streamHzTimestampsRef.current[key] = [];
-    const tsArr = streamHzTimestampsRef.current[key];
-    tsArr.push(now);
-    if (tsArr.length > 20) tsArr.shift();
-    if (tsArr.length >= 2) {
-      const span = tsArr[tsArr.length - 1] - tsArr[0];
-      if (span > 0) hz = Math.round(((tsArr.length - 1) * 1000) / span);
-    }
-    const sampleCount = (existing?.sampleCount ?? 0) + 1;
-    const nextVar: StreamVariable = {
-      key,
-      name: existing?.name ?? name,
-      displayName: existing?.displayName ?? name,
-      varId: existing?.varId,
-      valueType: valueType || existing?.valueType || "float",
-      source: "serial",
-      unit: existing?.unit,
-      shape: shape ?? existing?.shape,
-      lastRaw: raw,
-      lastValue,
-      lastDisplayValue: formatStreamDisplayValue(lastValue),
-      lastUpdateMs: now,
-      sampleCount,
-      hz,
-    };
-    // In-place mutation instead of spread — flushSerialUi does the React state update
-    streamLatestRef.current[key] = nextVar;
-    streamDirtyRef.current = true;
-    scheduleSerialUiFlush();
-  }
-
-  function clearStreamData(options?: { clearTerminal?: boolean; keepMetadata?: boolean }) {
-    const keepMetadata = options?.keepMetadata === true;
-    if (keepMetadata) {
-      const metadataOnly: Record<string, StreamVariable> = {};
-      for (const sv of Object.values(streamLatestRef.current)) {
-        metadataOnly[sv.key] = { ...sv, lastRaw: null, lastValue: null, lastDisplayValue: "—", lastUpdateMs: null, sampleCount: 0, stale: true };
-      }
-      streamLatestRef.current = metadataOnly;
-      setStreamVariables({ ...metadataOnly });
-    } else {
-      streamLatestRef.current = {};
-      setStreamVariables({});
-    }
-    streamHistoryRef.current = {};
-    serialDecodeBufferRef.current = [];
-    serialLineBufferRef.current = "";
-    streamHzTimestampsRef.current = {};
-    decoderMetricsRef.current = { framesOk: 0, crcError: 0, invalidHeader: 0, invalidLength: 0, resyncDropBytes: 0, decodeBufferLen: 0, lastCrcLogMs: 0, crcErrorSinceLastLog: 0 };
-    setStreamDataVersion(v => v + 1);
-    setWorkspaceDirty(true);
-    if (options?.clearTerminal) {
-      setSerialTerminalLines([]);
-    }
-    setProfileMessage({
-      type: "success",
-      text: language === "zh"
-        ? (keepMetadata ? "已清空数据流数值与历史" : "已清空数据流变量")
-        : (keepMetadata ? "Stream values and history cleared" : "Stream variables cleared"),
-    });
-  }
-  function confirmAndClearStreamData(clearTerminal = false) {
-    const ok = window.confirm(
-      language === "zh"
-        ? "确定清空当前所有数据流变量和历史数据吗？这不会关闭串口，也不会删除仪表盘组件。"
-        : "Clear all current stream variables and history? This will not close the serial port or delete dashboard widgets."
-    );
-    if (!ok) return;
-    clearStreamData({ clearTerminal });
-  }
-
-  function injectDemoSerialData() {
-    const demos = [
-      "yaw=12.34", "roll=-1.23", "pitch=0.05", "uwTick=1234567",
-      '{"id":1,"name":"yaw","type":"float","value":12.34}', '{"id":2,"name":"roll","type":"float","value":-1.23}',
-    ];
-    for (const demo of demos) {
-      const bytes = Array.from(new TextEncoder().encode(demo + "\r\n"));
-      handleSerialRx({ portName: "demo", bytes, textLossy: demo + "\r\n", timestampMs: Date.now() });
-    }
-    setProfileMessage({ type: "success", text: language === "zh" ? "已注入演示数据" : "Demo data injected" });
-  }
-
   // ── Stream binding resolver ────────────────────────────────────────────
-  type BindingResult = { found: boolean; valueRaw: string | null; numericValue: number | null; arrayValue?: number[] | null; displayValue?: string; valueType?: WatchVariable["value_type"]; status: "ok"|"missing"|"stale"|"error"|"no_data"; lastUpdateMs?: number | null; sourceName?: string; shape?: number[] };
+  setBindingResolver(getBindingRuntimeValue);
 
-  function getStreamValueByExpression(expression: string): BindingResult {
-    const sv = streamLatestRef.current[expression];
-    if (!sv) return { found: false, valueRaw: null, numericValue: null, status: "missing" };
-    const displayValue = sv.lastDisplayValue ?? formatStreamDisplayValue(sv.lastValue);
-    const sourceName = sv.displayName ?? sv.name;
-    if (sv.stale) {
-      const num = typeof sv.lastValue === "number" ? sv.lastValue : null;
-      const arr = Array.isArray(sv.lastValue) ? sv.lastValue : undefined;
-      return { found: true, valueRaw: displayValue, numericValue: num, arrayValue: arr, displayValue, valueType: sv.valueType, status: "stale", lastUpdateMs: sv.lastUpdateMs, sourceName, shape: sv.shape };
-    }
-    if (typeof sv.lastValue === "number") {
-      return { found: true, valueRaw: displayValue, numericValue: sv.lastValue, displayValue, valueType: sv.valueType, status: "ok", lastUpdateMs: sv.lastUpdateMs, sourceName, shape: sv.shape };
-    }
-    if (Array.isArray(sv.lastValue)) {
-      const first = sv.lastValue.length > 0 && typeof sv.lastValue[0] === "number" ? sv.lastValue[0] : null;
-      return { found: true, valueRaw: displayValue, numericValue: first, arrayValue: sv.lastValue, displayValue, valueType: sv.valueType, status: "ok", lastUpdateMs: sv.lastUpdateMs, sourceName, shape: sv.shape };
-    }
-    return { found: true, valueRaw: displayValue, numericValue: null, displayValue, valueType: sv.valueType, status: sv.lastValue != null ? "ok" : "no_data", lastUpdateMs: sv.lastUpdateMs, sourceName, shape: sv.shape };
-  }
+  // ── Dashboard derived data (stream + GDB watch merge for widgets & plot) ──
+  const {
+    dashboardRuntimeVars,
+    dashboardRuntimeHistoryRef,
+    dashboardRuntimeVisibleIds,
+    dashboardRuntimePlotConfig,
+    classicPlotVars,
+    classicPlotHistoryRef,
+    classicPlotVisibleIds,
+    classicPlotPlotConfig,
+  } = useDashboardDerivedData({
+    streamVariables,
+    streamDataVersion: _streamDataVersion,
+    watchVars,
+    watchHistoryRef,
+    streamHistoryRef,
+    chartVisibleIds,
+    plotChannelConfig,
+    classicPlotSourceMode,
+  });
 
-  function getBindingRuntimeValue(binding: WidgetBinding): BindingResult {
-    if (binding.source === "stream" || binding.expression.startsWith("stream:")) {
-      return getStreamValueByExpression(binding.expression);
-    }
-    const v = watchVars.find(w => w.expression === binding.expression);
-    if (!v) return { found: false, valueRaw: null, numericValue: null, status: "missing" };
-    const raw = v.value ?? null;
-    const numeric = parseWatchNumericValue(raw);
-    if (v.error || v.last_error) return { found: true, valueRaw: raw, numericValue: numeric, displayValue: raw ?? undefined, valueType: v.value_type, status: "error", lastUpdateMs: v.last_update_ms ?? null };
-    if (v.stale) return { found: true, valueRaw: raw, numericValue: numeric, displayValue: raw ?? undefined, valueType: v.value_type, status: "stale", lastUpdateMs: v.last_update_ms ?? null };
-    return { found: true, valueRaw: raw, numericValue: numeric, displayValue: raw ?? undefined, valueType: v.value_type, status: raw == null ? "no_data" : "ok", lastUpdateMs: v.last_update_ms ?? null };
-  }
-  _bindingResolverRef.current = getBindingRuntimeValue;
 
-  // ── Dashboard runtime vars (merge stream + GDB watch for widgets) ────
-  const streamVirtualWatchVars = useMemo(() => {
-    return Object.values(streamVariables).map((sv) => ({
-      id: sv.key,
-      expression: sv.key,
-      enabled: true,
-      value_type: sv.valueType,
-      value: sv.lastDisplayValue ?? formatStreamDisplayValue(sv.lastValue),
-      last_update_ms: sv.lastUpdateMs ?? null,
-      success_count: sv.sampleCount ?? 0,
-      error_count: 0,
-      stale: sv.stale,
-    } satisfies WatchVariable));
-  }, [streamVariables, _streamDataVersion]);
 
-  const dashboardRuntimeVars = useMemo(() => {
-    return [...watchVars, ...streamVirtualWatchVars];
-  }, [watchVars, streamVirtualWatchVars]);
-
-  const dashboardRuntimeHistoryRef = useRef<WatchHistoryMap>({});
-  dashboardRuntimeHistoryRef.current = {
-    ...watchHistoryRef.current,
-    ...streamHistoryRef.current,
-  };
-
-  const dashboardRuntimeVisibleIds = useMemo(() => {
-    const next: Record<string, boolean> = { ...chartVisibleIds };
-    for (const sv of Object.values(streamVariables)) {
-      if (next[sv.key] === undefined) next[sv.key] = true;
-    }
-    return next;
-  }, [chartVisibleIds, streamVariables, _streamDataVersion]);
-
-  const dashboardRuntimePlotConfig = useMemo(() => {
-    const next: Record<string, PlotChannelConfig> = { ...plotChannelConfig };
-    let idx = 0;
-    for (const sv of Object.values(streamVariables)) {
-      if (!next[sv.key]) {
-        next[sv.key] = { visible: true, color: CHART_COLORS[idx % CHART_COLORS.length], lineWidth: 1.5, yMode: "auto", yScale: 1 };
-      }
-      idx++;
-    }
-    return next;
-  }, [plotChannelConfig, streamVariables, _streamDataVersion]);
-
-  // ── Classic Plot merged data (source-aware) ──────────────────────────────
-  const classicPlotVars = useMemo(() => {
-    if (classicPlotSourceMode === "gdb") return watchVars;
-    if (classicPlotSourceMode === "stream") return streamVirtualWatchVars;
-    return [...watchVars, ...streamVirtualWatchVars];
-  }, [classicPlotSourceMode, watchVars, streamVirtualWatchVars]);
-
-  const classicPlotHistoryRef = useRef<WatchHistoryMap>({});
-  classicPlotHistoryRef.current = classicPlotSourceMode === "gdb"
-    ? watchHistoryRef.current
-    : classicPlotSourceMode === "stream"
-      ? streamHistoryRef.current
-      : { ...watchHistoryRef.current, ...streamHistoryRef.current };
-
-  const classicPlotVisibleIds = useMemo(() => {
-    const next: Record<string, boolean> = { ...chartVisibleIds };
-    if (classicPlotSourceMode !== "gdb") {
-      for (const sv of Object.values(streamVariables)) {
-        const key = `stream:${sv.key}`;
-        if (next[key] === undefined) next[key] = true;
-      }
-    }
-    return next;
-  }, [chartVisibleIds, streamVariables, classicPlotSourceMode, _streamDataVersion]);
-
-  const classicPlotPlotConfig = useMemo(() => {
-    const next: Record<string, PlotChannelConfig> = { ...plotChannelConfig };
-    if (classicPlotSourceMode !== "gdb") {
-      let idx = watchVars.length;
-      for (const sv of Object.values(streamVariables)) {
-        const key = `stream:${sv.key}`;
-        if (!next[key]) {
-          next[key] = { visible: true, color: CHART_COLORS[idx % CHART_COLORS.length], lineWidth: 1.5, yMode: "auto", yScale: 1 };
-        }
-        idx++;
-      }
-    }
-    return next;
-  }, [plotChannelConfig, streamVariables, classicPlotSourceMode, watchVars.length, _streamDataVersion]);
-
-  // Serial event listeners
-  useEffect(() => {
-    let unlistenRx: (() => void) | undefined;
-    let unlistenStatus: (() => void) | undefined;
-    listen<SerialRxEvent>("serial-rx", (e) => { handleSerialRx(e.payload); }).then(fn => { unlistenRx = fn; });
-    listen("serial-status-updated", () => refreshSerialStatus()).then(fn => { unlistenStatus = fn; });
-    return () => { unlistenRx?.(); unlistenStatus?.(); };
-  }, []);
-  // Cleanup flush timer on unmount
-  useEffect(() => {
-    return () => {
-      if (serialUiFlushTimerRef.current != null) {
-        clearTimeout(serialUiFlushTimerRef.current);
-        serialUiFlushTimerRef.current = null;
-      }
-    };
-  }, []);
-
-  // ── Floating Panel Content Renderers ──────────────────────────────────
-  function renderActiveSidePanelContent() {
-    return (
-      <div className="side-panel-body">
-        {activeLeftTab === "device" && (
-          <div style={{padding:12,fontSize:12,color:"var(--muted)"}}>
-            <p>{language === "zh" ? "设备面板（浮动模式下为简化视图）" : "Device Panel (simplified in floating mode)"}</p>
-          </div>
-        )}
-        {activeLeftTab === "watch" && renderWatchTableContent({ compact: true })}
-        {activeLeftTab === "variables" && (
-          <div style={{padding:12,fontSize:12,color:"var(--muted)"}}>
-            <p>{language === "zh" ? "变量面板" : "Variables Panel"}</p>
-          </div>
-        )}
-        {activeLeftTab === "widgets" && (
-          <div style={{padding:12,fontSize:12,color:"var(--muted)"}}>
-            <p>{language === "zh" ? "组件面板" : "Widgets Panel"}</p>
-          </div>
-        )}
-        {activeLeftTab === "stream" && (
-          <div style={{padding:12,fontSize:12,color:"var(--muted)"}}>
-            <p>{language === "zh" ? "数据流面板" : "Stream Panel"}</p>
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  // Shared watch table content used by both docked and floating panels
-  function renderWatchTableContent(opts?: { compact?: boolean }) {
-    const isCompact = opts?.compact === true;
-    return (
-      <div style={{display:"flex",flexDirection:"column",height:"100%",overflow:"hidden"}}>
-        <div className="watch-sidebar-toolbar" style={isCompact ? {padding:"4px 8px"} : undefined}>
-          <input type="text" className="watch-filter-input" placeholder={t.searchVariables} value={watchFilter} onChange={(e) => setWatchFilter(e.target.value)} />
-          {!isCompact && (
-            <div className="watch-bulk-actions">
-              <select className="watch-group-select" value={watchGroupMode} onChange={(e) => setWatchGroupMode(e.target.value as WatchGroupMode)}>
-                <option value="flat">{t.flat}</option>
-                <option value="prefix">{t.prefix}</option>
-              </select>
-              <button className="btn-sm btn-secondary" onClick={() => setAllVariablesVisible(true)} title={t.showAll}>{t.showAll}</button>
-              <button className="btn-sm btn-secondary" onClick={() => setAllVariablesVisible(false)} title={t.hideAll}>{t.hideAll}</button>
-              <button className="btn-sm btn-secondary" onClick={clearAllWatchValues} title={t.clearValues}>{t.clearValues}</button>
-            </div>
-          )}
-        </div>
-        <div className="watch-table-wrap">
-          {watchVars.length === 0 && <p className="watch-hint" style={{padding:"12px 16px"}}>{t.noWatchVariables}</p>}
-          {watchVars.length > 0 && (
-            <table className="watch-table">
-              <thead>
-                <tr>
-                  <th style={{width:32}}>Plot</th>
-                  <th>Expr</th>
-                  <th style={{width:40}}>Type</th>
-                  <th>Value</th>
-                  <th>Overwrite</th>
-                  <th style={{width:48}}>Status</th>
-                  {!isCompact && <th style={{width:40}}>N</th>}
-                  <th style={{width:60}}>Ops</th>
-                </tr>
-              </thead>
-              <tbody>
-                {watchVars
-                  .filter((v) => !watchFilter || v.expression.toLowerCase().includes(watchFilter.toLowerCase()))
-                  .map((v) => {
-                    const isPlotted = plotChannelConfig[v.id]?.visible ?? chartVisibleIds[v.id] === true;
-                    const owStatus = v.overwrite_status ?? "idle";
-                    const statusBadge = owStatus === "writing" ? "badge-neutral" : owStatus === "ok" ? "badge-ok" : owStatus === "mismatch" ? "badge-stale" : owStatus === "error" ? "badge-missing" : v.stale ? "badge-stale" : v.last_update_ms == null ? "badge-neutral" : v.error ? "badge-missing" : "badge-ok";
-                    const statusLabel = owStatus === "writing" ? "..." : owStatus === "ok" ? "OK" : owStatus === "mismatch" ? "≠" : owStatus === "error" ? "ERR" : v.stale ? "Stale" : v.last_update_ms == null ? "—" : v.error ? "ERR" : "OK";
-                    return (
-                      <tr key={v.id} className={selectedWatchId === v.id ? "active" : ""} onClick={() => setSelectedWatchId(v.id)}>
-                        <td><input type="checkbox" checked={isPlotted} onClick={(e) => e.stopPropagation()} onChange={(e) => { updatePlotChannelConfig(v.id, { visible: e.target.checked }); }} /></td>
-                        <td className="watch-expr">
-                          <ExpressionDragSource expression={v.expression} valueType={v.value_type} source="watch" label={v.expression} className="" onClick={() => setSelectedWatchId(v.id)} onBeginDrag={beginExpressionPointerDrag}>
-                            <span>{v.expression}</span>
-                          </ExpressionDragSource>
-                        </td>
-                        <td style={{fontSize:"0.72em",color:"var(--muted)"}}>{v.value_type}</td>
-                        <td className="watch-value">{v.value ?? "—"}</td>
-                        <td>
-                          <div style={{display:"flex",gap:2,alignItems:"center"}}>
-                            <input
-                              className="watch-overwrite-input"
-                              value={v.overwrite_input ?? ""}
-                              placeholder="set..."
-                              disabled={v.overwrite_busy || !gdbStatus.running}
-                              onClick={e => e.stopPropagation()}
-                              onChange={e => setWatchOverwriteInput(v.id, e.target.value)}
-                              onKeyDown={e => {
-                                if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); submitWatchOverwrite(v.id); }
-                                if (e.key === "Escape") { e.preventDefault(); setWatchOverwriteInput(v.id, ""); }
-                              }}
-                            />
-                            <button
-                              className="btn-sm btn-secondary watch-overwrite-button"
-                              disabled={v.overwrite_busy || !gdbStatus.running}
-                              onClick={(e) => { e.stopPropagation(); submitWatchOverwrite(v.id); }}
-                              title={v.overwrite_message ?? (language === "zh" ? "写入" : "Write")}
-                            >写</button>
-                          </div>
-                        </td>
-                        <td>
-                          <span className={`badge watch-write-status ${owStatus !== "idle" ? owStatus : statusBadge}`} style={{fontSize:"0.7em"}} title={v.overwrite_message ?? ""}>
-                            {statusLabel}
-                          </span>
-                        </td>
-                        {!isCompact && <td style={{fontSize:"0.7em",color:"var(--muted)",textAlign:"center"}}>{v.success_count}</td>}
-                        <td>
-                          <div style={{display:"flex",gap:2,alignItems:"center"}}>
-                            <button className="icon-action-button" onClick={(e) => { e.stopPropagation(); copyVariableName(v.expression); }} title={t.copy}>
-                              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
-                            </button>
-                            <button className="icon-danger-button" style={{fontSize:14}} onClick={(e) => { e.stopPropagation(); removeWatch(v.id); }}>&times;</button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-              </tbody>
-            </table>
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  function renderWatchPanelContent() {
-    return renderWatchTableContent({ compact: false });
-  }
-
-  function renderLogTerminal(kind: "gdb" | "openocd") {
-    const lines = kind === "gdb" ? gdbLogs : ocdLogs;
-    const endRef = kind === "gdb" ? gdbLogEndRef : ocdLogEndRef;
-    return (
-      <div className="console-terminal-body">
-        {lines.length === 0 && (
-          <div className="log-empty">No {kind.toUpperCase()} logs yet.</div>
-        )}
-        {lines.map((line, i) => (
-          <div key={i} className={`log-line ${line.includes("[octolink]") ? "log-octolink" : line.includes("[stderr]") ? "log-stderr" : "log-stdout"}`}>
-            {line}
-          </div>
-        ))}
-        <div ref={endRef} />
-      </div>
-    );
-  }
-
-  function renderConsolePanelContent(opts?: { floating?: boolean }) {
-    const isFloating = opts?.floating === true;
-    return (
-      <div className={`console-terminal-panel ${isFloating ? "floating-console-terminal" : ""}`}>
-        <div className="console-terminal-toolbar">
-          <div className="console-tabs">
-            {(["gdb","openocd","serial"] as LogTab[]).map(tab => (
-              <button key={tab} className={`log-tab ${logTab === tab ? " active" : ""}`} onClick={() => setLogTab(tab)}>{tab.toUpperCase()}</button>
-            ))}
-          </div>
-          <div style={{marginLeft:"auto",display:"flex",alignItems:"center",gap:8}}>
-            <label className="watch-interval-label" onClick={(e) => e.stopPropagation()}>
-              <input type="checkbox" checked={autoScrollLogs} onChange={(e) => setAutoScrollLogs(e.target.checked)} />
-              <span>{t.autoScroll}</span>
-            </label>
-            {logTab !== "serial" && (
-              <label className="watch-interval-label" onClick={(e) => e.stopPropagation()}>
-                <input type="checkbox" checked={showVerboseLogs} onChange={(e) => setShowVerboseLogs(e.target.checked)} />
-                <span>{t.verbose}</span>
-              </label>
-            )}
-            <button className="btn-sm btn-secondary" onClick={() => { if (logTab === "gdb") setGdbLogs([]); else if (logTab === "openocd") setOcdLogs([]); }}>{t.clear}</button>
-          </div>
-        </div>
-        {logTab === "gdb" && renderLogTerminal("gdb")}
-        {logTab === "openocd" && renderLogTerminal("openocd")}
-        {logTab === "serial" && (
-          <div className="console-terminal-body" style={{padding:0}}>
-            {renderSerialTerminalPanel()}
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  function renderInspectorPanelContent() {
-    if (!selectedWidgetId) return <div style={{padding:12,fontSize:12,color:"var(--muted)"}}>{t.noWidgetSelected}</div>;
-    const widget = dashboardCanvas.widgets.find(w => w.id === selectedWidgetId);
-    if (!widget) return <div style={{padding:12,fontSize:12,color:"var(--muted)"}}>{t.noWidgetSelected}</div>;
-    return (
-      <div className="widget-inspector-panel" style={{height:"100%"}}>
-        <div className="widget-inspector-header">
-          <div style={{display:"flex",alignItems:"center",gap:8}}>
-            <strong style={{fontSize:13}}>{widget.title || widget.type}</strong>
-            <span className="dashboard-widget-type-badge">{widget.type}</span>
-          </div>
-        </div>
-        <div className="widget-inspector-scroll">
-          <div style={{padding:8,fontSize:12,color:"var(--muted)"}}>{language === "zh" ? "完整检查器请在停靠模式下使用" : "Full inspector available in docked mode"}</div>
-        </div>
-      </div>
-    );
-  }
-
-  function renderDataSourcesPanelContent() {
-    const items: { id:string; source:"gdb"|"stream"; expression:string; name:string; displayName:string; valueType:string; displayValue:string; status:string; sampleCount:number; shape?:number[] }[] = [];
-    if (dataSourceFilter !== "stream") {
-      watchVars.forEach(v => {
-        const s = v.stale ? "stale" : v.error ? "error" : v.value != null ? "ok" : "no_data";
-        items.push({ id:`gdb:${v.id}`, source:"gdb", expression:v.expression, name:v.expression, displayName:v.expression, valueType:v.value_type, displayValue:v.value ?? "—", status:s, sampleCount:v.success_count });
-      });
-    }
-    if (dataSourceFilter !== "gdb") {
-      Object.values(streamVariables).forEach(sv => {
-        items.push({ id:`stream:${sv.key}`, source:"stream", expression:sv.key, name:sv.name, displayName:sv.displayName ?? sv.name, valueType:sv.valueType, displayValue:sv.lastDisplayValue ?? "—", status:sv.lastUpdateMs ? "ok" : "no_data", sampleCount:sv.sampleCount, shape:sv.shape });
-      });
-    }
-    const filtered = dataSourceSearch ? items.filter(i => i.name.toLowerCase().includes(dataSourceSearch.toLowerCase()) || i.displayName.toLowerCase().includes(dataSourceSearch.toLowerCase())) : items;
-    return (
-      <div style={{display:"flex",flexDirection:"column",height:"100%",overflow:"hidden",padding:8}}>
-        <div style={{display:"flex",gap:4,marginBottom:6}}>
-          {(["all","gdb","stream"] as DataSourceFilter[]).map(f => (
-            <button key={f} className={`serial-small-button${dataSourceFilter===f?" btn-accent":""}`} onClick={()=>setDataSourceFilter(f)}>{f==="all"?t.allSources:f==="gdb"?t.gdbSource:t.streamSource}</button>
-          ))}
-        </div>
-        <input type="text" className="serial-control" style={{width:"100%",height:30,marginBottom:6,fontSize:12}} placeholder={`${t.sourceName}...`} value={dataSourceSearch} onChange={e=>setDataSourceSearch(e.target.value)} />
-        <div style={{flex:1,overflowY:"auto",display:"flex",flexDirection:"column",gap:4}}>
-          {filtered.length === 0 && <div style={{fontSize:12,color:"var(--muted)",padding:"8px 0"}}>{t.noDataSources}</div>}
-          {filtered.map(item => (
-            <div key={item.id} className="stream-variable-item" style={{padding:"6px 8px"}}>
-              <div style={{display:"flex",alignItems:"center",gap:6}}>
-                <span className={`serial-terminal-badge ${item.source==="stream"?"tx":"rx"}`} style={{fontSize:9,minWidth:28}}>{item.source==="stream"?"STR":"GDB"}</span>
-                <span className="stream-variable-name" style={{flex:1}} title={item.expression}>{item.displayName}</span>
-                <span className={`badge ${item.status==="ok"?"badge-ok":item.status==="stale"?"badge-stale":"badge-neutral"}`} style={{fontSize:10}}>{item.status==="ok"?"OK":item.status==="stale"?"STALE":item.status==="error"?"ERR":"—"}</span>
-              </div>
-              <div style={{fontSize:12,color:"var(--accent)",fontFamily:"monospace",marginTop:2}}>{item.displayValue}</div>
-            </div>
-          ))}
-        </div>
-      </div>
-    );
-  }
-
-  function renderSerialTerminalPanel(opts?: { compact?: boolean }) {
-    const isCompact = opts?.compact;
-    const SERIAL_TERMINAL_RENDER_LIMIT = 300;
-    const recentLines = isCompact ? serialTerminalLines.slice(-60) : serialTerminalLines.slice(-SERIAL_TERMINAL_RENDER_LIMIT);
-    return (
-      <div className={`serial-terminal${isCompact ? " serial-terminal-compact" : ""}`}>
-        <div className="serial-terminal-header">
-          <span className="serial-terminal-header-stats">{t.rxBytes}: {serialStatus.rxBytes} · {t.txBytes}: {serialStatus.txBytes}</span>
-          {serialDecoderMode === "octolink_binary" && (() => {
-            const m = decoderMetricsRef.current;
-            return <span className="serial-terminal-header-stats" style={{marginLeft:8,opacity:0.7}}>OK:{m.framesOk} CRC:{m.crcError} Inv:{m.invalidHeader+m.invalidLength} Sync:{m.resyncDropBytes}B Buf:{m.decodeBufferLen}</span>;
-          })()}
-        </div>
-        <div className="serial-terminal-toolbar">
-          <div className="serial-terminal-toolbar-group">
-            <select className="serial-terminal-select" value={serialTerminalViewMode} onChange={e => setSerialTerminalViewMode(e.target.value as "text"|"hex"|"mixed")}>
-              <option value="text">{t.terminalText}</option><option value="hex">{t.terminalHex}</option><option value="mixed">{t.terminalMixed}</option>
-            </select>
-            <label className="watch-interval-label"><input type="checkbox" checked={serialShowTimestamp} onChange={e => setSerialShowTimestamp(e.target.checked)}/><span>{t.timestamp}</span></label>
-            <label className="watch-interval-label"><input type="checkbox" checked={serialTerminalPaused} onChange={e => setSerialTerminalPaused(e.target.checked)}/><span>{t.pause}</span></label>
-            <label className="watch-interval-label"><input type="checkbox" checked={serialTerminalAutoScroll} onChange={e => setSerialTerminalAutoScroll(e.target.checked)}/><span>{t.autoScroll}</span></label>
-          </div>
-          <div className="serial-terminal-toolbar-group">
-            <button className="serial-terminal-action" onClick={clearSerialTerminal}>{t.clear}</button>
-            {!isCompact && <button className="serial-terminal-action" onClick={copySerialTerminal}>{t.copy}</button>}
-            {!isCompact && <button className="serial-terminal-action" onClick={saveSerialTerminal}>{t.saveFile}</button>}
-          </div>
-        </div>
-        <div className="serial-terminal-body" ref={(el) => { if (el && serialTerminalAutoScroll && !serialTerminalPaused) el.scrollTop = el.scrollHeight; }}>
-          {recentLines.length === 0 && <div className="serial-terminal-line system"><span>{t.noSerialData}</span></div>}
-          {recentLines.map(line => (
-            <div key={line.id} className={`serial-terminal-line ${line.direction}`}>
-              <span className={`serial-terminal-badge ${line.direction}`}>{line.direction === "rx" ? "RX" : line.direction === "tx" ? "TX" : "SYS"}</span>
-              {serialShowTimestamp && <span className="serial-terminal-ts">{new Date(line.t).toLocaleTimeString()}</span>}
-              {serialTerminalViewMode === "text" && <span className="serial-terminal-text">{line.text}</span>}
-              {serialTerminalViewMode === "hex" && <span className="serial-terminal-hex">{line.hex}</span>}
-              {serialTerminalViewMode === "mixed" && <><span className="serial-terminal-hex">{line.hex}</span> <span className="serial-terminal-text">{line.text}</span></>}
-            </div>
-          ))}
-        </div>
-        <div className="serial-tx-row">
-          <select className="serial-terminal-select" style={{width:92}} value={serialTxMode} onChange={e => setSerialTxMode(e.target.value as "text"|"hex")}>
-            <option value="text">{t.terminalText}</option><option value="hex">{t.terminalHex}</option>
-          </select>
-          <select className="serial-terminal-select" style={{width:110}} value={serialAppendNewline} onChange={e => setSerialAppendNewline(e.target.value as "none"|"lf"|"crlf")}>
-            <option value="none">{t.noNewline}</option><option value="lf">LF</option><option value="crlf">CRLF</option>
-          </select>
-          <input type="text" className="serial-tx-input" value={serialTxInput} onChange={e => setSerialTxInput(e.target.value)}
-            onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendSerial(); } }}
-            placeholder={t.txPlaceholder} />
-          <button className="serial-send-button" onClick={sendSerial}>{t.send}</button>
-        </div>
-      </div>
-    );
-  }
-
-  // ── Docked Panel Shell & Zone Renderer ────────────────────────────────────
-
-  function DockedPanelShell({ id, zone, title, children }: {
-    id: DockPanelId;
-    zone: Exclude<DockZone, "floating">;
-    title: string;
-    children: React.ReactNode;
-  }) {
-    return (
-      <section className={`docked-panel-shell docked-panel-${id} docked-zone-${zone}`}>
-        <div className="docked-panel-header dock-drag-handle"
-          onPointerDown={(e) => beginDockedPanelDrag(id, e)}>
-          <span className="docked-panel-title">{title}</span>
-          <div className="docked-panel-actions">
-            <button className="panel-float-button" title="Float"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => { e.preventDefault(); e.stopPropagation(); floatPanel(id); }}>⊡</button>
-            <button className="panel-float-button" title="Hide"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => { e.preventDefault(); e.stopPropagation(); hidePanel(id); }}>×</button>
-          </div>
-        </div>
-        <div className="docked-panel-body">
-          {children}
-        </div>
-      </section>
-    );
-  }
-
-  function renderActiveSideContent() {
-    return (
-      <div className="side-panel-body active-side-content" data-testid="active-side-content">
-        {activeLeftTab === "device" && (<>
-          <div className="panel device-card">
-            <h3 className="panel-title">{t.connectToDevice}</h3>
-            <label className="panel-label"><span>{t.elfPath}</span></label>
-            <div className="path-input-row">
-              <input type="text" className="serial-control" value={elfPath} onChange={e => setElfPath(e.target.value)} placeholder={t.elfPath} />
-              <button className="btn-sm btn-secondary" onClick={() => pickFile(setElfPath, [{ name: "ELF", extensions: ["elf", "axf", "out"] }])}>{t.browse}</button>
-            </div>
-            <label className="panel-label"><span>{t.gdbExecutablePath}</span></label>
-            <div className="path-input-row">
-              <input type="text" className="serial-control" value={gdbExePath} onChange={e => setGdbExePath(e.target.value)} placeholder="arm-none-eabi-gdb" />
-              <button className="btn-sm btn-secondary" onClick={() => pickFile(setGdbExePath, [{ name: "GDB", extensions: ["exe", ""] }])}>{t.browse}</button>
-            </div>
-            <label className="panel-label"><span>{t.openocdExecutablePath}</span></label>
-            <div className="path-input-row">
-              <input type="text" className="serial-control" value={ocdExePath} onChange={e => setOcdExePath(e.target.value)} placeholder="openocd" />
-              <button className="btn-sm btn-secondary" onClick={() => pickFile(setOcdExePath, [{ name: "OpenOCD", extensions: ["exe", ""] }])}>{t.browse}</button>
-            </div>
-            <div className="device-status-row">
-              <span className={`badge ${ocdStatus.running ? "badge-ok" : "badge-neutral"}`}>{ocdStatus.running ? "OpenOCD ✓" : "OpenOCD"}</span>
-              <span className={`badge ${gdbStatus.running ? "badge-ok" : "badge-neutral"}`}>{gdbStatus.running ? "GDB ✓" : "GDB"}</span>
-              <span className={`badge ${gdbStatus.connected_to_target ? "badge-ok" : "badge-neutral"}`}>{gdbStatus.connected_to_target ? t.connected : t.unknown}</span>
-            </div>
-            <div className="device-actions">
-              {!ocdStatus.running ? (
-                <button className="btn-sm btn-accent" onClick={startOpenOcd} disabled={ocdLoading}>{ocdLoading ? t.startingOcd : t.startOpenOcd}</button>
-              ) : (
-                <button className="btn-sm btn-danger" onClick={stopOpenOcd}>{t.stopOpenOcd}</button>
-              )}
-              {!gdbStatus.running ? (
-                <button className="btn-sm btn-accent" onClick={startGdb} disabled={gdbLoading}>{gdbLoading ? t.startingGdb : t.startGdb}</button>
-              ) : (
-                <button className="btn-sm btn-danger" onClick={stopGdb}>{t.stopGdb}</button>
-              )}
-              <button className={`btn-sm ${isDeviceConnected ? "btn-danger" : "btn-accent"}`} onClick={isDeviceConnected ? disconnectDevice : connectToDevice} disabled={connectLoading || disconnectLoading}>
-                {connectLoading ? connectStep || "..." : disconnectLoading ? t.disconnecting : isDeviceConnected ? t.disconnect : t.connectToDevice}
-              </button>
-            </div>
-          </div>
-        </>)}
-        {activeLeftTab === "watch" && (<>
-          <div className="panel">
-            <h3 className="panel-title">{t.addWatch}</h3>
-            <div className="watch-controls">
-              <input type="text" className="watch-input" value={watchInput} onChange={e => setWatchInput(e.target.value)} placeholder={t.expression || "Expression"} onKeyDown={e => { if (e.key === "Enter") addWatch(); }} />
-              <select className="watch-type-select" value={valueType} onChange={e => setValueType(e.target.value as WatchVariable["value_type"] | "auto")}>
-                <option value="auto">auto</option><option value="u32">u32</option><option value="i32">i32</option><option value="float">float</option><option value="u16">u16</option><option value="i16">i16</option><option value="u8">u8</option><option value="i8">i8</option><option value="raw">raw</option>
-              </select>
-              <button className="btn-sm btn-accent" onClick={addWatch}>{t.addWatch}</button>
-            </div>
-          </div>
-          <div className="panel">
-            <h3 className="panel-title">{t.watchMode}</h3>
-            <select className="watch-mode-select" value={watchMode} onChange={e => setWatchMode(e.target.value as WatchMode)}>
-              <option value="gdb_display_poll">GDB Display Poll</option>
-              <option value="halted_snapshot">Halted Snapshot</option>
-              <option value="sample_running">Sample Running</option>
-              <option value="halt_read_resume">Halt-Read-Resume</option>
-              <option value="running_read">Running Read</option>
-            </select>
-            <div className="watch-interval-row">
-              <label className="watch-interval-label"><span>{t.interval}</span>
-                <input type="number" className="watch-interval-input" value={watchInterval} onChange={e => setWatchInterval(Math.max(50, Number(e.target.value) || 500))} min={50} step={50} />
-                <span>ms</span>
-              </label>
-            </div>
-            <div className="watch-actions">
-              {!watchRunning ? (
-                <button className="btn-sm btn-accent" onClick={startWatchPolling}>{t.startWatch}</button>
-              ) : (
-                <button className="btn-sm btn-danger" onClick={stopWatchPolling}>{t.stopWatch}</button>
-              )}
-              <button className="btn-sm btn-secondary" onClick={clearAllWatchValues}>{t.clearValues}</button>
-            </div>
-            {watchError && <div className="watch-error">{watchError}</div>}
-          </div>
-          {selectedWatchId && (() => {
-            const v = watchVars.find(w => w.id === selectedWatchId);
-            if (!v) return null;
-            return (
-              <div className="panel selected-variable-panel">
-                <h3 className="panel-title">{t.selectedVariable}</h3>
-                <div className="inspector-row"><span className="label">Expr</span><span className="mono">{v.expression}</span></div>
-                <div className="inspector-row"><span className="label">Type</span><span>{v.value_type}</span></div>
-                <div className="inspector-row"><span className="label">Value</span><span className="mono">{v.value ?? "—"}</span></div>
-                <div className="inspector-row"><span className="label">Status</span><span className={`badge ${v.stale ? "badge-stale" : v.error ? "badge-missing" : "badge-ok"}`}>{v.stale ? "Stale" : v.error ? "ERR" : "OK"}</span></div>
-                <div className="inspector-row"><span className="label">Samples</span><span>{v.success_count}</span></div>
-              </div>
-            );
-          })()}
-        </>)}
-        {activeLeftTab === "variables" && (<>
-          <div className="panel">
-            <h3 className="panel-title">{t.variablePicker || "Variables"}</h3>
-            <div style={{display:"flex",gap:4,marginBottom:8}}>
-              <button className="btn-sm btn-accent" onClick={() => setVariablePickerOpen(true)}>{t.browseSymbols}</button>
-              <button className="btn-sm btn-secondary" onClick={() => loadVariablesWithCache(true)}>{t.reloadVariables}</button>
-            </div>
-            {symbolLoadSource !== "none" && <div style={{fontSize:"0.75em",color:"var(--muted)"}}>{symbolLoadMessage}</div>}
-          </div>
-        </>)}
-        {activeLeftTab === "widgets" && (<>
-          <div className="panel"><h3 className="panel-title">{t.widgetGallery || "Widgets"}</h3>
-            <p style={{fontSize:"0.75em",color:"var(--muted)",marginBottom:8}}>{t.widgetGalleryHint || "Drag a component to the canvas"}</p>
-            <div className="widget-catalog-grid">
-              {WIDGET_CATALOG.map(item => (
-                <div key={item.type} className="widget-catalog-card" draggable onDragStart={e => { e.dataTransfer.setData("application/octolink-widget-type", item.type); e.dataTransfer.effectAllowed = "copy"; }} onDoubleClick={() => addWidgetAt(item.type)}>
-                  <div className="widget-catalog-preview"><WidgetCatalogPreview type={item.type} /></div>
-                  <div className="widget-catalog-info">
-                    <div className="widget-catalog-title">{item.titleKey ? (t as Record<string,string>)[item.titleKey] || item.type : item.type}</div>
-                    <div className="widget-catalog-meta"><span className="widget-catalog-size">{item.defaultSize.w}×{item.defaultSize.h}</span></div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </>)}
-        {activeLeftTab === "stream" && (<>
-          <div className="panel serial-panel compact-panel" data-testid="serial-panel">
-            <div className="compact-panel-title">{t.serialConnection}</div>
-            <label className="compact-field">
-              <span>{t.serialPort}</span>
-              <div className="compact-field-inline">
-                <select className="serial-control serial-port-select" data-testid="serial-port-select" value={serialPortName} onChange={e => setSerialPortName(e.target.value)}>
-                  <option value="">{t.noSerialData || "No port"}</option>
-                  {serialPorts.map(p => <option key={p.portName} value={p.portName}>{p.portName} ({p.product || p.manufacturer || p.portType})</option>)}
-                </select>
-                <button className="btn-sm btn-secondary serial-refresh-button" data-testid="serial-refresh-button" onClick={refreshSerialPorts}>{t.refreshPorts}</button>
-              </div>
-            </label>
-            <label className="compact-field">
-              <span>{t.baudRate}</span>
-              <select className="serial-control serial-baudrate-select" data-testid="serial-baudrate-select" value={String(serialBaudRate)} onChange={e => setSerialBaudRate(Number(e.target.value))}>
-                {[9600,19200,38400,57600,115200,230400,460800,921600].map(b => <option key={b} value={b}>{b}</option>)}
-              </select>
-            </label>
-            <div className="compact-action-row">
-              {!serialStatus.open ? (
-                <button className="btn-sm btn-accent serial-connect-button" data-testid="serial-connect-button" onClick={openSerial}>{t.openSerial}</button>
-              ) : (
-                <button className="btn-sm btn-danger serial-connect-button" data-testid="serial-connect-button" onClick={closeSerial}>{t.closeSerial}</button>
-              )}
-            </div>
-            <div className="compact-status-line">{serialStatus.open ? `${t.serialOpen} · ${serialStatus.portName}` : t.serialClosed}</div>
-          </div>
-          <div className="panel">
-            <h3 className="panel-title">{t.decoder}</h3>
-            <select className="serial-control" value={serialDecoderMode} onChange={e => setSerialDecoderMode(e.target.value as StreamDecoderMode)}>
-              <option value="raw">{t.decoderRaw}</option>
-              <option value="line_kv">{t.decoderLineKv}</option>
-              <option value="json_lines">{t.decoderJsonLines}</option>
-              <option value="octolink_binary">{t.decoderOctolinkBinary}</option>
-            </select>
-          </div>
-          {Object.keys(streamVariables).length > 0 && (
-            <div className="panel">
-              <h3 className="panel-title">{t.streamVariables} ({Object.keys(streamVariables).length})</h3>
-              <div className="stream-variable-list" style={{maxHeight:200}}>
-                {Object.values(streamVariables).slice(0, 8).map(sv => (
-                  <div key={sv.key} className="stream-variable-item">
-                    <span className="stream-variable-name">{sv.displayName ?? sv.name}</span>
-                    <span className="stream-value-preview">{sv.lastDisplayValue ?? "—"}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </>)}
-      </div>
-    );
-  }
-
-  function renderWatchDockedContent() {
-    return (
-      <div style={{display:"flex",flexDirection:"column",height:"100%",overflow:"hidden"}}>
-        <div className="watch-sidebar-toolbar">
-          <input type="text" className="watch-filter-input" placeholder={t.searchVariables} value={watchFilter} onChange={(e) => setWatchFilter(e.target.value)} />
-          <div className="watch-bulk-actions">
-            <select className="watch-group-select" value={watchGroupMode} onChange={(e) => setWatchGroupMode(e.target.value as WatchGroupMode)}>
-              <option value="flat">{t.flat}</option>
-              <option value="prefix">{t.prefix}</option>
-            </select>
-            <button className="btn-sm btn-secondary" onClick={() => setAllVariablesVisible(true)} title={t.showAll}>{t.showAll}</button>
-            <button className="btn-sm btn-secondary" onClick={() => setAllVariablesVisible(false)} title={t.hideAll}>{t.hideAll}</button>
-            <button className="btn-sm btn-secondary" onClick={clearAllWatchValues} title={t.clearValues}>{t.clearValues}</button>
-          </div>
-        </div>
-        <div className="watch-sidebar-list">
-          {watchVars.length === 0 && <p className="watch-hint" style={{ padding: "12px 16px" }}>{t.noWatchVariables}</p>}
-          {watchGroupMode === "flat" ? (
-            <div className="watch-table-wrap">
-              <table className="watch-table">
-                <thead><tr>
-                  <th style={{width:32}}>Plot</th><th>Expr</th><th style={{width:40}}>Type</th><th>Value</th><th>Overwrite</th><th style={{width:48}}>Status</th><th style={{width:40}}>N</th><th style={{width:60}}>Ops</th>
-                </tr></thead>
-                <tbody>
-                  {watchVars.filter((v) => !watchFilter || v.expression.toLowerCase().includes(watchFilter.toLowerCase())).map((v) => {
-                    const isPlotted = plotChannelConfig[v.id]?.visible ?? chartVisibleIds[v.id] === true;
-                    const owStatus = v.overwrite_status ?? "idle";
-                    const statusBadge = owStatus === "writing" ? "badge-neutral" : owStatus === "ok" ? "badge-ok" : owStatus === "mismatch" ? "badge-stale" : owStatus === "error" ? "badge-missing" : v.stale ? "badge-stale" : v.last_update_ms == null ? "badge-neutral" : v.error ? "badge-missing" : "badge-ok";
-                    const statusLabel = owStatus === "writing" ? "..." : owStatus === "ok" ? "OK" : owStatus === "mismatch" ? "≠" : owStatus === "error" ? "ERR" : v.stale ? "Stale" : v.last_update_ms == null ? "—" : v.error ? "ERR" : "OK";
-                    return (
-                      <tr key={v.id} className={selectedWatchId === v.id ? "active" : ""} onClick={() => setSelectedWatchId(v.id)}>
-                        <td><input type="checkbox" checked={isPlotted} onClick={e => e.stopPropagation()} onChange={e => updatePlotChannelConfig(v.id, { visible: e.target.checked })} /></td>
-                        <td className="watch-expr"><span title={v.expression}>{v.expression}</span></td>
-                        <td style={{fontSize:"0.72em",color:"var(--muted)"}}>{v.value_type}</td>
-                        <td className="watch-value">{v.value ?? "—"}</td>
-                        <td><div style={{display:"flex",gap:2,alignItems:"center"}}>
-                          <input className="watch-overwrite-input" value={v.overwrite_input ?? ""} placeholder="set..." disabled={v.overwrite_busy || !gdbStatus.running} onClick={e => e.stopPropagation()} onChange={e => setWatchOverwriteInput(v.id, e.target.value)} onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); submitWatchOverwrite(v.id); } if (e.key === "Escape") { e.preventDefault(); setWatchOverwriteInput(v.id, ""); } }} />
-                          <button className="btn-sm btn-secondary watch-overwrite-button" disabled={v.overwrite_busy || !gdbStatus.running} onClick={e => { e.stopPropagation(); submitWatchOverwrite(v.id); }} title={v.overwrite_message ?? "Write"}>写</button>
-                        </div></td>
-                        <td><span className={`badge watch-write-status ${owStatus !== "idle" ? owStatus : statusBadge}`} style={{fontSize:"0.7em"}} title={v.overwrite_message ?? ""}>{statusLabel}</span></td>
-                        <td style={{fontSize:"0.7em",color:"var(--muted)",textAlign:"center"}}>{v.success_count}</td>
-                        <td><div style={{display:"flex",gap:2,alignItems:"center"}}>
-                          <button className="icon-action-button" onClick={e => { e.stopPropagation(); copyVariableName(v.expression); }} title={t.copy}>
-                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                          </button>
-                          <button className="icon-danger-button" style={{fontSize:14}} onClick={e => { e.stopPropagation(); removeWatch(v.id); }}>×</button>
-                        </div></td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            (() => {
-              const groups = getGroupedWatchVars();
-              if (!groups) return null;
-              return Object.entries(groups).map(([groupName, vars]) => {
-                const isCollapsed = collapsedWatchGroups[groupName] === true;
-                return (
-                  <div key={groupName} className="watch-group">
-                    <div className="watch-group-header" onClick={() => setCollapsedWatchGroups(prev => ({ ...prev, [groupName]: !prev[groupName] }))}>
-                      <span className="watch-group-toggle">{isCollapsed ? "▸" : "▾"}</span>
-                      <span className="watch-group-name">{groupName}</span>
-                      <span className="watch-group-count">{vars.length}</span>
-                      <div className="watch-group-actions" onClick={e => e.stopPropagation()}>
-                        <button className="watch-group-action-button" onClick={() => setGroupPlotVisible(vars, true)}>{t.showGroup}</button>
-                        <button className="watch-group-action-button" onClick={() => setGroupPlotVisible(vars, false)}>{t.hideGroup}</button>
-                      </div>
-                    </div>
-                    {!isCollapsed && vars.map(v => {
-                      const isPlotted = plotChannelConfig[v.id]?.visible ?? chartVisibleIds[v.id] === true;
-                      return (
-                        <div key={v.id} className={`watch-sidebar-item watch-sidebar-item-grouped${selectedWatchId === v.id ? " active" : ""}`} onClick={() => setSelectedWatchId(v.id)}>
-                          <input type="checkbox" checked={isPlotted} onClick={e => e.stopPropagation()} onChange={e => updatePlotChannelConfig(v.id, { visible: e.target.checked })} />
-                          <div className="watch-sidebar-main">
-                            <span className="watch-sidebar-expr">{v.expression.includes(".") ? v.expression.split(".").slice(1).join(".") : v.expression}</span>
-                            <div className="watch-sidebar-meta">{v.value_type} · {v.value ?? "—"}</div>
-                          </div>
-                          <button className="icon-danger-button" onClick={e => { e.stopPropagation(); removeWatch(v.id); }}>×</button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                );
-              });
-            })()
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  function renderConsoleDockedContent() {
-    return (
-      <div className="console-terminal-panel">
-        <div className="console-terminal-toolbar">
-          <div className="console-tabs">
-            {(["gdb","openocd","serial"] as LogTab[]).map(tab => (
-              <button key={tab} className={`log-tab ${logTab === tab ? " active" : ""}`} onClick={() => setLogTab(tab)}>{tab.toUpperCase()}</button>
-            ))}
-          </div>
-          <div style={{marginLeft:"auto",display:"flex",alignItems:"center",gap:8}}>
-            <label className="watch-interval-label" onClick={e => e.stopPropagation()}>
-              <input type="checkbox" checked={autoScrollLogs} onChange={e => setAutoScrollLogs(e.target.checked)} /><span>{t.autoScroll}</span>
-            </label>
-            {logTab !== "serial" && (
-              <label className="watch-interval-label" onClick={e => e.stopPropagation()}>
-                <input type="checkbox" checked={showVerboseLogs} onChange={e => setShowVerboseLogs(e.target.checked)} /><span>{t.verbose}</span>
-              </label>
-            )}
-            <button className="btn-sm btn-secondary" onClick={() => { if (logTab === "gdb") setGdbLogs([]); else if (logTab === "openocd") setOcdLogs([]); }}>{t.clear}</button>
-          </div>
-        </div>
-        {logTab === "gdb" && renderLogTerminal("gdb")}
-        {logTab === "openocd" && renderLogTerminal("openocd")}
-        {logTab === "serial" && (
-          <div className="console-terminal-body" style={{padding:0}}>
-            {renderSerialTerminalPanel()}
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  function renderDockedPanel(id: DockPanelId, zone: Exclude<DockZone, "floating">) {
-    const titles: Record<DockPanelId, string> = {
-      dataSources: t.dataSources,
-      watch: t.watchVariables,
-      inspector: language === "zh" ? "检查器" : "Inspector",
-      console: t.console,
-    };
-    const title = titles[id] || id;
-
-    switch (id) {
-      case "dataSources":
-        return <DockedPanelShell key={id} id={id} zone={zone} title={title}>{renderDataSourcesPanelContent()}</DockedPanelShell>;
-      case "watch":
-        return <DockedPanelShell key={id} id={id} zone={zone} title={title}>{renderWatchDockedContent()}</DockedPanelShell>;
-      case "console":
-        return <DockedPanelShell key={id} id={id} zone={zone} title={title}>{renderConsoleDockedContent()}</DockedPanelShell>;
-      case "inspector":
-        if (dashboardMode !== "dashboard" || !selectedWidgetId) {
-          return <DockedPanelShell key={id} id={id} zone={zone} title={title}><div style={{padding:12,fontSize:12,color:"var(--muted)"}}>{t.noWidgetSelected}</div></DockedPanelShell>;
-        }
-        return <DockedPanelShell key={id} id={id} zone={zone} title={title}>{renderInspectorContent()}</DockedPanelShell>;
-      default:
-        return null;
-    }
-  }
-
-  function renderInspectorContent() {
-    const widget = dashboardCanvas.widgets.find(w => w.id === selectedWidgetId);
-    if (!widget) return <div style={{padding:12,fontSize:12,color:"var(--muted)"}}>{t.noWidgetSelected}</div>;
-    return (
-      <div className="widget-inspector-panel">
-        <div className="widget-inspector-header">
-          <div style={{display:"flex",alignItems:"center",gap:8}}>
-            <strong style={{fontSize:13}}>{widget.title || widget.type}</strong>
-            <span className="dashboard-widget-type-badge">{widget.type}</span>
-          </div>
-        </div>
-        <div className="widget-inspector-scroll">
-          <div className="inspector-section"><div className="inspector-section-title">{t.basic}</div>
-            <div className="widget-config-grid">
-              <div className="widget-config-field" style={{gridColumn:"1/-1"}}><label>Title</label><input type="text" value={widget.title} onChange={e => updateDashboardWidget(widget.id, { title: e.target.value })} /></div>
-            </div>
-          </div>
-          <div className="inspector-section"><div className="inspector-section-title">{t.layout_}</div>
-            <div className="widget-config-grid">
-              <div className="widget-config-field"><label>X</label><input type="number" value={widget.layout.x} onChange={e => { const v=parseInt(e.target.value); if(Number.isFinite(v))updateWidgetLayout(widget.id,{x:v}); }} /></div>
-              <div className="widget-config-field"><label>Y</label><input type="number" value={widget.layout.y} onChange={e => { const v=parseInt(e.target.value); if(Number.isFinite(v))updateWidgetLayout(widget.id,{y:v}); }} /></div>
-              <div className="widget-config-field"><label>W</label><input type="number" value={widget.layout.w} onChange={e => { const v=parseInt(e.target.value); if(Number.isFinite(v))updateWidgetLayout(widget.id,{w:v}); }} /></div>
-              <div className="widget-config-field"><label>H</label><input type="number" value={widget.layout.h} onChange={e => { const v=parseInt(e.target.value); if(Number.isFinite(v))updateWidgetLayout(widget.id,{h:v}); }} /></div>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  function renderDockZone(zone: Exclude<DockZone, "floating">) {
-    const ids = getPanelsInZone(zone);
-    if (ids.length === 0) return null;
-    return (
-      <div className={`dock-zone dock-zone-${zone}`}>
-        {ids.map(id => renderDockedPanel(id, zone))}
-      </div>
-    );
-  }
+  const consolePanel = (
+    <ConsolePanelHost
+      onResizerPointerDown={handleWsResizerDown("console")}
+      showLogs={showLogs}
+      logTab={logTab}
+      autoScrollLogs={autoScrollLogs}
+      showVerboseLogs={showVerboseLogs}
+      gdbLogs={gdbLogs}
+      ocdLogs={ocdLogs}
+      gdbLogEndRef={gdbLogEndRef}
+      ocdLogEndRef={ocdLogEndRef}
+      serialTerminalLines={serialTerminalLines}
+      serialStatus={serialStatus}
+      serialDecoderMode={serialDecoderMode}
+      decoderMetrics={decoderMetricsRef.current}
+      serialTerminalPaused={serialTerminalPaused}
+      serialTerminalAutoScroll={serialTerminalAutoScroll}
+      serialShowTimestamp={serialShowTimestamp}
+      serialTerminalViewMode={serialTerminalViewMode}
+      serialTxMode={serialTxMode}
+      serialTxInput={serialTxInput}
+      serialAppendNewline={serialAppendNewline}
+      t={t as I18nDict}
+      onToggleLogs={() => setShowLogs(!showLogs)}
+      onLogTabChange={setLogTab}
+      onAutoScrollLogsChange={setAutoScrollLogs}
+      onShowVerboseLogsChange={setShowVerboseLogs}
+      onTerminalSend={handleTerminalSend}
+      onTerminalClear={() => setSerialTerminalLines([])}
+      onTerminalCopy={copySerialTerminal}
+      onTerminalSave={saveSerialTerminal}
+      onTerminalPausedChange={setSerialTerminalPaused}
+      onTerminalAutoScrollChange={setSerialTerminalAutoScroll}
+      onTerminalShowTimestampChange={setSerialShowTimestamp}
+      onTerminalViewModeChange={setSerialTerminalViewMode}
+      onTerminalTxModeChange={setSerialTxMode}
+      onTerminalTxInputChange={setSerialTxInput}
+      onTerminalAppendNewlineChange={setSerialAppendNewline}
+    />
+  );
 
   return (
     <div className="app-shell">
-      <header className="topbar" onDoubleClick={(e) => {
-        const target = e.target as HTMLElement;
-        if (target.closest("button") || target.closest("input") || target.closest("select") || target.closest("textarea") || target.closest(".menu-bar") || target.closest(".window-controls")) return;
-        handleWindowMaximize();
-      }}>
-        <div className="brand" data-tauri-drag-region>
-          <img className="app-title-icon" src="/icon.png" alt="" aria-hidden="true" draggable={false} />
-          <span className="brand-title">OctoLink</span>
-          <span className="brand-subtitle">Embedded Debugging Bridge</span>
-        </div>
-
-        <nav className="menu-bar">
-          <div className="menu-root">
-            <button className={`menu-button${activeMenu === "file" ? " active" : ""}`} onClick={(e) => toggleMenu("file", e)}>{t.file}</button>
-            {activeMenu === "file" && (
-              <div className="menu-dropdown" onClick={(e) => e.stopPropagation()}>
-                <div className="menu-dropdown-label">{t.workspaceLabel||"Workspace"}</div>
-                <button className="menu-dropdown-item" onClick={() => { newWorkspace(); setActiveMenu(null); }}>{t.newWorkspace||"New Workspace"}</button>
-                <button className="menu-dropdown-item" onClick={() => { openWorkspace(); setActiveMenu(null); }}>{t.openWorkspace||"Open Workspace..."}</button>
-                <button className="menu-dropdown-item" onClick={() => { saveWorkspace(); setActiveMenu(null); }}>{t.saveWorkspace||"Save Workspace"}{workspaceDirty ? " *" : ""}<span className="menu-shortcut">Ctrl+S</span></button>
-                <button className="menu-dropdown-item" onClick={() => { saveWorkspaceAs(); setActiveMenu(null); }}>{t.saveWorkspaceAs||"Save As..."}<span className="menu-shortcut">Ctrl+Shift+S</span></button>
-                <button className="menu-dropdown-item" onClick={() => { openRenameWorkspaceDialog(); setActiveMenu(null); }}>{t.renameWorkspace||"Rename Workspace..."}</button>
-                <div className="menu-dropdown-divider" />
-                <div className="menu-dropdown-label">{t.dashboardOnly||"Dashboard Only"}</div>
-                <button className="menu-dropdown-item" onClick={() => { openDashboard(); setActiveMenu(null); }}>{t.importDashboardOnly||"Import Dashboard Only..."}</button>
-                <button className="menu-dropdown-item" onClick={() => { saveDashboardAs(); setActiveMenu(null); }}>{t.exportDashboardOnly||"Export Dashboard Only..."}</button>
-                <div className="menu-dropdown-divider" />
-                <button className="menu-dropdown-item" onClick={() => exportWatchDataCsv()}>{t.exportWatchDataCsv}</button>
-                {recentWorkspaces.length > 0 && <div className="menu-dropdown-divider" />}
-                {recentWorkspaces.length > 0 && <div className="menu-dropdown-label">{t.recentWorkspaces||"Recent Workspaces"}</div>}
-                {recentWorkspaces.slice(0,5).map((rw) => (
-                  <button key={rw.path} className="menu-dropdown-item" onClick={() => { setActiveMenu(null); openWorkspace(); }} title={rw.path}>{rw.name}</button>
-                ))}
-                <div className="menu-dropdown-divider" />
-                <div className="menu-dropdown-hint" style={{fontSize:11,color:"var(--muted)",padding:"4px 12px"}}>{t.workspacePrimaryHint}</div>
-              </div>
-            )}
-          </div>
-          <div className="menu-root">
-            <button className={`menu-button${activeMenu === "view" ? " active" : ""}`} onClick={(e) => toggleMenu("view", e)}>{t.view}</button>
-            {activeMenu === "view" && (
-              <div className="menu-dropdown" onClick={(e) => e.stopPropagation()}>
-                <button className="menu-dropdown-item" onClick={() => { setDashboardMode("classic"); setActiveMenu(null); }}>{language === "zh" ? "经典工作台" : "Classic Workspace"}</button>
-                <button className="menu-dropdown-item" onClick={() => { setDashboardMode("dashboard"); setActiveMenu(null); }}>{t.dashboardCanvas}</button>
-                <button className="menu-dropdown-item" onClick={() => { setActiveLeftTab("widgets"); setActiveMenu(null); }}>{t.widgetPalette}</button>
-                <div className="menu-dropdown-divider" />
-                <button className="menu-dropdown-item" onClick={() => { setShowLogs((v) => !v); setActiveMenu(null); }}>{t.toggleConsole}</button>
-                <button className="menu-dropdown-item" onClick={() => { setLogTab("gdb"); setShowLogs(true); setActiveMenu(null); }}>GDB Console</button>
-                <button className="menu-dropdown-item" onClick={() => { setLogTab("openocd"); setShowLogs(true); setActiveMenu(null); }}>OpenOCD Console</button>
-                <button className="menu-dropdown-item" onClick={() => { setLogTab("serial"); setShowLogs(true); setActiveMenu(null); }}>Serial Console</button>
-                <div className="menu-dropdown-divider" />
-                <button className="menu-dropdown-item" onClick={() => { resetWorkspaceLayout(); setActiveMenu(null); }}>{t.resetLayout}</button>
-                <div className="menu-dropdown-label">{t.layoutPreset}</div>
-                {Object.entries(LAYOUT_PRESETS).map(([key]) => (
-                  <button key={key} className="menu-dropdown-item" onClick={() => { applyLayoutPreset(key as LayoutPreset); setActiveMenu(null); }}>
-                    {t[key as keyof typeof t] || key}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-          <div className="menu-root">
-            <button className={`menu-button${activeMenu === "variables" ? " active" : ""}`} onClick={(e) => toggleMenu("variables", e)}>{language === "zh" ? "选择变量" : "Variables"}</button>
-            {activeMenu === "variables" && (
-              <div className="menu-dropdown" onClick={(e) => e.stopPropagation()}>
-                <button className="menu-dropdown-item" onClick={() => { setVariablePickerOpen(true); setActiveMenu(null); if (variableTree.length === 0 && gdbStatus.running) loadGlobalVariables(); }}>{t.variablePicker}</button>
-                <button className="menu-dropdown-item" onClick={() => { setSymbolBrowserOpen(true); setActiveMenu(null); if (symbols.length === 0) loadElfSymbols(); }}>{t.symbolBrowser}</button>
-                <div className="menu-dropdown-divider" />
-                <button className="menu-dropdown-item" onClick={() => { startWatchPolling(); setActiveMenu(null); }}>{t.startWatch}</button>
-                <button className="menu-dropdown-item" onClick={() => { stopWatchPolling(); setActiveMenu(null); }}>{t.stopWatch}</button>
-                <button className="menu-dropdown-item" onClick={() => { clearWatch(); setActiveMenu(null); }}>{language === "zh" ? "清空监视" : "Clear Watch"}</button>
-              </div>
-            )}
-          </div>
-          <div className="menu-root">
-            <button className={`menu-button${activeMenu === "tools" ? " active" : ""}`} onClick={(e) => toggleMenu("tools", e)}>{language === "zh" ? "工具" : "Tools"}</button>
-            {activeMenu === "tools" && (
-              <div className="menu-dropdown" onClick={(e) => e.stopPropagation()}>
-                <button className="menu-dropdown-item" onClick={() => { setCommandPaletteOpen(true); setActiveMenu(null); }}>{t.commandPalette}<span className="menu-shortcut">Ctrl+K</span></button>
-                <div className="menu-dropdown-divider" />
-                <button className="menu-dropdown-item" onClick={() => { setDebugSnapshotOpen(true); setActiveMenu(null); }}>{t.debugSnapshot}</button>
-                <button className="menu-dropdown-item" onClick={() => { setAgentBridgeOpen(true); setActiveMenu(null); }}>{t.agentBridge}</button>
-                <button className="menu-dropdown-item" onClick={() => { setDevToolsOpen(true); setActiveMenu(null); }}>{t.toggleDevTools}</button>
-                <div className="menu-dropdown-divider" />
-                <button className="menu-dropdown-item" onClick={() => exportWatchDataCsv()}>{t.exportWatchDataCsv}</button>
-              </div>
-            )}
-          </div>
-          <div className="menu-root">
-            <button className="menu-button" onClick={(e) => { e.stopPropagation(); setSettingsOpen(true); }}>{t.settings}</button>
-          </div>
-        </nav>
-
-        <div className="topbar-drag-spacer" data-tauri-drag-region />
-
-        <div className="profile-display">
-          <span className="profile-name workspace-title-chip" onClick={openRenameWorkspaceDialog} title={currentWorkspacePath || workspaceName}>
-            <span className="workspace-title-prefix">{t.workspaceTitlePrefix}:</span>
-            <span className="workspace-title-name">{workspaceName || "Untitled Workspace"}</span>
-            {workspaceDirty && <span className="workspace-title-dirty"> *</span>}
-            <span className="profile-edit-icon">&#9998;</span>
-          </span>
-        </div>
-
-        <div className="top-status">
-          <span><span className={ocdOk ? "badge badge-ok" : ocdStatus.running ? "badge badge-stale" : "badge badge-neutral"}>
-            {t.openocd}: {ocdOk ? "Ready" : ocdStatus.running ? "Starting" : "Stopped"}
-          </span></span>
-          <span><span className={gdbOk ? "badge badge-ok" : gdbStatus.running ? "badge badge-stale" : "badge badge-neutral"}>
-            {t.gdb}: {gdbOk ? "Connected" : gdbStatus.running ? "Running" : "Stopped"}
-          </span></span>
-          <span><span className={ocdOk ? "debug-status-chip ready" : ocdStatus.running ? "debug-status-chip warning" : "debug-status-chip stopped"}>{t.openocd}: {ocdOk ? "Ready" : ocdStatus.running ? "Starting" : "Stopped"}</span></span>
-          <span><span className={gdbOk ? "debug-status-chip ready" : gdbStatus.running ? "debug-status-chip warning" : "debug-status-chip stopped"}>{t.gdb}: {gdbOk ? "Connected" : gdbStatus.running ? "Running" : "Stopped"}</span></span>
-          <span><span className={gdbStatus.target_state === "running" ? "debug-status-chip ready" : "debug-status-chip stopped"}>{t.target}: {gdbStatus.target_state === "running" ? t.running : t.stopped}</span></span>
-          {watchRunning ? (
-            <span className="debug-status-chip ready">Watch: {watchInterval}ms · S#{watchSessionId}</span>
-          ) : (
-            <span className="debug-status-chip stopped">{t.watchStopped}</span>
-          )}
-        </div>
-
-        <div className="window-controls">
-          <button
-            className="window-control-button" type="button" title="Minimize" aria-label="Minimize"
-            onPointerDown={stopWindowButtonEvent} onMouseDown={stopWindowButtonEvent} onDoubleClick={stopWindowButtonEvent}
-            onClick={stopWindowButtonEvent}
-            onPointerUp={(e) => { stopWindowButtonEvent(e); void handleWindowMinimize(); }}
-          >─</button>
-          <button
-            className="window-control-button" type="button" title="Maximize / Restore" aria-label="Maximize / Restore"
-            onPointerDown={stopWindowButtonEvent} onMouseDown={stopWindowButtonEvent} onDoubleClick={stopWindowButtonEvent}
-            onClick={stopWindowButtonEvent}
-            onPointerUp={(e) => { stopWindowButtonEvent(e); void handleWindowMaximize(); }}
-          >□</button>
-          <button
-            className="window-control-button window-control-close" type="button" title="Close" aria-label="Close"
-            onPointerDown={stopWindowButtonEvent} onMouseDown={stopWindowButtonEvent} onDoubleClick={stopWindowButtonEvent}
-            onClick={stopWindowButtonEvent}
-            onPointerUp={(e) => { stopWindowButtonEvent(e); void handleWindowClose(); }}
-          >×</button>
-        </div>
-      </header>
+      <TopBarHost
+        activeMenu={activeMenu}
+        onToggleMenu={toggleMenu}
+        onSetActiveMenu={setActiveMenu}
+        language={language}
+        t={t}
+        workspaceName={workspaceName}
+        workspaceDirty={workspaceDirty}
+        currentWorkspacePath={currentWorkspacePath}
+        ocdOk={ocdOk}
+        ocdStatus={ocdStatus}
+        gdbOk={gdbOk}
+        gdbStatus={gdbStatus}
+        watchRunning={watchRunning}
+        watchInterval={watchInterval}
+        watchSessionId={watchSessionId}
+        onWindowMinimize={handleWindowMinimize}
+        onWindowMaximize={handleWindowMaximize}
+        onWindowClose={handleWindowClose}
+        onStopWindowButtonEvent={stopWindowButtonEvent}
+        onOpenRenameWorkspaceDialog={openRenameWorkspaceDialog}
+        onNewWorkspace={newWorkspace}
+        onOpenWorkspace={openWorkspace}
+        onOpenRecentWorkspace={openRecentWorkspace}
+        onSaveWorkspace={saveWorkspace}
+        onSaveWorkspaceAs={saveWorkspaceAs}
+        onOpenDashboard={openDashboard}
+        onSaveDashboardAs={saveDashboardAs}
+        onExportWatchDataCsv={() => exportWatchDataCsv()}
+        recentWorkspaces={recentWorkspaces}
+        onSetDashboardMode={setDashboardMode}
+        onSetActiveLeftTab={setActiveLeftTab}
+        onToggleLogs={() => setShowLogs((v) => !v)}
+        onShowLogs={() => setShowLogs(true)}
+        onSetLogTab={setLogTab}
+        onResetWorkspaceLayout={resetWorkspaceLayout}
+        onApplyLayoutPreset={applyLayoutPreset}
+        layoutPresets={LAYOUT_PRESETS}
+        onOpenVariablePicker={() => { setVariablePickerOpen(true); if (variableTree.length === 0 && gdbStatus.running) loadGlobalVariables(); }}
+        onOpenSymbolBrowser={() => { setSymbolBrowserOpen(true); if (symbols.length === 0) loadElfSymbols(); }}
+        onStartWatch={startWatchPolling}
+        onStopWatch={stopWatchPolling}
+        onClearWatch={clearWatch}
+        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+        onOpenDebugSnapshot={() => setDebugSnapshotOpen(true)}
+        onOpenAgentBridge={() => setAgentBridgeOpen(true)}
+        onOpenDevTools={() => setDevToolsOpen(true)}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
 
       {/* ── Watch Quick Controls ──────────────────────────────────── */}
-      <div className="watch-quickbar">
-        <div className="watch-quickbar-left">
-          <span className="watch-quickbar-title">{t.watchVariables || "Watch"}</span>
-          <span className={`watch-status-pill ${watchRunning ? "running" : "stopped"}`}>
-            {watchRunning ? t.running : t.watchStopped}
-          </span>
-          <span className="watch-quickbar-stat">
-            {watchVars.filter(v => v.enabled).length}/{watchVars.length}
-          </span>
-        </div>
-        <div className="watch-quickbar-actions">
-          <input className="watch-quick-add-input" value={watchInput} onChange={(e) => setWatchInput(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter") addWatch(); }}
-            placeholder={language === "zh" ? "添加监视表达式..." : "Add watch expression..."} />
-          <select className="watch-quick-type-select" value={valueType} onChange={(e) => setValueType(e.target.value as WatchVariable["value_type"] | "auto")}>
-            <option value="auto">auto</option><option value="float">float</option><option value="u32">u32</option><option value="i32">i32</option>
-            <option value="u16">u16</option><option value="i16">i16</option><option value="u8">u8</option><option value="i8">i8</option><option value="raw">raw</option>
-          </select>
-          <button onClick={addWatch} disabled={!watchInput.trim()}>{t.addWatch}</button>
-          <button className="btn-accent" onClick={startWatchPolling} disabled={watchRunning || watchVars.length === 0}>{t.startWatch}</button>
-          <button onClick={stopWatchPolling} disabled={!watchRunning}>{t.stopWatch}</button>
-          <button onClick={clearWatch} disabled={watchVars.length === 0}>{language === "zh" ? "清空监视" : "Clear Watch"}</button>
-          <label className="watch-quick-interval">
-            {t.interval}
-            <input type="number" value={watchInterval} onChange={(e) => setWatchInterval(Number(e.target.value) || 500)} min={50} max={10000} />
-          </label>
-        </div>
-      </div>
+      <WatchQuickBar
+        language={language}
+        t={t as Record<string, string>}
+        watchRunning={watchRunning}
+        watchVars={watchVars}
+        watchInput={watchInput}
+        valueType={valueType}
+        watchInterval={watchInterval}
+        onWatchInputChange={setWatchInput}
+        onValueTypeChange={setValueType}
+        onWatchIntervalChange={setWatchInterval}
+        onAddWatch={addWatch}
+        onStartWatch={startWatchPolling}
+        onStopWatch={stopWatchPolling}
+        onClearWatch={clearWatch}
+      />
 
       {profileMessage && (
         <div className={`profile-toast profile-toast-${profileMessage.type}`}>
@@ -6381,1227 +847,553 @@ function App() {
         </div>
       )}
 
-      <div className="workbench" style={{ gridTemplateColumns: workbenchGridColumns, gridTemplateRows: workbenchGridRows }}>
+      <div className="workbench" style={{ gridTemplateColumns: `56px ${workspaceLayout.leftWidth}px 6px minmax(0, 1fr) 6px ${workspaceLayout.rightWidth}px` }}>
 
         {/* ════════════ LEFT TAB RAIL ════════════ */}
-        <div className="left-tab-rail" style={{ gridColumn: "1", gridRow: "1 / 4" }}>
-          {([
-            { id: "device" as LeftWorkbenchTab, icon: "🔌", label: language === "zh" ? "设备" : "Device", shortcut: "Ctrl+1" },
-            { id: "variables" as LeftWorkbenchTab, icon: "𝑥", label: language === "zh" ? "变量" : "Variables", shortcut: "Ctrl+2" },
-            { id: "watch" as LeftWorkbenchTab, icon: "👁", label: language === "zh" ? "监视" : "Watch", shortcut: "Ctrl+3" },
-            { id: "widgets" as LeftWorkbenchTab, icon: "▦", label: language === "zh" ? "组件" : "Widgets", shortcut: "Ctrl+4" },
-            { id: "stream" as LeftWorkbenchTab, icon: "⇄", label: language === "zh" ? "串口" : "Stream", shortcut: "Ctrl+5" },
-          ]).map(tab => (
-            <button key={tab.id} className={`left-tab-button${activeLeftTab === tab.id ? " active" : ""}`}
-              onClick={() => setActiveLeftTab(tab.id)}
-              title={`${tab.label} (${formatShortcut(tab.shortcut)})`}>
-              <span className="left-tab-icon">{tab.icon}</span>
-            </button>
-          ))}
-          <div style={{flex:1}} />
-          {/* Panel recovery buttons (no activeSide — it's fixed) */}
-          {(["watch","console","inspector","dataSources"] as DockPanelId[]).map(pid => {
-            const p = dockPanels[pid];
-            if (p.visible) return null;
-            const icons: Record<DockPanelId, string> = { watch: "👁", console: "⌨", inspector: "🔍", dataSources: "📊" };
-            return (
-              <button key={pid} className="left-tab-button" onClick={() => showPanel(pid)}
-                title={`${language === "zh" ? "恢复" : "Restore"} ${p.title}`}>
-                <span className="left-tab-icon" style={{fontSize:"0.9em",opacity:0.6}}>{icons[pid]}</span>
-              </button>
-            );
-          })}
-        </div>
+        <LeftTabRail activeLeftTab={activeLeftTab} onTabChange={setActiveLeftTab} language={language} />
 
-        {/* ════════════ FIXED LEFT SIDEBAR ════════════ */}
-        <aside className="fixed-left-sidebar" style={{ gridColumn: "2", gridRow: "1 / 4" }} data-testid="fixed-left-sidebar">
-          <div className="fixed-left-sidebar-header">
-            <span>{({device:t.deviceTab,variables:language==="zh"?"变量":"Variables",watch:language==="zh"?"监视":"Watch",widgets:t.widgetsTab,stream:t.streamTab})[activeLeftTab] || t.deviceTab}</span>
-          </div>
-          {renderActiveSideContent()}
-        </aside>
+        {/* ════════════ ACTIVE SIDE PANEL ════════════ */}
+        <SidePanelContent
+          activeLeftTab={activeLeftTab}
+          language={language}
+          t={t as I18nDict}
+          device={{
+            elfPath,
+            onElfPathChange: setElfPath,
+            deviceProfile,
+            deviceProfiles: DEVICE_PROFILES,
+            onDeviceProfileSelect: handleDeviceProfileSelect,
+            ocdStatus,
+            gdbStatus,
+            isDeviceConnected,
+            connectLoading,
+            connectStep,
+            connectError,
+            disconnectLoading,
+            ocdMode,
+            ocdCfgFile,
+            onOcdCfgFileChange: setOcdCfgFile,
+            interfaceCfg,
+            targetCfg,
+            adapterSpeed,
+            ocdLoading,
+            ocdError,
+            gdbLoading,
+            gdbError,
+            onPickFile: pickFile,
+            onPreviewCommand: previewCommand,
+            onConnectToDevice: connectToDevice,
+            onDisconnectDevice: disconnectDevice,
+            onStartOpenOcd: startOpenOcd,
+            onStopOpenOcd: stopOpenOcd,
+            onKillAllOpenOcd: killAllOpenOcd,
+            onStartGdb: startGdb,
+            onStopGdb: stopGdb,
+            onConnectToOpenOcd: connectToOpenOcd,
+            onContinueTarget: continueTarget,
+            onInterruptTarget: interruptTarget,
+            onResetHaltTarget: resetHaltTarget,
+            onResetRunTarget: resetRunTarget,
+          }}
+          watch={{
+            watchInput,
+            onWatchInputChange: setWatchInput,
+            valueType,
+            onValueTypeChange: setValueType,
+            onAddWatch: addWatch,
+            watchVars,
+            recentWatchExpressions,
+            symbols,
+            onLoadElfSymbols: loadElfSymbols,
+            onSetSymbolBrowserOpen: setSymbolBrowserOpen,
+            onBeginExpressionPointerDrag: beginExpressionPointerDrag,
+            onMakeExpressionDragPayload: makeExpressionDragPayload,
+            onInferValueType: inferValueTypeFromExpression,
+            watchMode,
+            onWatchModeChange: setWatchMode,
+            runBeforeHaltMs,
+            onRunBeforeHaltMsChange: setRunBeforeHaltMs,
+            watchRunning,
+            onStartWatch: startWatchPolling,
+            onStopWatch: stopWatchPolling,
+            onClearWatch: clearWatch,
+            gdbConnectedToTarget: gdbStatus.connected_to_target,
+            watchInterval,
+            onWatchIntervalChange: setWatchInterval,
+            watchPollInfo,
+            lastPollStatus,
+            lastPollElapsed,
+            skippedPolls,
+            watchError,
+            selectedWatchId,
+            watchHistoryRef,
+            chartWindowSec,
+            getPlotConfigForVar,
+            onUpdatePlotChannelConfig: updatePlotChannelConfig,
+            onResetPlotChannelConfig: resetPlotChannelConfig,
+          }}
+          variables={{
+            recentAddedExpressions,
+            onOpenVariablePicker: () => { setVariablePickerOpen(true); if (variableTree.length === 0 && gdbStatus.running) loadGlobalVariables(); },
+            onOpenSymbolBrowser: () => { setSymbolBrowserOpen(true); if (symbols.length === 0) loadElfSymbols(); },
+            onInferValueType: inferValueTypeFromExpression,
+            onMakeDragPayload: makeExpressionDragPayload,
+            onAddWatchFromTemplate: (expr, vt) => { setWatchInput(expr); setValueType(vt); addWatch(); },
+          }}
+          widgets={{
+            paletteDrag,
+            onBeginPalettePointerDrag: beginPalettePointerDrag,
+            onAddWidgetAt: addWidgetAt,
+            dashboardMode,
+            onSetDashboardMode: setDashboardMode,
+            currentDashboardPath,
+            dashboardDirty,
+            dashboardCanvas,
+            selectedWidgetId,
+          }}
+          stream={{
+            serialPortName,
+            onSerialPortNameChange: setSerialPortName,
+            serialBaudRate,
+            onSerialBaudRateChange: setSerialBaudRate,
+            serialDataBits,
+            onDataBitsChange: setSerialDataBits,
+            serialParity,
+            onParityChange: setSerialParity,
+            serialStopBits,
+            onStopBitsChange: setSerialStopBits,
+            serialFlowControl,
+            onFlowControlChange: setSerialFlowControl,
+            serialDecoderMode,
+            onDecoderModeChange: (m) => { setSerialDecoderMode(m); if (m === "raw") { setLogTab("serial"); setShowLogs(true); } },
+            serialStatus,
+            serialPorts,
+            streamVariables,
+            decoderMetrics: decoderMetricsRef.current,
+            onRefreshSerialPorts: async () => { const ports = await refreshSerialPorts(); setSerialPorts(ports); if (ports.length > 0 && !serialPortName) setSerialPortName(ports[0].portName); },
+            onOpenSerial: openSerial,
+            onCloseSerial: closeSerial,
+            onClearStreamData: confirmAndClearStreamData,
+            onInjectDemoData: injectDemoSerialData,
+            onOpenSerialConsole: () => { setLogTab("serial"); setShowLogs(true); },
+          }}
+          tools={{
+            onOpenDebugSnapshot: () => setDebugSnapshotOpen(true),
+            onOpenAgentBridge: () => setAgentBridgeOpen(true),
+            onOpenDevTools: () => setDevToolsOpen(true),
+            onOpenCommandPalette: () => setCommandPaletteOpen(true),
+            onExportCsv: () => exportWatchDataCsv(),
+          }}
+          agent={{
+            enabled: agentBridgeEnabled,
+            onEnabledChange: setAgentBridgeEnabled,
+            snapshotPath: agentSnapshotPath,
+            onSnapshotPathChange: setAgentSnapshotPath,
+            snapshotIntervalMs: agentSnapshotIntervalMs,
+            onSnapshotIntervalMsChange: setAgentSnapshotIntervalMs,
+            lastWriteMs: agentLastWriteMs,
+            error: agentBridgeError,
+            onOpenModal: () => setAgentBridgeOpen(true),
+            onWriteOnce: writeAgentSnapshot,
+            onCopyJson: () => {
+              const s = buildAgentSnapshot();
+              navigator.clipboard.writeText(JSON.stringify(s, null, 2));
+              setProfileMessage({ type: "success", text: t.copied });
+            },
+            onCopyAgentPrompt: () => {
+              const s = buildAgentSnapshot();
+              const p = buildAgentPromptFromSnapshot(s);
+              navigator.clipboard.writeText(p);
+              setProfileMessage({ type: "success", text: t.agentPromptCopied });
+            },
+          }}
+        />
+
+        {/* Resizer: side panel | main */}
+        <div className="workspace-resizer vertical" onPointerDown={handleWsResizerDown("left")} />
 
         {/* ═══════════════════ CENTER STAGE ═══════════════════ */}
-        <main className="center-stage" style={{ gridColumn: "3", gridRow: "1", minWidth: 0, minHeight: 0 }}>
+        <main className="center-stage" style={{ gridTemplateRows: `minmax(0, 1fr) 6px ${showLogs ? Math.max(120, workspaceLayout.consoleHeight) : 38}px` }}>
 
           {dashboardMode === "dashboard" ? (<>
-            <div className="dashboard-canvas">
-              <div className="dashboard-canvas-header">
-                <h2>{t.dashboardCanvas}</h2>
-                <span style={{fontSize:"0.75em",color:"var(--muted)"}}>{dashboardCanvas.widgets.length} widgets</span>
-              </div>
-              <div className="dashboard-canvas-grid" ref={dashboardGridRef} style={{ gridAutoRows: dashboardCanvas.layout.rowHeight }}
-                onPointerDown={beginCanvasMarquee}
-                onContextMenu={onCanvasContext}
-                onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = "copy"; }}
-                onDrop={(e) => { e.preventDefault(); e.stopPropagation(); const rawWidget = e.dataTransfer.getData("application/octolink-widget-type") || e.dataTransfer.getData("text/plain"); const type = WIDGET_CATALOG.some(c => c.type === rawWidget) ? rawWidget as DashboardWidgetType : null; if (type) { const pos = clientPointToGrid(e.clientX, e.clientY, type); addWidgetAt(type, pos); return; } const rawExpr = e.dataTransfer.getData("application/octolink-expression"); if (rawExpr) { handleCanvasExpressionDrop(e); } }}
-              >
-                {paletteDropPreview && (
-                  <div className="dashboard-drop-preview" style={{ gridColumn: `${paletteDropPreview.x + 1} / span ${paletteDropPreview.w}`, gridRow: `${paletteDropPreview.y + 1} / span ${paletteDropPreview.h}` }} />
-                )}
-                {dashboardCanvas.widgets.map((widget) => (
-                  <div key={widget.id}
-                    data-dashboard-widget-id={widget.id}
-                    className={`dashboard-widget${isPrimaryWidget(widget.id) ? " primary-selected" : ""}${isWidgetSelected(widget.id) && !isPrimaryWidget(widget.id) ? " multi-selected" : ""}${draggingWidgetId === widget.id ? " dragging" : ""}${bindingDropTargetId === widget.id ? " binding-drop-target" : ""}`}
-                    style={{ gridColumn: `${widget.layout.x + 1} / span ${widget.layout.w}`, gridRow: `${widget.layout.y + 1} / span ${widget.layout.h}` }}
-                    onClick={(e) => { e.stopPropagation(); if (e.ctrlKey || e.metaKey) toggleWidgetSelection(widget.id); else setSingleWidgetSelection(widget.id); }}
-                    onContextMenu={(e) => onDashboardWidgetContext(e, widget.id)}
-                    onDragOver={(e) => handleWidgetExpressionDragOver(e, widget.id)}
-                    onDragLeave={() => setBindingDropTargetId(null)}
-                    onDrop={(e) => handleWidgetExpressionDrop(e, widget.id)}
-                  >
-                    <div className="dashboard-widget-header" onPointerDown={(e) => beginWidgetMove(e, widget)}>
-                      <span className="dashboard-widget-title">{widget.title}</span>
-                      {(() => { const s = getWidgetBindingSummary(widget, dashboardRuntimeVars); return <span className={`widget-binding-status ${s.status}`} title={s.label}>{s.label}</span>; })()}
-                      <span className="dashboard-widget-type-badge">{widget.type}</span>
-                    </div>
-                    <div className="dashboard-widget-body">
-                      {renderDashboardWidget(widget, dashboardRuntimeVars, dashboardRuntimeHistoryRef, dashboardRuntimeVisibleIds, dashboardRuntimePlotConfig, chartWindowSec, chartVersion + _streamDataVersion, autoScaleY, chartYZoom, plotYScaleMode, plotXMode, plotXZoom, selectedWatchId, language, sessionMarkers, (wid, patch) => {
-                        setDashboardCanvas(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: prev.widgets.map(w => w.id === wid ? { ...w, config: { ...w.config, ...patch } } : w) }));
-                        setWorkspaceDirty(true);
-                      }, selectedWidgetId === widget.id || selectedWidgetIds.includes(widget.id))}
-                    </div>
-                    <div className="dashboard-widget-resize-handle" onPointerDown={(e) => beginWidgetResize(e, widget)} />
-                  </div>
-                ))}
-                {dashboardCanvas.widgets.length === 0 && (
-                  <div style={{ gridColumn: "1 / -1", padding: 40, textAlign: "center", color: "var(--muted)" }}>{t.noWidgetData}</div>
-                )}
-                {/* Marquee overlay */}
-                {marqueeSelection?.active && (() => { const r = { left: Math.min(marqueeSelection.startX, marqueeSelection.currentX), top: Math.min(marqueeSelection.startY, marqueeSelection.currentY), width: Math.abs(marqueeSelection.currentX - marqueeSelection.startX), height: Math.abs(marqueeSelection.currentY - marqueeSelection.startY) }; return <div className="dashboard-marquee" style={{ left: r.left, top: r.top, width: r.width, height: r.height }} />; })()}
-              </div>
-            </div>
+            <DashboardCanvasPanel
+              dashboardCanvas={dashboardCanvas}
+              dashboardGridRef={dashboardGridRef}
+              paletteDropPreview={paletteDropPreview}
+              draggingWidgetId={draggingWidgetId}
+              bindingDropTargetId={bindingDropTargetId}
+              marqueeSelection={marqueeSelection}
+              t={t}
+              language={language}
+              selectedWatchId={selectedWatchId}
+              chartWindowSec={chartWindowSec}
+              chartVersion={chartVersion}
+              streamDataVersion={_streamDataVersion}
+              autoScaleY={autoScaleY}
+              chartYZoom={chartYZoom}
+              plotYScaleMode={plotYScaleMode}
+              plotXMode={plotXMode}
+              plotXZoom={plotXZoom}
+              sessionMarkers={sessionMarkers}
+              dashboardRuntimeVars={dashboardRuntimeVars}
+              dashboardRuntimeHistoryRef={dashboardRuntimeHistoryRef}
+              dashboardRuntimeVisibleIds={dashboardRuntimeVisibleIds}
+              dashboardRuntimePlotConfig={dashboardRuntimePlotConfig}
+              isPrimaryWidget={isPrimaryWidget}
+              isWidgetSelected={isWidgetSelected}
+              getWidgetBindingSummary={getWidgetBindingSummary}
+              beginCanvasMarquee={beginCanvasMarquee}
+              onCanvasContext={onCanvasContext}
+              handleWidgetExpressionDragOver={handleWidgetExpressionDragOver}
+              handleWidgetExpressionDrop={handleWidgetExpressionDrop}
+              handleCanvasExpressionDrop={handleCanvasExpressionDrop}
+              clientPointToGrid={clientPointToGrid}
+              addWidgetAt={addWidgetAt}
+              beginWidgetMove={beginWidgetMove}
+              beginWidgetResize={beginWidgetResize}
+              setSingleWidgetSelection={setSingleWidgetSelection}
+              toggleWidgetSelection={toggleWidgetSelection}
+              setBindingDropTargetId={setBindingDropTargetId}
+              onDashboardWidgetContext={onDashboardWidgetContext}
+              onWidgetConfigPatch={(wid, patch) => {
+                setDashboardCanvas(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: prev.widgets.map(w => w.id === wid ? { ...w, config: { ...w.config, ...patch } } : w) }));
+                setWorkspaceDirty(true);
+              }}
+            />
+          {consolePanel}
           </>) : (<>
           {/* ── Live Plot ──────────────────────────────────────── */}
-          <section className="plot-panel">
-            <div className="panel-header">
-              <div>
-                <h2>{t.livePlot}</h2>
-                <p>{watchMode === "gdb_display_poll" ? "GDB Display Poll" : watchMode}</p>
-              </div>
-              <div className="plot-actions">
-                {/* Source mode selector */}
-                <label className="watch-interval-label">
-                  <span>{language === "zh" ? "数据源" : "Source"}</span>
-                  <select className="plot-mode-select" value={classicPlotSourceMode} onChange={(e) => { setClassicPlotSourceMode(e.target.value as ClassicPlotSourceMode); setChartVersion((v) => v + 1); }}>
-                    <option value="gdb">GDB Watch</option>
-                    <option value="stream">{language === "zh" ? "串口数据流" : "Serial Stream"}</option>
-                    <option value="mixed">{language === "zh" ? "混合" : "Mixed"}</option>
-                  </select>
-                </label>
-                {/* GDB watch controls */}
-                {classicPlotSourceMode !== "stream" && (
-                  !watchRunning ? (
-                    <button onClick={startWatchPolling} disabled={watchVars.length === 0 || !gdbStatus.connected_to_target} className="btn-sm btn-accent">
-                      {t.startWatch}
-                    </button>
-                  ) : (
-                    <button onClick={stopWatchPolling} className="btn-sm btn-danger">{t.stopWatch}</button>
-                  )
-                )}
-                {/* Serial stream controls */}
-                {classicPlotSourceMode !== "gdb" && (
-                  serialStatus.open ? (
-                    <span className="badge badge-ok" style={{fontSize:"0.72em",padding:"2px 8px"}}>Serial Live</span>
-                  ) : (
-                    <button onClick={openSerial} className="btn-sm btn-accent">{language === "zh" ? "打开串口" : "Open Serial"}</button>
-                  )
-                )}
-                <button onClick={clearChartHistory} className="btn-sm btn-secondary">{t.clearHistory}</button>
-                <button onClick={() => exportWatchDataCsv("wide")} className="btn-sm btn-secondary">{t.exportCsvWide}</button>
-                <button onClick={() => exportWatchDataCsv("long")} className="btn-sm btn-secondary">{t.exportCsvLong}</button>
-              </div>
-            </div>
+          <ClassicPlotPanel
+            language={language}
+            t={t as Record<string, string>}
+            classicPlotSourceMode={classicPlotSourceMode}
+            onClassicPlotSourceModeChange={(mode) => { setClassicPlotSourceMode(mode); setChartVersion((v) => v + 1); }}
+            watchRunning={watchRunning}
+            watchVars={watchVars}
+            gdbConnectedToTarget={gdbStatus.connected_to_target}
+            onStartWatch={startWatchPolling}
+            onStopWatch={stopWatchPolling}
+            serialStatus={serialStatus}
+            onOpenSerial={openSerial}
+            onClearChartHistory={clearChartHistory}
+            onExportCsvWide={() => exportWatchDataCsv("wide")}
+            onExportCsvLong={() => exportWatchDataCsv("long")}
+            chartWindowSec={chartWindowSec}
+            onChartWindowSecChange={setChartWindowSec}
+            plotXMode={plotXMode}
+            onPlotXModeChange={(mode) => { setPlotXMode(mode); setChartVersion((v) => v + 1); }}
+            autoScaleY={autoScaleY}
+            onAutoScaleYChange={setAutoScaleY}
+            plotYScaleMode={plotYScaleMode}
+            onPlotYScaleModeChange={setPlotYScaleMode}
+            chartVisibleIds={chartVisibleIds}
+            onChartVisibleIdsChange={setChartVisibleIds}
+            chartVersion={chartVersion}
+            onChartVersionChange={setChartVersion}
+            cursorPhase={cursorPhase}
+            onCursorPhaseChange={setCursorPhase}
+            cursorA={cursorA}
+            onCursorAChange={setCursorA}
+            cursorB={cursorB}
+            onCursorBChange={setCursorB}
+            freezeViewport={freezeViewport}
+            onFreezeViewportChange={setFreezeViewport}
+            sessionMarkers={sessionMarkers}
+            onAddSessionMarker={addSessionMarker}
+            streamVariables={streamVariables}
+            classicPlotVars={classicPlotVars}
+            classicPlotHistoryRef={classicPlotHistoryRef}
+            classicPlotVisibleIds={classicPlotVisibleIds}
+            classicPlotPlotConfig={classicPlotPlotConfig}
+            chartYZoom={chartYZoom}
+            onChartYZoomChange={setChartYZoom}
+            plotXZoom={plotXZoom}
+            onPlotXZoomChange={setPlotXZoom}
+            plotXPan={plotXPan}
+            onPlotXPanChange={setPlotXPan}
+            selectedWatchId={selectedWatchId}
+            watchMode={watchMode}
+          />
 
-            <div className="plot-toolbar">
-              <label className="watch-interval-label">
-                <span>{t.timeWindow}</span>
-                <input type="number" value={chartWindowSec} min={1} max={300}
-                  onChange={(e) => setChartWindowSec(Math.max(1, Math.min(300, Number(e.target.value) || 10)))}
-                  className="watch-interval-input"
-                  disabled={plotXMode !== "rolling"} />
-                <span>s</span>
-                {plotXMode !== "rolling" && <span style={{ fontSize: "0.72em", color: "var(--muted)", fontStyle: "italic" }}>{t.timeWindowOnlyRolling}</span>}
-              </label>
-              <label className="watch-interval-label">
-                <span>{t.xMode}</span>
-                <select className="plot-mode-select" value={plotXMode} onChange={(e) => { setPlotXMode(e.target.value as PlotXMode); setChartVersion((v) => v + 1); }}>
-                  <option value="auto_fit">{t.autoFit}</option>
-                  <option value="rolling">{t.rollingWindow}</option>
-                  <option value="full_history">{t.fullHistory}</option>
-                </select>
-              </label>
-              <label className="watch-interval-label">
-                <input type="checkbox" checked={autoScaleY} onChange={(e) => setAutoScaleY(e.target.checked)} />
-                <span>{t.autoScaleY}</span>
-              </label>
-              <label className="watch-interval-label">
-                <span>{t.yScaleMode}</span>
-                <select className="plot-mode-select" value={plotYScaleMode} onChange={(e) => setPlotYScaleMode(e.target.value as PlotYScaleMode)}>
-                  <option value="global">{t.globalScale}</option>
-                  <option value="per_channel">{t.perChannelScale}</option>
-                  <option value="stacked">{t.stackedScale}</option>
-                </select>
-              </label>
-              <span className="zoom-hint">{plotXMode === "auto_fit" ? t.autoFitHint : plotXMode === "rolling" ? t.rollingHint : t.fullHistoryHint}</span>
-              <span className="zoom-hint" style={{ marginLeft: 8 }}>{t.plotHint}</span>
-              <span style={{ fontSize: "0.78em", color: "var(--muted)", marginLeft: "auto" }}>
-                {watchVars.filter((v) => chartVisibleIds[v.id] === true).length} / {watchVars.length}
-              </span>
-            </div>
-
-            {/* Marker & PID tools strip */}
-            <div className="plot-marker-strip">
-              <button className="btn-sm btn-secondary" onClick={() => {
-                const label = window.prompt(t.markerLabel || "Marker label");
-                if (label && label.trim()) addSessionMarker(label.trim());
-              }}>{t.addMarker}</button>
-              <button className="btn-sm btn-secondary" onClick={() => addSessionMarker(language === "zh" ? "调参标记" : "PID step")}>PID Mark</button>
-              {/* Cursor measurement */}
-              <button className={`btn-sm ${cursorPhase !== "none" ? "btn-accent" : "btn-secondary"}`}
-                onClick={() => {
-                  if (cursorPhase === "none") { setCursorA(null); setCursorB(null); setCursorPhase("a"); }
-                  else { setCursorA(null); setCursorB(null); setCursorPhase("none"); }
-                }}>
-                {cursorPhase !== "none" ? (language === "zh" ? "取消光标" : "Clear Cursor") : (language === "zh" ? "光标测量" : "Cursor AB")}
-              </button>
-              {cursorA && cursorB && (
-                <span className="marker-chip" style={{fontSize:"0.72em"}}>
-                  dt={((cursorB.t - cursorA.t) / 1000).toFixed(3)}s dy={(cursorB.y - cursorA.y).toFixed(4)}
-                </span>
-              )}
-              {/* Freeze / Follow */}
-              <button className={`btn-sm ${freezeViewport ? "btn-accent" : "btn-secondary"}`}
-                onClick={() => setFreezeViewport(!freezeViewport)}>
-                {freezeViewport ? (language === "zh" ? "解冻跟随" : "Follow") : (language === "zh" ? "冻结视口" : "Freeze")}
-              </button>
-              {/* PID quick view */}
-              <button className="btn-sm btn-secondary" onClick={() => {
-                setPlotYScaleMode("per_channel"); setAutoScaleY(true); setPlotXMode("rolling"); setChartWindowSec(10); setChartVersion((v) => v + 1);
-              }}>PID View</button>
-              {sessionMarkers.length > 0 && (
-                <>
-                  {sessionMarkers.slice(-3).reverse().map((mk) => (
-                    <span key={mk.id} className="marker-chip" title={`${mk.label} @ ${new Date(mk.t).toLocaleTimeString()}`}>
-                      {mk.label}
-                    </span>
-                  ))}
-                  {sessionMarkers.length > 3 && (
-                    <span className="marker-chip-more">+{sessionMarkers.length - 3}</span>
-                  )}
-                </>
-              )}
-            </div>
-
-            <div className="plot-variable-strip">
-              {classicPlotSourceMode !== "stream" && watchVars.map((v) => (
-                <label key={v.id} className="watch-interval-label">
-                  <input
-                    type="checkbox"
-                    checked={chartVisibleIds[v.id] === true}
-                    onChange={(e) => {
-                      setChartVisibleIds((prev) => ({ ...prev, [v.id]: e.target.checked }));
-                      setChartVersion((ver) => ver + 1);
-                    }}
-                  />
-                  <span>{v.expression}</span>
-                </label>
-              ))}
-              {classicPlotSourceMode !== "gdb" && Object.values(streamVariables).map((sv) => (
-                <label key={`stream:${sv.key}`} className="watch-interval-label" style={{opacity: sv.stale ? 0.5 : 1}}>
-                  <input
-                    type="checkbox"
-                    checked={chartVisibleIds[`stream:${sv.key}`] !== false}
-                    onChange={(e) => {
-                      setChartVisibleIds((prev) => ({ ...prev, [`stream:${sv.key}`]: e.target.checked }));
-                      setChartVersion((ver) => ver + 1);
-                    }}
-                  />
-                  <span style={{fontSize:"0.82em"}}>{sv.displayName ?? sv.name}</span>
-                </label>
-              ))}
-              {classicPlotSourceMode !== "stream" && watchVars.length === 0 && classicPlotSourceMode === "gdb" && (
-                <span style={{ color: "var(--muted)", fontSize: "0.78em" }}>{t.noVariablesAdded}</span>
-              )}
-            </div>
-
-            <div className="plot-canvas-wrap" onClick={(e) => {
-              if (cursorPhase === "none") return;
-              const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-              const x = e.clientX - rect.left;
-              const y = e.clientY - rect.top;
-              // Convert to data coordinates (approximate)
-              const timeRange = (LivePlotCanvas as any).__lastTimeRange;
-              if (!timeRange) return;
-              const { tStart, tEnd, padLeft, plotW } = timeRange;
-              const safeSpan = Math.max(1, tEnd - tStart);
-              const t = tStart + ((x - padLeft) / plotW) * safeSpan;
-              if (cursorPhase === "a") { setCursorA({ t, y }); setCursorPhase("b"); }
-              else { setCursorB({ t, y }); setCursorPhase("none"); }
-            }}>
-              <LivePlotCanvas
-                watchVars={classicPlotVars}
-                historyRef={classicPlotHistoryRef}
-                visibleIds={classicPlotVisibleIds}
-                plotChannelCfg={classicPlotPlotConfig}
-                windowSec={chartWindowSec}
-                version={chartVersion}
-                autoScale={autoScaleY}
-                yZoom={chartYZoom}
-                yScaleMode={plotYScaleMode}
-                plotXMode={freezeViewport ? "full_history" : plotXMode}
-                xZoom={plotXZoom}
-                xPan={plotXPan}
-                selectedWatchId={selectedWatchId}
-                lang={language}
-                markers={sessionMarkers}
-                onViewportChange={(patch) => {
-                  if (patch.xZoom !== undefined) setPlotXZoom(patch.xZoom);
-                  if (patch.xPan !== undefined) setPlotXPan(patch.xPan);
-                  if (patch.xMode !== undefined) setPlotXMode(patch.xMode);
-                  if (patch.yZoom !== undefined) setChartYZoom(patch.yZoom);
-                  if (patch.autoScale !== undefined) setAutoScaleY(patch.autoScale);
-                  setChartVersion((v) => v + 1);
-                }}
-                wheelZoomActive={true}
-                emptyMessage={
-                  classicPlotVars.filter((v) => {
-                    const cfg = classicPlotPlotConfig[v.id];
-                    return cfg ? cfg.visible : classicPlotVisibleIds[v.id] === true;
-                  }).length === 0
-                    ? t.selectVariablesToPlot
-                    : t.waitingForSamples
-                }
-              />
-            </div>
-            {/* Interaction hint */}
-            <div className="plot-interaction-hint" style={{fontSize:"0.68em",color:"var(--muted)",textAlign:"center",padding:"2px 0",opacity:0.7}}>
-              {language === "zh"
-                ? "滚轮: X缩放 · Shift+滚轮: Y缩放 · Alt+滚轮: 平移 · 双击: 自适应"
-                : "Wheel: X Zoom · Shift+Wheel: Y Zoom · Alt+Wheel: Pan · Double-click: Auto Fit"}
-            </div>
-            {/* X/Y Zoom Strip */}
-            <div className="plot-zoom-strip">
-              <label title={plotXMode === "auto_fit" ? t.xAutoFitDisabledHint : undefined}>
-                <span>X</span>
-                <input type="range" min={0.2} max={50} step={0.05} value={plotXZoom}
-                  onChange={(e) => { setPlotXZoom(Number(e.target.value)); setChartVersion((v) => v + 1); }}
-                  disabled={plotXMode === "auto_fit"} />
-                <strong>{plotXMode === "auto_fit" ? (language === "zh" ? "智能" : "Auto") : `${plotXZoom.toFixed(1)}x`}</strong>
-              </label>
-              <label title={autoScaleY ? t.yAutoDisabledHint : undefined}>
-                <span>Y</span>
-                <input type="range" min={0.1} max={10} step={0.05} value={chartYZoom}
-                  onChange={(e) => setChartYZoom(Number(e.target.value))}
-                  disabled={autoScaleY} />
-                <strong>{autoScaleY ? (language === "zh" ? "自动" : "Auto") : `${chartYZoom.toFixed(1)}x`}</strong>
-              </label>
-            </div>
-          </section>
+          {consolePanel}
             </>)}
         </main>
 
-        {/* ════════════ BOTTOM DOCK ZONE ════════════ */}
-        {hasBottomDock && (
-          <div className="workspace-resizer horizontal" style={{ gridColumn: "3 / 6", gridRow: "2" }} onPointerDown={handleWsResizerDown("console")} />
-        )}
-        {hasBottomDock && (
-          <div className="bottom-dock-zone" style={{ gridColumn: "3 / 6", gridRow: "3" }}>
-            {renderDockZone("bottom")}
-          </div>
-        )}
-
         {/* Resizer: center | right */}
-        {hasRightDock && <div className="workspace-resizer vertical" style={{ gridColumn: "4", gridRow: "1" }} onPointerDown={handleWsResizerDown("right")} />}
+        <div className="workspace-resizer vertical" onPointerDown={handleWsResizerDown("right")} />
 
         {/* ═══════════════════ RIGHT RAIL ═══════════════════ */}
-        {hasRightDock && <aside className="right-rail" style={{ gridColumn: "5", gridRow: "1" }}>
+        <aside className="right-rail">
 
-          {/* ── Multi-Selection Inspector (not dockable, stays in right rail) ── */}
+          {/* ── Multi-Selection Inspector ──────────────────────────── */}
           {dashboardMode === "dashboard" && selectedWidgetIds.length > 1 && (
-            <div className="panel multi-selection-inspector">
-              <h3 className="panel-title">{selectedWidgetIds.length} widgets selected</h3>
-              <div className="multi-selection-actions" style={{display:"flex",flexDirection:"column",gap:4}}>
-                <button className="btn-sm btn-secondary" onClick={tidyArrangeSelected}>{t.tidyArrange||"Tidy Arrange"}</button>
-                <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:4}}>
-                  <button className="btn-sm btn-secondary" onClick={()=>alignSelected("left")}>{t.alignLeft||"Align L"}</button>
-                  <button className="btn-sm btn-secondary" onClick={()=>alignSelected("top")}>{t.alignTop||"Align T"}</button>
-                  <button className="btn-sm btn-secondary" onClick={()=>alignSelected("right")}>{t.alignRight||"Align R"}</button>
-                  <button className="btn-sm btn-secondary" onClick={()=>alignSelected("bottom")}>{t.alignBottom||"Align B"}</button>
-                </div>
-                <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:4}}>
-                  <button className="btn-sm btn-secondary" onClick={()=>distributeSelected("horizontal")}>{t.distributeHorizontal||"Distribute H"}</button>
-                  <button className="btn-sm btn-secondary" onClick={()=>distributeSelected("vertical")}>{t.distributeVertical||"Distribute V"}</button>
-                </div>
-                <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:4}}>
-                  <button className="btn-sm btn-secondary" onClick={()=>equalizeSelected("width")}>{t.equalizeWidth||"=W"}</button>
-                  <button className="btn-sm btn-secondary" onClick={()=>equalizeSelected("height")}>{t.equalizeHeight||"=H"}</button>
-                  <button className="btn-sm btn-secondary" onClick={()=>equalizeSelected("both")}>{t.equalizeBoth||"=Both"}</button>
-                </div>
-                <div style={{display:"flex",gap:4}}>
-                  <button className="btn-sm btn-secondary" style={{flex:1}} onClick={duplicateSelectedWidgets}>{t.duplicateSelectedWidgets||"Duplicate"}</button>
-                  <button className="btn-sm btn-danger" style={{flex:1}} onClick={deleteSelectedWidgets}>{t.deleteSelectedWidgets||"Delete"}</button>
-                </div>
-              </div>
-            </div>
+            <MultiSelectionInspector
+              t={t as Record<string, string>}
+              selectedCount={selectedWidgetIds.length}
+              onTidyArrange={tidyArrangeSelected}
+              onAlignSelected={alignSelected}
+              onDistributeSelected={distributeSelected}
+              onEqualizeSelected={equalizeSelected}
+              onDuplicateSelected={duplicateSelectedWidgets}
+              onDeleteSelected={deleteSelectedWidgets}
+            />
           )}
 
-          {/* ── Zone-based docked panels ── */}
-          {renderDockZone("right")}
+          {/* ── Data Sources Panel ──────────────────────────────────── */}
+          <DataSourcePanel
+            watchVars={watchVars}
+            streamVariables={streamVariables}
+            t={t}
+            selectedWidgetId={selectedWidgetId}
+            onBindToWidget={(expression, valueType, source, label) => {
+              if (selectedWidgetId) bindExpressionToWidget(selectedWidgetId, expression, { valueType, label, source });
+              else setProfileMessage({ type: "info", text: t.selectWidgetFirst });
+            }}
+            onCreateWidget={(type, expression, valueType, source, label, shape) => {
+              const w = {
+                id: `${type === "numeric_card" ? "nc" : "lp"}-${Date.now()}`,
+                type: type as DashboardWidgetType,
+                title: label,
+                layout: { x: 0, y: 0, w: type === "numeric_card" ? 3 : 8, h: type === "numeric_card" ? 3 : 8 },
+                bindings: [makeWidgetBinding(expression, valueType, { source: source, label, shape })],
+                config: {},
+              };
+              commitCanvasChange(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: [...prev.widgets, w] }));
+              setSelectedWidgetId(w.id);
+              setDashboardMode("dashboard");
+            }}
+            onSetProfileMessage={setProfileMessage}
+            onBeginDrag={beginExpressionPointerDrag}
+            onRenameStreamVariable={renameStreamVariable}
+          />
 
-        </aside>}
+          {/* ── Watch Variables ──────────────────────────────────── */}
+          <WatchSidebarPanel
+            watchVars={watchVars}
+            selectedWatchId={selectedWatchId}
+            watchFilter={watchFilter}
+            watchGroupMode={watchGroupMode}
+            watchWriteDrafts={watchWriteDrafts}
+            watchWriteStatus={watchWriteStatus}
+            gdbStatus={gdbStatus}
+            language={language}
+            chartVisibleIds={chartVisibleIds}
+            plotChannelConfig={plotChannelConfig}
+            dashboardWidgets={dashboardCanvas.widgets}
+            t={t as I18nDict}
+            onSetSelectedWatchId={setSelectedWatchId}
+            onSetWatchFilter={setWatchFilter}
+            onSetWatchGroupMode={(mode) => { setWatchGroupMode(mode); }}
+            onSetWatchWriteDrafts={setWatchWriteDrafts}
+            onUpdatePlotChannelConfig={updatePlotChannelConfig}
+            onRemoveWatch={removeWatch}
+            onBindToWidget={(expr, vt) => {
+              if (!selectedWidgetId) {
+                setProfileMessage({ type: "info", text: language === "zh" ? "请先选择一个组件" : "Select a widget first" });
+                setDashboardMode("dashboard");
+                return;
+              }
+              bindExpressionToWidget(selectedWidgetId, expr, { valueType: vt });
+            }}
+            onCopyVariableName={copyVariableName}
+            onWriteWatchVariable={writeWatchVariable}
+            onBeginExpressionPointerDrag={beginExpressionPointerDrag}
+            onSetMultiWidgetSelection={setMultiWidgetSelection}
+            onSetDashboardMode={setDashboardMode}
+            onSetGroupPlotVisible={setGroupPlotVisible}
+            onClearAllValues={clearAllWatchValues}
+          />
+
+          {/* ── Widget Config Panel (dashboard mode) ───────────── */}
+          {dashboardMode === "dashboard" && selectedWidgetId && (() => {
+            const widget = dashboardCanvas.widgets.find(w => w.id === selectedWidgetId);
+            if (!widget) return null;
+            return (
+              <WidgetInspectorPanel
+                widget={widget}
+                t={t as I18nDict}
+                language={language}
+                watchVars={watchVars}
+                streamVars={Object.values(streamLatestRef.current)}
+                chartWindowSec={chartWindowSec}
+                plotXMode={plotXMode}
+                plotXZoom={plotXZoom}
+                chartYZoom={chartYZoom}
+                plotYScaleMode={plotYScaleMode}
+                autoScaleY={autoScaleY}
+                onUpdateWidgetLayout={updateWidgetLayout}
+                onUpdateDashboardWidget={updateDashboardWidget}
+                onUpdateWidgetConfig={updateWidgetConfig}
+                onBindExpressionToWidget={bindExpressionToWidget}
+                onNormalizeWidgetBindings={normalizeWidgetBindings}
+                onGetLatestWatchValue={getLatestWatchValue}
+                onDuplicateWidget={duplicateDashboardWidget}
+                onDeleteWidget={deleteDashboardWidget}
+              />
+            );
+          })()}
+        </aside>
       </div>
 
-      {/* ── Developer Tools Modal ───────────────────────────────── */}
-      {devToolsOpen && (
-        <div className="settings-backdrop" onClick={() => setDevToolsOpen(false)}>
-          <div className="settings-modal devtools-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="settings-header">
-              <h2>{t.developerTools}</h2>
-              <button className="settings-close" onClick={() => setDevToolsOpen(false)}>&times;</button>
-            </div>
-            <div className="devtools-content">
-              <div className="devtools-section">
-                <div className="panel-row button-row">
-                  <button onClick={checkStatus} className="btn-sm btn-secondary">Backend</button>
-                  <button onClick={checkToolchain} className="btn-sm btn-secondary">Toolchain</button>
-                </div>
-                {status && <div className="panel-status-row"><span>{status.app_name} v{status.version}</span></div>}
-                {tools.length > 0 && (
-                  <table className="watch-table" style={{ fontSize: "0.75em", marginBottom: "0.5em" }}>
-                    <thead><tr><th>Tool</th><th>OK</th><th>Detail</th></tr></thead>
-                    <tbody>
-                      {tools.map((t) => (
-                        <tr key={t.name}>
-                          <td>{t.name}</td>
-                          <td><span className={t.available ? "badge badge-ok" : "badge badge-missing"}>{t.available ? "OK" : "—"}</span></td>
-                          <td style={{ fontSize: "0.8em", color: "var(--muted)" }}>{t.available ? t.version : t.error}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-              </div>
-              <div className="panel-divider" />
-              <div className="devtools-section">
-                <h3>{t.eval}</h3>
-                <div className="panel-row">
-                  <input type="text" value={expression} onChange={(e) => setExpression(e.target.value)} placeholder="uwTick" style={{ flex: 1 }} />
-                  <button onClick={evaluateExpr} disabled={evalLoading || !gdbStatus.running} className="btn-sm">
-                    {evalLoading ? "..." : t.eval}
-                  </button>
-                </div>
-                <div className="panel-row button-row">
-                  <button onClick={readCpuid} disabled={evalLoading || !gdbStatus.running} className="btn-sm btn-accent">CPUID</button>
-                  <button onClick={readCpuidByBytes} disabled={evalLoading || !gdbStatus.running} className="btn-sm btn-accent">Bytes</button>
-                  <button onClick={readCpuidByMdw} disabled={evalLoading || !gdbStatus.running} className="btn-sm btn-accent">mdw</button>
-                </div>
-                {evalError && <p className="error" style={{ fontSize: "0.8em" }}>{evalError}</p>}
-                {evalResult && (
-                  <div className="eval-result-card" style={{ marginTop: "0.4em" }}>
-                    <div className="card-row"><span className="label">Expr</span><span className="value mono">{evalResult.expression}</span></div>
-                    <div className="card-row"><span className="label">OK</span><span className={evalResult.success ? "badge badge-ok" : "badge badge-missing"}>{evalResult.success ? "Yes" : "No"}</span></div>
-                    {evalResult.success && <div className="card-row"><span className="label">Value</span><span className="value mono eval-value">{evalResult.value ?? "—"}</span></div>}
-                    {evalResult.success && toHex(evalResult.value) && <div className="card-row"><span className="label">Hex</span><span className="value mono eval-hex">{toHex(evalResult.value)}</span></div>}
-                    {!evalResult.success && evalResult.error && <div className="card-row"><span className="label">Error</span><span className="value eval-error-text">{evalResult.error}</span></div>}
-                    <div className="card-row full-width"><span className="label">Raw</span><span className="value mono eval-raw">{evalResult.raw_response}</span></div>
-                  </div>
-                )}
-                {memBytesResult && (
-                  <div className="eval-result-card" style={{ marginTop: "0.4em" }}>
-                    <div className="card-row"><span className="label">Addr</span><span className="value mono">{memBytesResult.address}</span></div>
-                    <div className="card-row"><span className="label">OK</span><span className={memBytesResult.success ? "badge badge-ok" : "badge badge-missing"}>{memBytesResult.success ? "Yes" : "No"}</span></div>
-                    {memBytesResult.contents_hex && <div className="card-row"><span className="label">Hex</span><span className="value mono eval-value">{memBytesResult.contents_hex}</span></div>}
-                    {memBytesResult.u32_le != null && <div className="card-row"><span className="label">u32 LE</span><span className="value mono eval-value">{memBytesResult.u32_le}</span></div>}
-                    {memBytesResult.bytes && <div className="card-row"><span className="label">Bytes</span><span className="value mono eval-raw">[{memBytesResult.bytes.join(", ")}]</span></div>}
-                    {memBytesResult.error && <div className="card-row"><span className="label">Error</span><span className="value eval-error-text">{memBytesResult.error}</span></div>}
-                    <div className="card-row full-width"><span className="label">Raw</span><span className="value mono eval-raw">{memBytesResult.raw_response}</span></div>
-                  </div>
-                )}
-                {monitorResult && (
-                  <div className="eval-result-card" style={{ marginTop: "0.4em" }}>
-                    <div className="card-row"><span className="label">Cmd</span><span className="value mono">{monitorResult.command}</span></div>
-                    <div className="card-row"><span className="label">OK</span><span className={monitorResult.success ? "badge badge-ok" : "badge badge-missing"}>{monitorResult.success ? "Yes" : "No"}</span></div>
-                    {monitorResult.parsed_value && <div className="card-row"><span className="label">Value</span><span className="value mono eval-value">{monitorResult.parsed_value}</span></div>}
-                    {monitorResult.error && <div className="card-row"><span className="label">Error</span><span className="value eval-error-text">{monitorResult.error}</span></div>}
-                    <div className="card-row full-width"><span className="label">Raw</span><span className="value mono eval-raw">{monitorResult.raw_response}</span></div>
-                  </div>
-                )}
-              </div>
-              <div className="panel-divider" />
-              <div className="devtools-section">
-                <h3>MI Command</h3>
-                <div className="panel-row">
-                  <input type="text" value={miCommand} onChange={(e) => setMiCommand(e.target.value)} placeholder="MI command..." style={{ flex: 1, fontFamily: "monospace", fontSize: "0.8em" }} />
-                  <button onClick={sendCustomMiCommand} disabled={!gdbStatus.running} className="btn-sm">{t.send}</button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ── Symbol Browser Modal ──────────────────────────────────── */}
-      {symbolBrowserOpen && (
-        <div className="settings-backdrop" onClick={() => setSymbolBrowserOpen(false)}>
-          <div className="settings-modal symbol-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="settings-header">
-              <div>
-                <h2>{t.symbolBrowser}</h2>
-                <p style={{ margin: 0, fontSize: "0.75em", color: "var(--muted)", maxWidth: "400px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{elfPath}</p>
-              </div>
-              <button className="settings-close" onClick={() => setSymbolBrowserOpen(false)}>&times;</button>
-            </div>
-            <div className="symbol-toolbar">
-              <input
-                type="text"
-                className="symbol-search-input"
-                placeholder={t.searchSymbols}
-                value={symbolSearch}
-                onChange={(e) => setSymbolSearch(e.target.value)}
-              />
-              <button className="btn-sm btn-secondary" onClick={loadElfSymbols} disabled={symbolsLoading}>
-                {symbolsLoading ? "..." : t.reloadSymbols}
-              </button>
-              <label className="watch-interval-label">
-                <input type="checkbox" checked={includeFunctions} onChange={(e) => setIncludeFunctions(e.target.checked)} />
-                <span>{t.includeFunctions}</span>
-              </label>
-              <select className="symbol-filter-select" value={symbolTypeFilter} onChange={(e) => setSymbolTypeFilter(e.target.value as "all" | "variables" | "functions")}>
-                <option value="variables">{t.variables || "Variables"}</option>
-                <option value="functions">Functions</option>
-                <option value="all">All</option>
-              </select>
-            </div>
-            {symbolsError && <div className="symbol-error">{symbolsError}</div>}
-            <div className="symbol-table-container">
-              {symbolsLoading && symbols.length === 0 ? (
-                <div className="symbol-empty">Loading symbols...</div>
-              ) : symbols.length === 0 ? (
-                <div className="symbol-empty">{symbolsError ? "" : "No symbols loaded. Click Reload Symbols."}</div>
-              ) : (() => {
-                const filtered = symbols.filter((s) => {
-                  if (symbolSearch && !s.name.toLowerCase().includes(symbolSearch.toLowerCase())) return false;
-                  if (symbolTypeFilter === "variables" && !s.isVariable) return false;
-                  if (symbolTypeFilter === "functions" && !s.isFunction) return false;
-                  return true;
-                });
-                const displayLimit = 500;
-                const displayed = filtered.slice(0, displayLimit);
-                return (
-                  <>
-                    {filtered.length > displayLimit && (
-                      <div className="symbol-count-info">{t.showingCount.replace("{0}", String(displayLimit)).replace("{1}", String(filtered.length))}</div>
-                    )}
-                    <table className="symbol-table">
-                      <thead>
-                        <tr>
-                          <th>{t.symbolName}</th>
-                          <th>{t.address}</th>
-                          <th>{t.symbolSize}</th>
-                          <th>{t.section}</th>
-                          <th>{t.gdbType}</th>
-                          <th>{t.addType}</th>
-                          <th>Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {displayed.map((sym) => {
-                          const cached = symbolTypeCache[sym.name];
-                          const isLoadingType = symbolTypeLoading[sym.name];
-                          const gdbTypeName = cached?.typeName || "—";
-                          const addType = cached?.valueTypeHint || guessValueTypeFromSymbol(sym);
-                          const isComplex = cached?.expandable && !cached?.drawable;
-                          const alreadyAdded = watchVars.some((v) => v.expression === sym.name);
-                          return (
-                            <tr key={sym.name} className="symbol-row">
-                              <td className="symbol-name">{sym.name}</td>
-                              <td className="symbol-address">{sym.address}</td>
-                              <td>{sym.size !== null && sym.size !== undefined ? `0x${sym.size.toString(16)}` : "—"}</td>
-                              <td>{sym.sectionHint}</td>
-                              <td>
-                                {isLoadingType ? (
-                                  <span style={{ color: "var(--muted)" }}>...</span>
-                                ) : cached ? (
-                                  <span className={isComplex ? "badge badge-stale" : "badge badge-ok"}>{gdbTypeName}</span>
-                                ) : (
-                                  <button className="btn-sm btn-secondary" style={{ fontSize: "0.7em", height: "22px", padding: "0 6px" }} onClick={() => resolveSymbolType(sym)} disabled={!gdbStatus.running} title={!gdbStatus.running ? t.startGdbForTypes : ""}>{t.resolveType}</button>
-                                )}
-                              </td>
-                              <td>
-                                <span className={isComplex ? "badge badge-stale" : "badge badge-ok"}>
-                                  {isComplex ? t.complex : addType}
-                                </span>
-                              </td>
-                              <td>
-                                {alreadyAdded ? (
-                                  <span className="badge badge-neutral">{t.alreadyAdded}</span>
-                                ) : (
-                                  <button className="btn-sm btn-accent" style={{ fontSize: "0.7em", height: "22px", padding: "0 6px" }} onClick={() => addWatchFromSymbol(sym)}>
-                                    {isComplex ? t.addRaw : t.addToWatch}
-                                  </button>
-                                )}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </>
-                );
-              })()}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ── Variable Picker Modal ───────────────────────────────── */}
-      {variablePickerOpen && (
-        <div className="settings-backdrop" onClick={() => setVariablePickerOpen(false)}>
-          <div className="variable-picker-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="settings-header">
-              <div>
-                <h2>{t.variablePicker}</h2>
-                <p style={{ margin: 0, fontSize: "0.8em", color: "var(--muted)", maxWidth: "600px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{elfPath}</p>
-              </div>
-              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                {symbolLoadSource !== "none" && <span className={`badge ${symbolLoadSource === "cache" ? "badge-ok" : symbolLoadSource === "error" ? "badge-missing" : "badge-accent"}`} style={{fontSize:"0.68em"}} title={symbolLoadMessage}>{symbolLoadSource === "cache" ? (language==="zh"?"缓存":"Cache") : symbolLoadSource === "offline-gdb" ? "Offline GDB" : symbolLoadSource === "offline-gdb+nm" ? "GDB+NM" : symbolLoadSource === "nm-fallback" ? "NM" : symbolLoadSource === "fallback-runtime" ? "Runtime" : symbolLoadSource === "error" ? "Error" : symbolLoadSource}</span>}
-                {variableTree.length > 0 && <span style={{fontSize:"0.68em",color:"var(--muted)",whiteSpace:"nowrap"}} title={`GDB: ${symbolCacheStats.variables}, Files: ${sourceFilesForSidebar.length - 1}`}>{language==="zh"?`变量: ${variableTree.length} | 文件: ${Math.max(0,sourceFilesForSidebar.length-1)}`:`Vars: ${variableTree.length} | Files: ${Math.max(0,sourceFilesForSidebar.length-1)}`}</span>}
-                <select value={variableProviderMode} onChange={(e) => setVariableProviderMode(e.target.value as VariableProviderMode)} style={{fontSize:"0.68em",padding:"2px 4px",borderRadius:4,border:"1px solid var(--border)",background:"var(--bg)",color:"var(--text)"}} title={language==="zh"?"变量数据源":"Variable data source"}>
-                  <option value="merged">{language==="zh"?"合并 (GDB+NM)":"Merged (GDB+NM)"}</option>
-                  <option value="gdb">{language==="zh"?"仅 GDB":"GDB Only"}</option>
-                  <option value="nm">{language==="zh"?"仅 NM":"NM Only"}</option>
-                </select>
-                {elfPath && <button className="btn-sm btn-accent" onClick={() => loadVariablesWithCache(true)} disabled={variableTreeLoading} title={language==="zh"?"从 ELF 离线加载变量":"Load variables from ELF offline"}>{variableTreeLoading ? "..." : (language==="zh"?"从 ELF 加载":"Load from ELF")}</button>}
-                {elfPath && <button className="btn-sm btn-secondary" onClick={() => loadVariablesWithCache(true)} disabled={variableTreeLoading}>{t.reloadVariables}</button>}
-                <button className="settings-close" onClick={() => setVariablePickerOpen(false)}>&times;</button>
-              </div>
-            </div>
-
-            {variableTree.length === 0 && !variableTreeLoading ? (
-              <div className="variable-picker-empty">
-                {symbolLoadSource === "error" ? <p style={{color:"var(--danger)"}}>{symbolLoadMessage || (language==="zh"?"加载失败":"Load failed")}</p>
-                : elfPath ? <p>{language==="zh" ? '尚未加载变量。点击右上角「从 ELF 加载」' : 'Variables not loaded yet. Click "Load from ELF" above.'}</p>
-                : !gdbStatus.running ? <p>{t.requiresGdb}</p>
-                : <p>{language==="zh" ? '点击「重新加载变量」' : 'Click "Reload Variables"'}</p>}
-              </div>
-            ) : (
-              <div className="variable-picker-layout" style={{ gridTemplateColumns: `${pickerLeftWidth}px 6px 1fr 6px ${pickerRightWidth}px` }}>
-                {/* Left: Source Files */}
-                <div className="variable-picker-sidebar">
-                  <div className="variable-source-list">
-                    {projectRootForVariablePicker && (
-                      <div className="variable-source-root">
-                        <span>{t.projectRoot}</span>
-                        <strong title={projectRootForVariablePicker}>
-                          {basenamePath(projectRootForVariablePicker) || "-"}
-                        </strong>
-                      </div>
-                    )}
-                    <button
-                      className={`variable-source-item all${normalizeSourceKey(selectedSourceFile) === "all" ? " active" : ""}`}
-                      onClick={() => setSelectedSourceFile("all")}
-                    >
-                      <span>{t.allFiles}</span>
-                      <span className="source-tree-count">{variableTree.filter(n => !isInvalidVariableNode(n)).length}</span>
-                    </button>
-                    {sourceFileTree.map((node) => (
-                      <SourceFileTreeItem
-                        key={node.id}
-                        node={node}
-                        depth={1}
-                        selectedKey={normalizeSourceKey(selectedSourceFile)}
-                        collapsedDirs={collapsedSourceDirs}
-                        onToggleDir={(id) => setCollapsedSourceDirs((prev) => ({ ...prev, [id]: !prev[id] }))}
-                        normalizeKey={normalizeSourceKey}
-                        onSelectFile={(sourceKey) => setSelectedSourceFile(normalizeSourceKey(sourceKey))}
-                      />
-                    ))}
-                    {sourceFilesForSidebar.length <= 1 && !variableTreeLoading && (
-                      <div style={{ padding: 8, fontSize: "0.78em", color: "var(--muted)" }}>—</div>
-                    )}
-                  </div>
-                </div>
-
-                {/* Resizer: left | center */}
-                <div
-                  className="variable-picker-resizer"
-                  onPointerDown={handlePickerResizerDown("left")}
-                />
-
-                {/* Center: Variable Tree */}
-                <div className="variable-tree-panel">
-                  <div className="variable-tree-toolbar">
-                    <input
-                      type="text"
-                      className="variable-tree-search"
-                      placeholder={t.searchVariables}
-                      value={variableSearch}
-                      onChange={(e) => setVariableSearch(e.target.value)}
-                    />
-                    <span className="variable-filter-count" style={{fontSize:"0.72em",color:"var(--muted)",whiteSpace:"nowrap"}}>
-                      {language === "zh"
-                        ? `显示 ${getFilteredVariableTree().length} / ${getValidVariableCount()}`
-                        : `Showing ${getFilteredVariableTree().length} / ${getValidVariableCount()}`}
-                    </span>
-                    {hasVariablePickerViewFilter() && (
-                      <button
-                        className="btn-sm btn-secondary"
-                        onClick={resetVariablePickerViewState}
-                        title={language === "zh" ? "清除文件筛选、搜索和折叠状态" : "Clear file filter, search and collapsed groups"}
-                        style={{fontSize:"0.72em",padding:"2px 6px"}}
-                      >
-                        {language === "zh" ? "全部变量" : "All Variables"}
-                      </button>
-                    )}
-                  </div>
-                  <div className="variable-tree-list">
-                    {variableTreeLoading && variableTree.length === 0 ? (
-                      <div className="variable-tree-empty">Loading...</div>
-                    ) : variableTreeError ? (
-                      <div className="variable-tree-error">{variableTreeError}</div>
-                    ) : getFilteredVariableTree().length === 0 ? (
-                      <div className="variable-tree-empty">{variableTree.length === 0 ? t.requiresGdb : "No matching variables"}</div>
-                    ) : normalizeSourceKey(selectedSourceFile) !== "all" ? (
-                      getFilteredVariableTree().map((node) => (
-                        <VariableTreeItem
-                          key={node.id}
-                          node={node}
-                          depth={0}
-                          expandedIds={expandedVariableIds}
-                          selectedId={selectedVariableNodeId}
-                          onSelect={setSelectedVariableNodeId}
-                          onExpand={expandVariableNode}
-                          onAdd={addVariableNodeToWatch}
-                          onDoubleClick={addVariableNodeToWatch}
-                        />
-                      ))
-                    ) : (
-                      Object.entries(getGroupedVariableTree(projectRootForVariablePicker)).map(([sourceFile, nodes]) => {
-                        const isCollapsed = collapsedVariableFileGroups[sourceFile] === true;
-                        return (
-                          <div key={sourceFile} className="variable-file-group">
-                            <div className="variable-file-group-header" onClick={() => setCollapsedVariableFileGroups((prev) => ({ ...prev, [sourceFile]: !prev[sourceFile] }))}>
-                              <span className="variable-file-group-toggle">{isCollapsed ? "▸" : "▾"}</span>
-                              <span className="variable-file-group-name" title={sourceFile}>{getSourceDisplayPath(sourceFile, projectRootForVariablePicker)}</span>
-                              <span className="variable-file-group-count">{nodes.length} {t.variablesInFile}</span>
-                            </div>
-                            {!isCollapsed && nodes.map((node) => (
-                              <VariableTreeItem
-                                key={node.id}
-                                node={node}
-                                depth={0}
-                                expandedIds={expandedVariableIds}
-                                selectedId={selectedVariableNodeId}
-                                onSelect={setSelectedVariableNodeId}
-                                onExpand={expandVariableNode}
-                                onAdd={addVariableNodeToWatch}
-                                onDoubleClick={addVariableNodeToWatch}
-                              />
-                            ))}
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                  <div className="variable-picker-footer">
-                    <span style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}>
-                      <span style={{fontSize:"0.72em",color:"var(--muted)"}}>
-                        {symbolLoadSource === "cache" ? "💾" : symbolLoadSource === "offline-gdb" ? "🔌" : symbolLoadSource === "offline-gdb+nm" ? "🔌📦" : symbolLoadSource === "nm-fallback" ? "📦" : symbolLoadSource === "runtime-gdb" || symbolLoadSource === "fallback-runtime" ? "⚡" : symbolLoadSource === "error" ? "❌" : "·"} {t.doubleClickToAdd}
-                      </span>
-                      <span style={{fontSize:"0.68em",color:"var(--muted)"}}>
-                        {symbolCacheStats.variables > 0 && <>{symbolCacheStats.variables} vars</>}
-                        {symbolCacheStats.typeInfo > 0 && <> · {symbolCacheStats.typeInfo} types</>}
-                        {symbolCacheStats.expanded > 0 && <> · {symbolCacheStats.expanded} expanded</>}
-                      </span>
-                      {elfPath && <button className="btn-sm btn-secondary" style={{fontSize:"0.68em",padding:"2px 6px"}} onClick={() => loadVariablesWithCache(true)} disabled={variableTreeLoading} title={language==="zh"?"重建缓存":"Rebuild Cache"}>{language==="zh"?"重建":"Rebuild"}</button>}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Resizer: center | right */}
-                <div
-                  className="variable-picker-resizer"
-                  onPointerDown={handlePickerResizerDown("right")}
-                />
-
-                {/* Right: Detail */}
-                <div className="variable-detail-panel">
-                  {(() => {
-                    const selNode = selectedVariableNodeId ? findNodeById(variableTree, selectedVariableNodeId) : null;
-                    if (!selNode) {
-                      return <div className="variable-detail-empty">{t.selectFromRight}</div>;
-                    }
-                    return (
-                      <>
-                        <div className="variable-detail-row"><span className="label">{t.expression}</span><span className="mono">{selNode.expression}</span></div>
-                        {selNode.typeName && <div className="variable-detail-row"><span className="label">{t.type}</span><span className="mono">{selNode.typeName}</span></div>}
-                        <div className="variable-detail-row"><span className="label">{t.sourceFile}</span><span title={getVariableNodeSourceKey(selNode)}>{displaySourceFileName(getVariableNodeSourceKey(selNode))}</span></div>
-                        {selNode.raw && (selNode.raw as GdbVariableSymbol).sourcePath && (
-                          <div className="variable-detail-row"><span className="label">{t.sourcePath}</span><span className="mono variable-detail-mono-path" title={(selNode.raw as GdbVariableSymbol).sourcePath || ""}>{(selNode.raw as GdbVariableSymbol).sourcePath}</span></div>
-                        )}
-                        <div className="variable-detail-row"><span className="label">{t.drawable}</span><span className={`badge ${selNode.drawable ? "badge-ok" : "badge-neutral"}`}>{selNode.drawable ? "Yes" : "No"}</span></div>
-                        <div className="variable-detail-row"><span className="label">{t.expandable}</span><span className={`badge ${selNode.expandable ? "badge-ok" : "badge-neutral"}`}>{selNode.expandable ? "Yes" : "No"}</span></div>
-                        {selNode.valueTypeHint && <div className="variable-detail-row"><span className="label">{t.addType}</span><span className="badge badge-accent">{selNode.valueTypeHint}</span></div>}
-                        {selNode.raw && (selNode.raw as GdbVariableSymbol).declaration && (
-                          <details style={{ marginTop: 6 }}>
-                            <summary style={{ fontSize: "0.72em", color: "var(--muted)", cursor: "pointer" }}>{t.rawDeclaration}</summary>
-                            <pre className="snapshot-json" style={{ maxHeight: 80, marginTop: 4, fontSize: "0.68em" }}>{(selNode.raw as GdbVariableSymbol).declaration}</pre>
-                          </details>
-                        )}
-                        <div style={{ marginTop: 12, display: "flex", gap: 6, flexWrap: "wrap" }}>
-                          {selNode.expandable && (
-                            <button className="btn-sm btn-secondary" onClick={() => expandVariableNode(selNode.id)}>
-                              {expandedVariableIds[selNode.id] ? t.collapse : t.expand}
-                            </button>
-                          )}
-                          <button className="btn-sm btn-accent" onClick={() => addVariableNodeToWatch(selNode)}>
-                            {t.addVariable}
-                          </button>
-                          <button className="btn-sm btn-secondary" onClick={() => { navigator.clipboard.writeText(selNode.expression); setProfileMessage({ type: "success", text: t.copied }); }}>
-                            {t.copyExpression}
-                          </button>
-                          {selNode.drawable && !selNode.expandable && (
-                            <button className="btn-sm btn-accent" onClick={() => { if (!selectedWidgetId) { setProfileMessage({ type: "info", text: language === "zh" ? "请先在画布中选择一个组件" : "Select a widget first" }); setDashboardMode("dashboard"); return; } bindExpressionToWidget(selectedWidgetId, selNode.expression, { valueType: (selNode.valueTypeHint as WatchVariable["value_type"]) || "u32" }); }}>{t.bindToSelectedWidget || "Bind"}</button>
-                          )}
-                        </div>
-                        {selNode.expandable && selNode.loadedChildren && selNode.children && selNode.children.length > 0 && (
-                          <div className="variable-detail-action-group">
-                            <button className="btn-sm btn-accent" onClick={() => batchAddDrawableChildren(selNode)}>
-                              {t.addDrawableChildren}
-                            </button>
-                          </div>
-                        )}
-                        {recentAddedExpressions.length > 0 && (
-                          <div style={{ marginTop: 10 }}>
-                            <div style={{ fontSize: "0.75em", color: "var(--muted)", marginBottom: 4 }}>{t.recentAdded}</div>
-                            <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
-                              {recentAddedExpressions.slice(0, 8).map((expr) => (
-                                <span key={expr} className="recent-expression-chip" onClick={() => {
-                                  const node = findNodeById(variableTree, `var:${normalizeSourceKey(getVariableNodeSourceKey(variableTree.find(n => n.expression === expr) || variableTree[0]))}:${expr}`);
-                                  if (node) addVariableNodeToWatch(node);
-                                  else {
-                                    const vt = "raw" as WatchVariable["value_type"];
-                                    addWatchExpression(expr, vt, { plotVisible: true });
-                                  }
-                                }} title={expr}>{expr}</span>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-                      </>
-                    );
-                  })()}
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* ── Command Palette ────────────────────────────────────────── */}
-      {commandPaletteOpen && (() => {
-        const filtered = getFilteredCommandActions();
-        const clampedIdx = Math.min(commandSelectedIdx, Math.max(0, filtered.length - 1));
-        const grouped = groupCommandActions(filtered);
-        // Build flat index mapping for keyboard navigation
-        let globalIdx = 0;
-        return (
-          <div className="settings-backdrop" onClick={() => setCommandPaletteOpen(false)}>
-            <div className="command-palette-modal" onClick={(e) => e.stopPropagation()}>
-              <div className="command-palette-header">
-                <div>
-                  <h2>{t.commandPalette}</h2>
-                  <p>Ctrl+K / Ctrl+Shift+P</p>
-                </div>
-                <button className="settings-close" onClick={() => setCommandPaletteOpen(false)}>&times;</button>
-              </div>
-              <div className="command-palette-search-row">
-                <span className="command-palette-search-icon">⌘</span>
-                <input
-                  className="command-palette-input"
-                  type="text"
-                  placeholder={t.commandPaletteHint}
-                  value={commandQuery}
-                  onChange={(e) => { setCommandQuery(e.target.value); setCommandSelectedIdx(0); }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") { setCommandPaletteOpen(false); return; }
-                    if (e.key === "ArrowDown") { e.preventDefault(); setCommandSelectedIdx((i) => Math.min(i + 1, filtered.length - 1)); }
-                    if (e.key === "ArrowUp") { e.preventDefault(); setCommandSelectedIdx((i) => Math.max(i - 1, 0)); }
-                    if (e.key === "Enter" && filtered[clampedIdx]?.enabled) {
-                      filtered[clampedIdx].run();
-                      setCommandPaletteOpen(false);
-                    }
-                  }}
-                  autoFocus
-                />
-              </div>
-              <div className="command-palette-list">
-                {filtered.length === 0 && <div className="command-palette-empty">No matching commands</div>}
-                {Object.entries(grouped).map(([group, actions]) => (
-                  <div key={group} className="command-palette-section">
-                    <div className="command-palette-section-title">{group}</div>
-                    {actions.map((a) => {
-                      const idx = globalIdx++;
-                      return (
-                        <div
-                          key={a.id}
-                          className={`command-palette-item${idx === clampedIdx ? " active" : ""}${!a.enabled ? " disabled" : ""}`}
-                          onClick={() => { if (a.enabled) { a.run(); setCommandPaletteOpen(false); } }}
-                        >
-                          <span className="command-palette-icon">{GROUP_ICONS[group] || "●"}</span>
-                          <div className="command-palette-text">
-                            <span className="command-palette-title">{a.title}</span>
-                            {a.subtitle && <span className="command-palette-subtitle">{a.subtitle}</span>}
-                          </div>
-                          <div className="command-palette-meta">
-                            {a.shortcut && <span className="command-shortcut">{formatShortcut(a.shortcut)}</span>}
-                            <span className="command-palette-tag">{group}</span>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ))}
-              </div>
-              <div className="command-palette-footer">{t.commandPaletteFooter}</div>
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* ── Debug Snapshot Modal ────────────────────────────────────── */}
-      {debugSnapshotOpen && (() => {
-        const snapshot = buildAgentSnapshot();
-        const prompt = buildAgentPromptFromSnapshot(snapshot);
-        return (
-          <div className="settings-backdrop" onClick={() => setDebugSnapshotOpen(false)}>
-            <div className="settings-modal snapshot-modal" onClick={(e) => e.stopPropagation()}>
-              <div className="settings-header">
-                <h2>{t.debugSnapshot}</h2>
-                <div style={{ display: "flex", gap: 8 }}>
-                  <button className="btn-sm btn-secondary" onClick={() => { navigator.clipboard.writeText(JSON.stringify(snapshot, null, 2)); setProfileMessage({ type: "success", text: t.copied }); }}>{t.copyJson}</button>
-                  <button className="btn-sm btn-secondary" onClick={async () => { try { const p = await save({ filters: [{ name: "JSON", extensions: ["json"] }] }) as string | null; if (p) await invoke("write_text_file", { path: p, contents: JSON.stringify(snapshot, null, 2) }); setProfileMessage({ type: "success", text: t.profileSaved }); } catch (e) { setProfileMessage({ type: "error", text: String(e) }); } }}>{t.saveJson}</button>
-                  <button className="settings-close" onClick={() => setDebugSnapshotOpen(false)}>&times;</button>
-                </div>
-              </div>
-              <div className="snapshot-tabs">
-                <button className={`snapshot-tab${debugSnapshotTab === "json" ? " active" : ""}`} onClick={() => setDebugSnapshotTab("json")}>JSON</button>
-                <button className={`snapshot-tab${debugSnapshotTab === "prompt" ? " active" : ""}`} onClick={() => setDebugSnapshotTab("prompt")}>Agent Prompt</button>
-                <button className={`snapshot-tab${debugSnapshotTab === "errors" ? " active" : ""}`} onClick={() => setDebugSnapshotTab("errors")}>{t.errors}</button>
-                <button className={`snapshot-tab${debugSnapshotTab === "watch" ? " active" : ""}`} onClick={() => setDebugSnapshotTab("watch")}>{t.watchVariables}</button>
-              </div>
-              <div className="snapshot-content">
-                {debugSnapshotTab === "json" && (
-                  <pre className="snapshot-json">{JSON.stringify(snapshot, null, 2)}</pre>
-                )}
-                {debugSnapshotTab === "prompt" && (
-                  <>
-                    <pre className="snapshot-json">{prompt}</pre>
-                    <div className="snapshot-actions">
-                      <button className="btn-sm btn-accent" onClick={() => { navigator.clipboard.writeText(prompt); setProfileMessage({ type: "success", text: t.agentPromptCopied }); }}>{t.copyAgentPrompt}</button>
-                    </div>
-                  </>
-                )}
-                {debugSnapshotTab === "errors" && (
-                  <div className="snapshot-error-list">
-                    {snapshot.errors.length === 0 ? <p className="watch-hint">{t.noErrors}</p> : snapshot.errors.map((e, i) => <div key={i} className="error" style={{ marginBottom: 4 }}>{e}</div>)}
-                  </div>
-                )}
-                {debugSnapshotTab === "watch" && (
-                  <table className="snapshot-table">
-                    <thead><tr><th>{t.expression}</th><th>Value</th><th>Status</th><th>{t.groupMode}</th></tr></thead>
-                    <tbody>
-                      {snapshot.watch.variables.map((v, i) => (
-                        <tr key={i}>
-                          <td className="mono">{v.expression}</td>
-                          <td className="mono">{v.value ?? "—"}</td>
-                          <td><span className={`badge ${v.status === "ok" ? "badge-ok" : v.status === "error" ? "badge-missing" : v.status === "stale" ? "badge-stale" : "badge-neutral"}`}>{v.status}</span></td>
-                          <td>{v.group}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-              </div>
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* ── Agent Bridge Modal ─────────────────────────────────────── */}
-      {agentBridgeOpen && (
-        <div className="settings-backdrop" onClick={() => setAgentBridgeOpen(false)}>
-          <div className="settings-modal agent-bridge-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="settings-header">
-              <h2>{t.agentBridge}</h2>
-              <button className="settings-close" onClick={() => setAgentBridgeOpen(false)}>&times;</button>
-            </div>
-            <div className="settings-body" style={{ padding: 20, gap: 16, flexDirection: "column" }}>
-              <label className="settings-checkbox">
-                <input type="checkbox" checked={agentBridgeEnabled} onChange={(e) => setAgentBridgeEnabled(e.target.checked)} />
-                <span>{t.enableAgentBridge}</span>
-              </label>
-              <div>
-                <h3 style={{ fontSize: "0.85em", fontWeight: 600, color: "var(--muted)", marginBottom: 6 }}>{t.snapshotPath}</h3>
-                <div className="path-input-row">
-                  <input type="text" value={agentSnapshotPath} onChange={(e) => setAgentSnapshotPath(e.target.value)} placeholder="/path/to/snapshot.json" />
-                  <button className="browse-button" onClick={async () => { try { const p = await save({ filters: [{ name: "JSON", extensions: ["json"] }] }) as string | null; if (p) setAgentSnapshotPath(p); } catch {} }}>{t.browse}</button>
-                </div>
-              </div>
-              <div>
-                <h3 style={{ fontSize: "0.85em", fontWeight: 600, color: "var(--muted)", marginBottom: 6 }}>{t.snapshotInterval}</h3>
-                <input type="number" value={agentSnapshotIntervalMs} onChange={(e) => setAgentSnapshotIntervalMs(Math.max(250, Number(e.target.value) || 1000))} style={{ width: 120 }} />
-              </div>
-              {agentLastWriteMs && <div style={{ fontSize: "0.78em", color: "var(--muted)" }}>{t.lastWrite}: {new Date(agentLastWriteMs).toLocaleTimeString()}</div>}
-              {agentBridgeError && <div className="error">{agentBridgeError}</div>}
-              <div className="panel-divider" />
-              <div className="snapshot-actions">
-                <button className="btn-sm btn-accent" onClick={writeAgentSnapshot}>{t.writeOnce}</button>
-                <button className="btn-sm btn-secondary" onClick={() => { const s = buildAgentSnapshot(); navigator.clipboard.writeText(JSON.stringify(s, null, 2)); setProfileMessage({ type: "success", text: t.copied }); }}>{t.copyJson}</button>
-                <button className="btn-sm btn-secondary" onClick={() => { const s = buildAgentSnapshot(); const p = buildAgentPromptFromSnapshot(s); navigator.clipboard.writeText(p); setProfileMessage({ type: "success", text: t.agentPromptCopied }); }}>{t.copyAgentPrompt}</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ── Workspace Rename Modal ─────────────────────────────── */}
-      {workspaceRenameOpen && (
-        <div className="settings-backdrop compact-modal-backdrop" onClick={() => setWorkspaceRenameOpen(false)}>
-          <form className="rename-workspace-modal" onClick={(e) => e.stopPropagation()} onSubmit={(e) => { e.preventDefault(); applyWorkspaceRename(); }}>
-            <div className="rename-workspace-header">
-              <h2>{t.renameWorkspaceTitle}</h2>
-              <button type="button" className="modal-close-button" onClick={() => setWorkspaceRenameOpen(false)} aria-label="Close">&times;</button>
-            </div>
-            <label className="rename-workspace-field">
-              <span>{t.workspaceName}</span>
-              <input className="rename-workspace-input" value={workspaceRenameDraft} onChange={(e) => setWorkspaceRenameDraft(e.target.value)}
-                autoFocus onFocus={(e) => e.currentTarget.select()}
-                placeholder={language === "zh" ? "输入工作区名称" : "Enter workspace name"} />
-            </label>
-            <div className="rename-workspace-hint">
-              {language === "zh" ? "仅修改工作区显示名称，不会重命名文件。保存工作区后会写入 JSON。" : "This changes the workspace display name only. It does not rename the file. Save the workspace to write it to JSON."}
-            </div>
-            <div className="rename-workspace-actions">
-              <button type="button" className="btn-secondary" onClick={() => setWorkspaceRenameOpen(false)}>{t.cancel}</button>
-              <button type="submit" className="btn-accent" disabled={!workspaceRenameDraft.trim()}>{t.rename}</button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* ── Settings Modal ─────────────────────────────────────── */}
-      {settingsOpen && (
-        <div className="settings-backdrop" onClick={() => setSettingsOpen(false)}>
-          <div className="settings-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="settings-header">
-              <h2>{t.settings}</h2>
-              <button className="settings-close" onClick={() => setSettingsOpen(false)}>&times;</button>
-            </div>
-            <div className="settings-body">
-              <div className="settings-sidebar">
-                <button className={`settings-sidebar-item${settingsTab === "general" ? " active" : ""}`} onClick={() => setSettingsTab("general")}>{t.general}</button>
-                <button className={`settings-sidebar-item${settingsTab === "toolchain" ? " active" : ""}`} onClick={() => setSettingsTab("toolchain")}>{t.toolchain}</button>
-                <button className={`settings-sidebar-item${settingsTab === "openocd" ? " active" : ""}`} onClick={() => setSettingsTab("openocd")}>{t.openocd}</button>
-              </div>
-              <div className="settings-content">
-                {settingsTab === "general" && (
-                  <div className="settings-section">
-                    <h3>{t.language}</h3>
-                    <div className="settings-row">
-                      <select value={language} onChange={(e) => setLanguage(e.target.value as AppLanguage)}>
-                        <option value="zh">中文</option>
-                        <option value="en">English</option>
-                      </select>
-                    </div>
-                    <h3>{t.appearance}</h3>
-                    <div className="settings-row">
-                      <select value={appTheme} onChange={(e) => setAppTheme(e.target.value as AppTheme)}>
-                        <option value="light">{t.themeLight}</option>
-                        <option value="dark">{t.themeDark}</option>
-                      </select>
-                    </div>
-                    <h3>{t.deviceProfile}</h3>
-                    <div className="settings-row">
-                      <select value={deviceProfile} onChange={(e) => { setDeviceProfile(e.target.value); const p = DEVICE_PROFILES[e.target.value]; if (p) { setOcdMode(p.ocdMode); if (p.interfaceCfg) setInterfaceCfg(p.interfaceCfg); if (p.targetCfg) setTargetCfg(p.targetCfg); if (p.adapterSpeed) setAdapterSpeed(p.adapterSpeed); if (p.cfgFile) setOcdCfgFile(p.cfgFile); } }}>
-                        {Object.entries(DEVICE_PROFILES).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
-                      </select>
-                    </div>
-                    <h3>{language === "zh" ? "最大保留点数" : "Max Retained Points"}</h3>
-                    <div className="settings-row">
-                      <input type="number" value={chartMaxPoints} min={1000} max={200000} step={1000}
-                        onChange={(e) => setChartMaxPoints(Math.max(1000, Math.min(200000, Number(e.target.value) || 50000)))} />
-                      <span style={{fontSize:"0.78em",color:"var(--muted)"}}>1000 ~ 200000</span>
-                    </div>
-                  </div>
-                )}
-                {settingsTab === "toolchain" && (
-                  <div className="settings-section">
-                    <h3>{t.armToolchainBinDir}</h3>
-                    <div className="path-input-row">
-                      <input type="text" value={toolchainBinDir} onChange={(e) => setToolchainBinDir(e.target.value)} placeholder="C:\arm-gnu-toolchain\bin" />
-                      <button className="browse-button" onClick={() => pickDirectory(setToolchainBinDir)}>{t.browse}</button>
-                    </div>
-                    <h3>{t.gdbExecutablePath}</h3>
-                    <div className="path-input-row">
-                      <input type="text" value={gdbExePath} onChange={(e) => setGdbExePath(e.target.value)} placeholder="arm-none-eabi-gdb" />
-                      <button className="browse-button" onClick={() => pickFile(setGdbExePath, [{ name: "Executable", extensions: ["exe"] }])}>{t.browse}</button>
-                    </div>
-                  </div>
-                )}
-                {settingsTab === "openocd" && (
-                  <div className="settings-section">
-                    <h3>{t.openocdExecutablePath}</h3>
-                    <div className="path-input-row">
-                      <input type="text" value={ocdExePath} onChange={(e) => setOcdExePath(e.target.value)} />
-                      <button className="browse-button" onClick={() => pickFile(setOcdExePath, [{ name: "Executable", extensions: ["exe"] }])}>{t.browse}</button>
-                    </div>
-                    <h3>{t.openocdScriptsDir}</h3>
-                    <div className="path-input-row">
-                      <input type="text" value={ocdScriptsDir} onChange={(e) => setOcdScriptsDir(e.target.value)} />
-                      <button className="browse-button" onClick={() => pickDirectory(setOcdScriptsDir)}>{t.browse}</button>
-                    </div>
-                    <h3>{t.openocdCfgFile}</h3>
-                    <div className="path-input-row">
-                      <input type="text" value={ocdCfgFile} onChange={(e) => setOcdCfgFile(e.target.value)} />
-                      <button className="browse-button" onClick={() => pickFile(setOcdCfgFile, [{ name: "OpenOCD Config", extensions: ["cfg"] }])}>{t.browse}</button>
-                    </div>
-                    <h3>{t.extraCommands}</h3>
-                    <textarea value={ocdExtraCommands} onChange={(e) => setOcdExtraCommands(e.target.value)} rows={3} placeholder="-c &quot;command&quot;" />
-                    <label className="settings-checkbox">
-                      <input type="checkbox" checked={disableTelnetTcl} onChange={(e) => setDisableTelnetTcl(e.target.checked)} />
-                      <span>{t.disableTclTelnet}</span>
-                    </label>
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ── Widget Palette Modal ────────────────────────────────────── */}
-      {/* ── Context Menu ─────────────────────────────────────────── */}
-      {dashboardContextMenu && (() => {
-        const cm = dashboardContextMenu;
-        const menuX = Math.min(cm.x, window.innerWidth - 220);
-        const menuY = Math.min(cm.y, window.innerHeight - 320);
-        return (
-          <div className="dashboard-context-menu-backdrop" onClick={closeContextMenu} onContextMenu={e => e.preventDefault()}>
-            <div className="dashboard-context-menu" style={{ left: menuX, top: menuY }}>
-              {cm.kind === "widget" && cm.widgetId && (<>
-                <div className="dashboard-context-menu-title">{language==="zh"?"组件":"Widget"}</div>
-                <button className="dashboard-context-menu-item" onClick={()=>{closeContextMenu();}}>{t.openInspector||"Open Inspector"}</button>
-                <button className="dashboard-context-menu-item" onClick={()=>{duplicateDashboardWidget(cm.widgetId!);closeContextMenu();}}>{t.duplicateWidget}</button>
-                <button className="dashboard-context-menu-item" onClick={()=>{navigator.clipboard.writeText(JSON.stringify(dashboardCanvas.widgets.find(w=>w.id===cm.widgetId),null,2));closeContextMenu();}}>{t.copyWidgetJson||"Copy JSON"}</button>
-                <div className="dashboard-context-menu-divider" />
-                <button className="dashboard-context-menu-item danger" onClick={()=>{deleteDashboardWidget(cm.widgetId!);closeContextMenu();}}>{t.deleteWidget||"Delete"}</button>
-              </>)}
-              {cm.kind === "selection" && (<>
-                <div className="dashboard-context-menu-title">{selectedWidgetIds.length} {language==="zh"?"个组件":"widgets"}</div>
-                <button className="dashboard-context-menu-item" onClick={()=>{tidyArrangeSelected();closeContextMenu();}}>{t.tidyArrange||"Tidy Arrange"}</button>
-                <button className="dashboard-context-menu-item" onClick={()=>{alignSelected("left");closeContextMenu();}}>{t.alignLeft||"Align Left"}</button>
-                <button className="dashboard-context-menu-item" onClick={()=>{alignSelected("top");closeContextMenu();}}>{t.alignTop||"Align Top"}</button>
-                <button className="dashboard-context-menu-item" onClick={()=>{equalizeSelected("both");closeContextMenu();}}>{t.equalizeBoth||"Equalize Size"}</button>
-                <button className="dashboard-context-menu-item" onClick={()=>{distributeSelected("horizontal");closeContextMenu();}}>{t.distributeHorizontal||"Distribute H"}</button>
-                <div className="dashboard-context-menu-divider" />
-                <button className="dashboard-context-menu-item" onClick={()=>{duplicateSelectedWidgets();closeContextMenu();}}>{t.duplicateSelectedWidgets||"Duplicate"}</button>
-                <button className="dashboard-context-menu-item danger" onClick={()=>{deleteSelectedWidgets();closeContextMenu();}}>{t.deleteSelectedWidgets||"Delete All"}</button>
-              </>)}
-              {cm.kind === "canvas" && (<>
-                <div className="dashboard-context-menu-title">{language==="zh"?"画布":"Canvas"}</div>
-                <button className="dashboard-context-menu-item" onClick={()=>{selectAllWidgets();closeContextMenu();}}>{t.selectAllWidgets||"Select All"}</button>
-                <button className="dashboard-context-menu-item" onClick={()=>{const ws=dashboardCanvas.widgets;if(ws.length){setMultiWidgetSelection(ws.map(w=>w.id));tidyArrangeSelected();}closeContextMenu();}}>{t.tidyArrangeAll||"Tidy All"}</button>
-                <button className="dashboard-context-menu-item" onClick={()=>{clearWidgetSelection();closeContextMenu();}}>{t.clearSelection||"Clear Selection"}</button>
-              </>)}
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* ── Expression Drag Ghost ────────────────────────────────── */}
-      {expressionDrag?.active && (
-        <div className="expression-drag-ghost" style={{ left: expressionDrag.x + 12, top: expressionDrag.y + 12 }}>
-          {expressionDrag.payload.label || expressionDrag.payload.expression}
-        </div>
-      )}
-
-      {/* ── Palette Drag Ghost ────────────────────────────────────── */}
-      {paletteDrag?.active && (
-        <div className="widget-drag-ghost" style={{ left: paletteDrag.x + 12, top: paletteDrag.y + 12 }}>
-          <div className="widget-drag-ghost-preview">
-            <WidgetCatalogPreview type={paletteDrag.type} />
-          </div>
-          <div className="widget-drag-ghost-title">{getWidgetTitle(paletteDrag.type)}</div>
-        </div>
-      )}
-
-      {/* ── Toast Stack (bottom-right) ──────────────────────────────── */}
-      {toasts.length > 0 && (
-        <div className="toast-stack">
-          {toasts.map((toast) => (
-            <div key={toast.id} className={`toast-card toast-${toast.type}`} onClick={() => dismissToast(toast.id)}>
-              <div className="toast-icon">
-                {toast.type === "success" ? "✓" : toast.type === "error" ? "✕" : toast.type === "warning" ? "⚠" : "ℹ"}
-              </div>
-              <div className="toast-body">
-                <div className="toast-title">{toast.title}</div>
-                {toast.message && <div className="toast-message">{toast.message}</div>}
-              </div>
-              <button className="toast-close" onClick={(e) => { e.stopPropagation(); dismissToast(toast.id); }}>&times;</button>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* ── Dock Drop Preview ──────────────────────────────────────── */}
-      {dockPreview && (
-        <div
-          className="dock-drop-preview"
-          style={{ left: dockPreview.rect.x, top: dockPreview.rect.y, width: dockPreview.rect.w, height: dockPreview.rect.h }}
-        >
-          <span>{dockPreview.zone.toUpperCase()}</span>
-        </div>
-      )}
-
-      {/* ── Floating Panel Layer ──────────────────────────────────────── */}
-      {Object.values(dockPanels).filter(p => p.zone === "floating" && p.visible && p.floating).map(p => {
-        const f = p.floating!;
-        return (
-          <div
-            key={p.id}
-            ref={(el) => { floatingPanelRefs.current[p.id] = el; }}
-            className={`floating-panel${floatingDragRef.current?.id === p.id ? " dragging" : ""}`}
-            style={{ left: f.x, top: f.y, width: f.w, height: f.h }}
-          >
-            <div className="floating-panel-header dockable-panel-header" onPointerDown={(e) => handleFloatingPanelPointerDown(p.id, e)}>
-              <span className="floating-panel-title">{p.title}</span>
-              <div className="floating-panel-actions">
-                <button
-                  className="floating-panel-action"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={(e) => { e.preventDefault(); e.stopPropagation(); dockPanelTo(p.id); }}
-                  title={language === "zh" ? "停靠回去" : "Dock back"}
-                >⇲</button>
-                <button
-                  className="floating-panel-action"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={(e) => { e.preventDefault(); e.stopPropagation(); hidePanel(p.id); }}
-                  title={language === "zh" ? "关闭" : "Close"}
-                >×</button>
-              </div>
-            </div>
-            <div className="floating-panel-body">
-              {p.id === "watch" && renderWatchPanelContent()}
-              {p.id === "console" && renderConsolePanelContent({ floating: true })}
-              {p.id === "inspector" && renderInspectorPanelContent()}
-              {p.id === "dataSources" && renderDataSourcesPanelContent()}
-            </div>
-            <div className="dock-panel-resize-handle" onPointerDown={(e) => handleFloatingResizePointerDown(p.id, e)} />
-          </div>
-        );
-      })}
+      {/* ── All modals, overlays, and floating UI ──────────────── */}
+      <AppModals
+        devToolsOpen={devToolsOpen}
+        setDevToolsOpen={setDevToolsOpen}
+        status={status}
+        tools={tools}
+        gdbStatus={gdbStatus}
+        expression={expression}
+        evalLoading={evalLoading}
+        evalResult={evalResult}
+        memBytesResult={memBytesResult}
+        monitorResult={monitorResult}
+        evalError={evalError}
+        miCommand={miCommand}
+        setExpression={setExpression}
+        setMiCommand={setMiCommand}
+        checkStatus={checkStatus}
+        checkToolchain={checkToolchain}
+        evaluateExpr={evaluateExpr}
+        readCpuid={readCpuid}
+        readCpuidByBytes={readCpuidByBytes}
+        readCpuidByMdw={readCpuidByMdw}
+        sendCustomMiCommand={sendCustomMiCommand}
+        t={t as I18nDict}
+        symbolBrowserOpen={symbolBrowserOpen}
+        setSymbolBrowserOpen={setSymbolBrowserOpen}
+        elfPath={elfPath}
+        symbolSearch={symbolSearch}
+        setSymbolSearch={setSymbolSearch}
+        symbols={symbols}
+        symbolsLoading={symbolsLoading}
+        symbolsError={symbolsError}
+        includeFunctions={includeFunctions}
+        setIncludeFunctions={setIncludeFunctions}
+        symbolTypeFilter={symbolTypeFilter}
+        setSymbolTypeFilter={setSymbolTypeFilter}
+        symbolTypeCache={symbolTypeCache}
+        symbolTypeLoading={symbolTypeLoading}
+        watchVars={watchVars}
+        loadElfSymbols={loadElfSymbols}
+        resolveSymbolType={resolveSymbolType}
+        addWatchFromSymbol={addWatchFromSymbol}
+        variablePickerOpen={variablePickerOpen}
+        setVariablePickerOpen={setVariablePickerOpen}
+        symbolLoadSource={symbolLoadSource}
+        symbolLoadMessage={symbolLoadMessage}
+        variableTree={variableTree}
+        variableTreeLoading={variableTreeLoading}
+        variableTreeError={variableTreeError}
+        variableProviderMode={variableProviderMode}
+        selectedSourceFile={selectedSourceFile}
+        variableSearch={variableSearch}
+        expandedVariableIds={expandedVariableIds}
+        selectedVariableNodeId={selectedVariableNodeId}
+        collapsedVariableFileGroups={collapsedVariableFileGroups}
+        collapsedSourceDirs={collapsedSourceDirs}
+        pickerLeftWidth={pickerLeftWidth}
+        pickerRightWidth={pickerRightWidth}
+        projectRootForVariablePicker={projectRootForVariablePicker}
+        sourceFileTree={sourceFileTree}
+        sourceFilesForSidebar={sourceFilesForSidebar}
+        symbolCacheStats={symbolCacheStats}
+        recentAddedExpressions={recentAddedExpressions}
+        selectedWidgetId={selectedWidgetId}
+        language={language}
+        setSelectedSourceFile={setSelectedSourceFile}
+        setVariableSearch={setVariableSearch}
+        setCollapsedSourceDirs={setCollapsedSourceDirs}
+        setCollapsedVariableFileGroups={setCollapsedVariableFileGroups}
+        setSelectedVariableNodeId={setSelectedVariableNodeId}
+        setVariableProviderMode={setVariableProviderMode}
+        loadVariablesWithCache={loadVariablesWithCache}
+        expandVariableNode={expandVariableNode}
+        addVariableNodeToWatch={addVariableNodeToWatch}
+        batchAddDrawableChildren={batchAddDrawableChildren}
+        getFilteredVariableTree={getFilteredVariableTree}
+        getGroupedVariableTree={getGroupedVariableTree}
+        hasVariablePickerViewFilter={hasVariablePickerViewFilter}
+        getValidVariableCount={getValidVariableCount}
+        resetVariablePickerViewState={resetVariablePickerViewState}
+        onBindExpressionToWidget={bindExpressionToWidget}
+        setProfileMessage={setProfileMessage}
+        setDashboardMode={setDashboardMode}
+        addWatchExpression={addWatchExpression}
+        handlePickerResizerDown={handlePickerResizerDown}
+        commandPaletteOpen={commandPaletteOpen}
+        commandQuery={commandQuery}
+        commandSelectedIdx={commandSelectedIdx}
+        getCommandActions={getCommandActions}
+        getFilteredCommandActions={getFilteredCommandActions}
+        setCommandPaletteOpen={setCommandPaletteOpen}
+        setCommandQuery={setCommandQuery}
+        setCommandSelectedIdx={setCommandSelectedIdx}
+        debugSnapshotOpen={debugSnapshotOpen}
+        debugSnapshotTab={debugSnapshotTab}
+        buildAgentSnapshot={buildAgentSnapshot}
+        setDebugSnapshotOpen={setDebugSnapshotOpen}
+        setDebugSnapshotTab={setDebugSnapshotTab}
+        agentBridgeOpen={agentBridgeOpen}
+        agentBridgeEnabled={agentBridgeEnabled}
+        agentSnapshotPath={agentSnapshotPath}
+        agentSnapshotIntervalMs={agentSnapshotIntervalMs}
+        agentLastWriteMs={agentLastWriteMs}
+        agentBridgeError={agentBridgeError}
+        writeAgentSnapshot={writeAgentSnapshot}
+        setAgentBridgeOpen={setAgentBridgeOpen}
+        setAgentBridgeEnabled={setAgentBridgeEnabled}
+        setAgentSnapshotPath={setAgentSnapshotPath}
+        setAgentSnapshotIntervalMs={setAgentSnapshotIntervalMs}
+        workspaceRenameOpen={workspaceRenameOpen}
+        workspaceRenameDraft={workspaceRenameDraft}
+        setWorkspaceRenameOpen={setWorkspaceRenameOpen}
+        setWorkspaceRenameDraft={setWorkspaceRenameDraft}
+        applyWorkspaceRename={applyWorkspaceRename}
+        settingsOpen={settingsOpen}
+        settingsTab={settingsTab}
+        appTheme={appTheme}
+        deviceProfile={deviceProfile}
+        chartMaxPoints={chartMaxPoints}
+        toolchainBinDir={toolchainBinDir}
+        gdbExePath={gdbExePath}
+        ocdExePath={ocdExePath}
+        ocdScriptsDir={ocdScriptsDir}
+        ocdCfgFile={ocdCfgFile}
+        ocdExtraCommands={ocdExtraCommands}
+        disableTelnetTcl={disableTelnetTcl}
+        setSettingsOpen={setSettingsOpen}
+        setSettingsTab={setSettingsTab}
+        setLanguage={setLanguage}
+        setAppTheme={setAppTheme}
+        handleDeviceProfileSelect={handleDeviceProfileSelect}
+        setChartMaxPoints={setChartMaxPoints}
+        setToolchainBinDir={setToolchainBinDir}
+        setGdbExePath={setGdbExePath}
+        setOcdExePath={setOcdExePath}
+        setOcdScriptsDir={setOcdScriptsDir}
+        setOcdCfgFile={setOcdCfgFile}
+        setOcdExtraCommands={setOcdExtraCommands}
+        setDisableTelnetTcl={setDisableTelnetTcl}
+        dashboardContextMenu={dashboardContextMenu}
+        selectedWidgetIds={selectedWidgetIds}
+        dashboardCanvas={dashboardCanvas}
+        closeContextMenu={closeContextMenu}
+        duplicateDashboardWidget={duplicateDashboardWidget}
+        deleteDashboardWidget={deleteDashboardWidget}
+        tidyArrangeSelected={tidyArrangeSelected}
+        alignSelected={alignSelected}
+        equalizeSelected={equalizeSelected}
+        distributeSelected={distributeSelected}
+        duplicateSelectedWidgets={duplicateSelectedWidgets}
+        deleteSelectedWidgets={deleteSelectedWidgets}
+        selectAllWidgets={selectAllWidgets}
+        clearWidgetSelection={clearWidgetSelection}
+        setMultiWidgetSelection={setMultiWidgetSelection}
+        expressionDrag={expressionDrag}
+        paletteDrag={paletteDrag}
+        toasts={toasts}
+        dismissToast={dismissToast}
+      />
     </div>
   );
 }

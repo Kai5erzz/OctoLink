@@ -11,6 +11,7 @@ node_modules
 dist
 dist-ssr
 *.local
+src-tauri/resources/octolink-mcp-proxy.exe
 
 # Editor directories and files
 .vscode/*

@@ -1,43 +1,6 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
-
+import { useState, useEffect, useRef, useCallback } from "react";
+import type { WatchVariable, WatchHistoryMap, PlotChannelConfig, PlotYScaleMode, PlotXMode, SessionMarker } from "../../types";
 import { CHART_COLORS } from "../../app/constants";
-
-import type { WatchVariable } from "../../types/gdb";
-import type {
-  WatchHistoryMap,
-  SessionMarker,
-  PlotYScaleMode,
-  PlotXMode,
-  PlotChannelConfig,
-} from "../../types/plot";
-
-export interface LivePlotCanvasProps {
-  watchVars: WatchVariable[];
-  historyRef: React.RefObject<WatchHistoryMap>;
-  visibleIds: Record<string, boolean>;
-  plotChannelCfg: Record<string, PlotChannelConfig>;
-  windowSec: number;
-  version: number;
-  autoScale: boolean;
-  emptyMessage: string;
-  yZoom: number;
-  yScaleMode: PlotYScaleMode;
-  plotXMode: PlotXMode;
-  xZoom?: number;
-  xPan?: number;
-  selectedWatchId: string | null;
-  lang: string;
-  markers: SessionMarker[];
-  onViewportChange?: (patch: {
-    xZoom?: number;
-    xPan?: number;
-    xMode?: PlotXMode;
-    yZoom?: number;
-    autoScale?: boolean;
-  }) => void;
-  enableWheelZoom?: boolean;
-  wheelZoomActive?: boolean;
-}
 
 export function LivePlotCanvas({
   watchVars,
@@ -58,8 +21,26 @@ export function LivePlotCanvas({
   markers,
   onViewportChange,
   enableWheelZoom = true,
-  wheelZoomActive,
-}: LivePlotCanvasProps) {
+}: {
+  watchVars: WatchVariable[];
+  historyRef: React.RefObject<WatchHistoryMap>;
+  visibleIds: Record<string, boolean>;
+  plotChannelCfg: Record<string, PlotChannelConfig>;
+  windowSec: number;
+  version: number;
+  autoScale: boolean;
+  emptyMessage: string;
+  yZoom: number;
+  yScaleMode: PlotYScaleMode;
+  plotXMode: PlotXMode;
+  xZoom?: number;
+  xPan?: number;
+  selectedWatchId: string | null;
+  lang: string;
+  markers: SessionMarker[];
+  onViewportChange?: (patch: { xZoom?: number; xPan?: number; xMode?: PlotXMode; yZoom?: number; autoScale?: boolean }) => void;
+  enableWheelZoom?: boolean;
+}) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const [resizeVersion, setResizeVersion] = useState(0);
@@ -67,7 +48,6 @@ export function LivePlotCanvas({
   const timeRangeRef = useRef({ tStart: 0, tEnd: 0, padLeft: 72, padTop: 20, plotW: 0, plotH: 0 });
   const lockedYRangeRef = useRef<{ min: number; max: number } | null>(null);
   const prevAutoScaleRef = useRef(autoScale);
-  const currentYRangeRef = useRef<{ min: number; max: number } | null>(null);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -110,16 +90,6 @@ export function LivePlotCanvas({
     const PAD = { top: 20, right: 18, bottom: 28, left: 72 };
     const plotW = W - PAD.left - PAD.right;
     const plotH = H - PAD.top - PAD.bottom;
-    const plotRect = { x: PAD.left, y: PAD.top, width: plotW, height: plotH };
-
-    // ── Stable Y coordinate mapping ────────────────────────────────────
-    function yToPx(value: number, rangeMin: number, rangeMax: number, rectY: number, rectH: number): number {
-      const span = rangeMax - rangeMin;
-      if (!Number.isFinite(value) || !Number.isFinite(span) || Math.abs(span) < 1e-12) {
-        return rectY + rectH / 2;
-      }
-      return rectY + rectH - ((value - rangeMin) / span) * rectH;
-    }
 
     const visible = watchVars.filter((v) => {
       const cfg = plotChannelCfg[v.id];
@@ -219,25 +189,20 @@ export function LivePlotCanvas({
       const pan = clampNum(xPanArg, 0, 1);
       const bounds = getFiniteTimeBounds(allPts);
 
-      // No valid data: show a default window ending at now
       if (!bounds) {
         return { tStart: now - baseWindowMs, tEnd: now, debugDataSpan: 0 };
       }
 
       const { tMin, tMax, dataSpan } = bounds;
 
-      // ── rolling ────────────────────────────────────────────────────
       if (mode === "rolling") {
         const visibleSpan = baseWindowMs / zoom;
         if (dataSpan < visibleSpan) {
-          // Warm-up: anchor LEFT at first data point, curve铺开 from left to right
           return { tStart: tMin, tEnd: tMin + visibleSpan, debugDataSpan: dataSpan };
         }
-        // Normal scrolling: right edge = latest data point, old data scrolls left
         return { tStart: tMax - visibleSpan, tEnd: tMax, debugDataSpan: dataSpan };
       }
 
-      // ── full_history ───────────────────────────────────────────────
       if (mode === "full_history") {
         const minSpan = 1000;
         const rawSpan = Math.max(dataSpan, minSpan);
@@ -247,20 +212,15 @@ export function LivePlotCanvas({
         const fullSpan = Math.max(minSpan, fullEnd - fullStart);
 
         if (zoom <= 1.001) {
-          // Show entire history, completely ignoring windowSec
           return { tStart: fullStart, tEnd: fullEnd, debugDataSpan: dataSpan };
         }
 
-        // xZoom > 1: zoom into a portion of full history, shifted by xPan
         const visibleSpan = Math.max(minSpan, fullSpan / zoom);
         const maxShift = Math.max(0, fullSpan - visibleSpan);
         const tStart = fullStart + maxShift * pan;
         return { tStart, tEnd: tStart + visibleSpan, debugDataSpan: dataSpan };
       }
 
-      // ── auto_fit ───────────────────────────────────────────────────
-      // Compact fit to current data, with padding. Distinct from full_history
-      // because it doesn't preserve "history" semantics — it just fits.
       const minSpan = 1000;
       const rawSpan = Math.max(dataSpan, minSpan);
       const pad = Math.max(rawSpan * 0.08, 250);
@@ -281,7 +241,6 @@ export function LivePlotCanvas({
     const { tStart, tEnd, debugDataSpan } = computePlotTimeRange(allVisiblePoints, windowSec, plotXMode, xZoom, _xPan);
     const safeTimeSpan = Math.max(1, tEnd - tStart);
     const toX = (t: number) => PAD.left + ((t - tStart) / safeTimeSpan) * plotW;
-    // Store time range for crosshair
     timeRangeRef.current = { tStart, tEnd, padLeft: PAD.left, padTop: PAD.top, plotW, plotH };
 
     // Build series data within time range
@@ -306,9 +265,8 @@ export function LivePlotCanvas({
       return;
     }
 
-    // ── Auto-scale Y lock: capture range when user disables auto-scale ──
+    // ── Auto-scale Y lock ──────────────────────────────────────────
     if (prevAutoScaleRef.current && !autoScale) {
-      // Transitioning from auto to locked: capture current auto range
       let captureLo = Infinity, captureHi = -Infinity;
       for (const s of seriesData) {
         if (s.points.length === 0) continue;
@@ -324,47 +282,29 @@ export function LivePlotCanvas({
 
     // ── Range / draw helpers ─────────────────────────────────────────
     function computeRange(points: { v: number }[], cfg: PlotChannelConfig | undefined): { min: number; max: number } {
-      const safeYZoom = Math.max(yZoom, 0.01);
-
-      // Manual per-channel Y takes priority
       if (cfg?.yMode === "manual" && Number.isFinite(cfg.yMin) && Number.isFinite(cfg.yMax) && cfg.yMax! > cfg.yMin!) {
-        const scale = (cfg?.yScale ?? 1) * safeYZoom;
+        const scale = cfg?.yScale ?? 1;
         const center = (cfg.yMin! + cfg.yMax!) / 2;
-        const half = ((cfg.yMax! - cfg.yMin!) / 2) / Math.max(scale, 0.01);
-        const lo = center - half, hi = center + half;
-        return { min: lo, max: hi };
+        const half = ((cfg.yMax! - cfg.yMin!) / 2) / Math.max(scale * yZoom, 0.01);
+        return { min: center - half, max: center + half };
       }
-      // When autoScale is off, use locked range (yZoom still applies to locked range)
       if (!autoScale && lockedYRangeRef.current) {
         const lr = lockedYRangeRef.current;
         const center = (lr.min + lr.max) / 2;
-        const half = ((lr.max - lr.min) / 2) / Math.max(safeYZoom, 0.01);
+        const half = ((lr.max - lr.min) / 2) / Math.max(yZoom, 0.01);
         const lo = center - half;
         const hi = center + half;
         if (hi - lo < 1e-6) return { min: center - 0.5, max: center + 0.5 };
         return { min: lo, max: hi };
       }
-      // Auto range from data — filter NaN/Infinity
       let lo = Infinity, hi = -Infinity;
-      for (const p of points) {
-        if (!Number.isFinite(p.v)) continue;
-        if (p.v < lo) lo = p.v;
-        if (p.v > hi) hi = p.v;
-      }
-      if (!Number.isFinite(lo) || !Number.isFinite(hi)) return { min: -1, max: 1 };
-      // min == max: expand to avoid division by zero
-      if (Math.abs(hi - lo) < 1e-12) {
-        const abs = Math.abs(lo);
-        const expand = abs > 1 ? abs * 0.05 : 1;
-        lo -= expand; hi += expand;
-      }
-      // 8% padding
-      const pad = (hi - lo) * 0.08;
-      lo -= pad; hi += pad;
-      // Apply yScale * yZoom centered
-      const scale = (cfg?.yScale ?? 1) * safeYZoom;
+      for (const p of points) { if (p.v < lo) lo = p.v; if (p.v > hi) hi = p.v; }
+      if (!Number.isFinite(lo) || !Number.isFinite(hi)) return { min: 0, max: 1 };
+      const margin = (hi - lo) * 0.1 || 1;
+      lo -= margin; hi += margin;
+      const scale = cfg?.yScale ?? 1;
       const center = (lo + hi) / 2;
-      const half = ((hi - lo) / 2) / Math.max(scale, 0.01);
+      const half = ((hi - lo) / 2) / Math.max(scale * yZoom, 0.01);
       lo = center - half; hi = center + half;
       if (hi - lo < 1e-6) { lo = center - 0.5; hi = center + 0.5; }
       return { min: lo, max: hi };
@@ -388,14 +328,7 @@ export function LivePlotCanvas({
       let started = false;
       let lastPoint: { t: number; sessionId?: number } | null = null;
       for (const p of sampledPoints) {
-        // Break path on non-finite values
-        if (!Number.isFinite(p.v)) {
-          started = false; lastPoint = null; continue;
-        }
-        const x = toX(p.t);
-        const yRaw = toY(p.v);
-        // Soft pixel clamp to prevent extreme canvas path coordinates
-        const y = Math.max(plotRect.y - 10000, Math.min(plotRect.y + plotRect.height + 10000, yRaw));
+        const x = toX(p.t), y = toY(p.v);
         const shouldBreak = !lastPoint
           || (p.sessionId !== undefined && lastPoint.sessionId !== undefined && p.sessionId !== lastPoint.sessionId)
           || (p.t - lastPoint.t > maxGapMs);
@@ -409,7 +342,6 @@ export function LivePlotCanvas({
       if (points.length === 0) return;
       ctx.fillStyle = color;
       const drawPt = (p: { t: number; v: number }) => {
-        if (!Number.isFinite(p.v)) return;
         ctx.beginPath(); ctx.arc(toX(p.t), toY(p.v), 2.5, 0, Math.PI * 2); ctx.fill();
       };
       if (points.length <= 3) { points.forEach(drawPt); } else { drawPt(points[points.length - 1]); }
@@ -445,12 +377,11 @@ export function LivePlotCanvas({
       const yTicks = computeNiceTicks(yMin, yMax, maxTicks);
       const gridColor = subtle ? "#f0ebe3" : "#e8e0d4";
 
-      // Draw grid lines
       if (showGrid) {
         ctx.strokeStyle = gridColor;
         ctx.lineWidth = 0.5;
         for (const tick of yTicks) {
-          const y = yToPx(tick, yMin, yMax, top, height);
+          const y = top + height - ((tick - yMin) / (yMax - yMin)) * height;
           if (y < top - 1 || y > top + height + 1) continue;
           ctx.beginPath();
           ctx.moveTo(gridLeft, y);
@@ -459,13 +390,12 @@ export function LivePlotCanvas({
         }
       }
 
-      // Draw tick labels
       ctx.fillStyle = color;
       ctx.font = "10px monospace";
       ctx.textAlign = align === "right" ? "right" : "left";
       ctx.textBaseline = "middle";
       for (const tick of yTicks) {
-        const y = yToPx(tick, yMin, yMax, top, height);
+        const y = top + height - ((tick - yMin) / (yMax - yMin)) * height;
         if (y < top - 4 || y > top + height + 4) continue;
         ctx.fillText(formatTickValue(tick), labelX, y);
       }
@@ -492,36 +422,21 @@ export function LivePlotCanvas({
     if (yScaleMode === "global") {
       let yMin = Infinity, yMax = -Infinity;
       for (const s of seriesData) {
-        for (const p of s.points) {
-          if (!Number.isFinite(p.v)) continue;
-          if (p.v < yMin) yMin = p.v;
-          if (p.v > yMax) yMax = p.v;
-        }
+        for (const p of s.points) { if (p.v < yMin) yMin = p.v; if (p.v > yMax) yMax = p.v; }
       }
       const singleCfg = visible.length === 1 ? plotChannelCfg[visible[0].id] : undefined;
       if (singleCfg?.yMode === "manual" && Number.isFinite(singleCfg.yMin) && Number.isFinite(singleCfg.yMax) && singleCfg.yMax! > singleCfg.yMin!) {
         yMin = singleCfg.yMin!; yMax = singleCfg.yMax!;
       } else if (autoScale) {
-        if (Math.abs(yMax - yMin) < 1e-12) {
-          const abs = Math.abs(yMin);
-          const expand = abs > 1 ? abs * 0.05 : 1;
-          yMin -= expand; yMax += expand;
-        }
-        const margin = (yMax - yMin) * 0.08;
+        const margin = (yMax - yMin) * 0.1 || 1;
         yMin -= margin; yMax += margin;
       } else {
-        // autoScale off: use locked range if available
         if (lockedYRangeRef.current) {
           yMin = lockedYRangeRef.current.min;
           yMax = lockedYRangeRef.current.max;
         } else {
           if (!Number.isFinite(yMin) || !Number.isFinite(yMax)) { yMin = 0; yMax = 1; }
-          if (Math.abs(yMax - yMin) < 1e-12) {
-            const abs = Math.abs(yMin);
-            const expand = abs > 1 ? abs * 0.05 : 1;
-            yMin -= expand; yMax += expand;
-          }
-          const margin = (yMax - yMin) * 0.08;
+          const margin = (yMax - yMin) * 0.1 || 1;
           yMin -= margin; yMax += margin;
         }
       }
@@ -530,13 +445,10 @@ export function LivePlotCanvas({
       const half = ((yMax - yMin) / 2) / Math.max(effectiveYZoom, 0.01);
       yMin = center - half; yMax = center + half;
       if (yMax - yMin < 1e-6) { yMin = center - 0.5; yMax = center + 0.5; }
-      currentYRangeRef.current = { min: yMin, max: yMax };
 
-      // Draw plot area border
       ctx.strokeStyle = plotBorder; ctx.lineWidth = 1;
       ctx.strokeRect(PAD.left, PAD.top, plotW, plotH);
 
-      // Draw Y axis ticks with smart labels
       drawYAxisTicks(PAD.top, plotH, yMin, yMax, {
         labelX: PAD.left - 8,
         gridLeft: PAD.left,
@@ -548,19 +460,12 @@ export function LivePlotCanvas({
       });
 
       drawXGridAndLabels();
-      const toY = (v: number) => yToPx(v, yMin, yMax, PAD.top, plotH);
-      // Clip to plot area before drawing curves
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(plotRect.x, plotRect.y, plotRect.width, plotRect.height);
-      ctx.clip();
+      const toY = (v: number) => PAD.top + plotH - ((v - yMin) / (yMax - yMin)) * plotH;
       for (let si = 0; si < seriesData.length; si++) {
         const s = seriesData[si];
         const cfg = plotChannelCfg[s.id];
         drawSeriesLine(s.points, toY, cfg?.color ?? CHART_COLORS[si % CHART_COLORS.length], cfg?.lineWidth ?? 1.5);
       }
-      ctx.restore();
-      // Scale difference warning
       if (seriesData.length > 1) {
         const ranges = seriesData.map((s) => {
           let lo = Infinity, hi = -Infinity;
@@ -571,35 +476,35 @@ export function LivePlotCanvas({
           const maxR = Math.max(...ranges), minR = Math.min(...ranges);
           if (maxR / minR > 100) {
             ctx.fillStyle = plotMuted; ctx.font = "9px sans-serif"; ctx.textAlign = "left";
-            ctx.fillText(lang === "zh" ? "⚠ 变量量级差异较大，建议使用独立缩放或分轨显示" : "⚠ Large scale difference; use Per Channel or Stacked", PAD.left + 4, PAD.top + 12);
+            ctx.fillText(lang === "zh" ? "⚠ 变量量级差异较大，建议使用独立缩放或分轨显示" : "⚠ Large scale difference; use Per Channel or Stacked", PAD.left + 4, PAD.top + 12, plotW - 8);
             ctx.textAlign = "start";
           }
         }
       }
-      // Legend
-      ctx.font = "11px sans-serif"; let legendX = PAD.left + 8;
+      ctx.font = "11px sans-serif";
+      let legendX = PAD.left + 8;
+      let legendTop = PAD.top + 42;
       for (let si = 0; si < seriesData.length; si++) {
         const s = seriesData[si]; const cfg = plotChannelCfg[s.id];
         const color = cfg?.color ?? CHART_COLORS[si % CHART_COLORS.length];
-        ctx.fillStyle = color; ctx.fillRect(legendX, PAD.top + 6, 10, 10);
-        ctx.fillStyle = "#555"; ctx.fillText(s.expr, legendX + 14, PAD.top + 15);
-        legendX += ctx.measureText(s.expr).width + 28;
+        const labelW = ctx.measureText(s.expr).width + 28;
+        if (legendX + labelW > PAD.left + plotW - 8) { legendX = PAD.left + 8; legendTop += 16; }
+        ctx.fillStyle = color; ctx.fillRect(legendX, legendTop - 7, 10, 10);
+        ctx.fillStyle = plotMuted; ctx.fillText(s.expr, legendX + 14, legendTop);
+        legendX += labelW;
       }
     }
 
     // ── Per Channel mode ──────────────────────────────────────────────
     if (yScaleMode === "per_channel") {
-      // Find selected series for Y axis labels
       const selectedSeries = selectedWatchId ? seriesData.find((s) => s.id === selectedWatchId) : null;
       const axisSeries = selectedSeries ?? seriesData[0];
       const axisCfg = axisSeries ? plotChannelCfg[axisSeries.id] : undefined;
       const axisRange = axisSeries ? computeRange(axisSeries.points, axisCfg) : { min: 0, max: 1 };
 
-      // Draw plot area border
       ctx.strokeStyle = plotBorder; ctx.lineWidth = 1;
       ctx.strokeRect(PAD.left, PAD.top, plotW, plotH);
 
-      // Draw Y axis ticks for the selected variable
       if (axisSeries) {
         drawYAxisTicks(PAD.top, plotH, axisRange.min, axisRange.max, {
           labelX: PAD.left - 8,
@@ -611,37 +516,30 @@ export function LivePlotCanvas({
           showGrid: true,
         });
 
-        // Show selected variable name near Y axis
         ctx.fillStyle = plotChannelCfg[axisSeries.id]?.color ?? "#817566";
         ctx.font = "bold 10px sans-serif"; ctx.textAlign = "left";
         ctx.fillText(axisSeries.expr, PAD.left + 4, PAD.top + 14);
         ctx.textAlign = "start";
 
-        // Show hint that axis follows selected variable
         ctx.fillStyle = plotMuted; ctx.font = "9px sans-serif"; ctx.textAlign = "left";
-        ctx.fillText(lang === "zh" ? "左侧刻度对应当前选中变量" : "Left axis follows selected variable", PAD.left + 4, PAD.top + 26);
+        ctx.fillText(lang === "zh" ? "左侧刻度对应当前选中变量" : "Left axis follows selected variable", PAD.left + 4, PAD.top + 28);
         ctx.textAlign = "start";
       }
 
       drawXGridAndLabels();
 
-      // Clip to plot area before drawing curves
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(plotRect.x, plotRect.y, plotRect.width, plotRect.height);
-      ctx.clip();
       for (let si = 0; si < seriesData.length; si++) {
         const s = seriesData[si];
         const cfg = plotChannelCfg[s.id];
         const range = computeRange(s.points, cfg);
-        const toY = (v: number) => yToPx(v, range.min, range.max, PAD.top, plotH);
+        const toY = (v: number) => PAD.top + plotH - ((v - range.min) / (range.max - range.min)) * plotH;
         drawSeriesLine(s.points, toY, cfg?.color ?? CHART_COLORS[si % CHART_COLORS.length], cfg?.lineWidth ?? 1.5);
         drawMarkers(s.points, toY, cfg?.color ?? CHART_COLORS[si % CHART_COLORS.length]);
       }
-      ctx.restore();
 
-      // Legend with ranges
-      ctx.font = "10px sans-serif"; let legendX = PAD.left + 8; let legendY = PAD.top + 38;
+      ctx.font = "10px sans-serif";
+      let legendX = PAD.left + 8;
+      let legendY = PAD.top + 42;
       for (let si = 0; si < seriesData.length; si++) {
         const s = seriesData[si]; const cfg = plotChannelCfg[s.id];
         const color = cfg?.color ?? CHART_COLORS[si % CHART_COLORS.length];
@@ -650,7 +548,7 @@ export function LivePlotCanvas({
         const labelW = ctx.measureText(label).width + 24;
         if (legendX + labelW > PAD.left + plotW - 8) { legendX = PAD.left + 8; legendY += 14; }
         ctx.fillStyle = color; ctx.fillRect(legendX, legendY - 7, 8, 8);
-        ctx.fillStyle = "#555"; ctx.fillText(label, legendX + 12, legendY);
+        ctx.fillStyle = plotMuted; ctx.fillText(label, legendX + 12, legendY);
         legendX += labelW + 8;
       }
     }
@@ -661,7 +559,6 @@ export function LivePlotCanvas({
       const laneGap = 8;
       const laneH = Math.max(32, (plotH - laneGap * (n - 1)) / n);
 
-      // Draw X grid lines across all lanes
       const xTicks = computeTimeTicks(tStart, tEnd, 6);
       ctx.strokeStyle = plotGrid; ctx.lineWidth = 0.5;
       for (const tick of xTicks) {
@@ -676,15 +573,12 @@ export function LivePlotCanvas({
         const laneTop = PAD.top + si * (laneH + laneGap);
         const range = computeRange(s.points, cfg);
 
-        // Lane background
-        ctx.fillStyle = si % 2 === 0 ? "rgba(248,244,238,0.5)" : "rgba(253,244,229,0.3)";
+        ctx.fillStyle = si % 2 === 0 ? plotGrid + "40" : plotGrid + "20";
         ctx.fillRect(PAD.left, laneTop, plotW, laneH);
 
-        // Lane border
         ctx.strokeStyle = plotGrid; ctx.lineWidth = 0.5;
         ctx.strokeRect(PAD.left, laneTop, plotW, laneH);
 
-        // Draw Y axis ticks for this lane
         const maxTicksForLane = laneH >= 70 ? 4 : laneH >= 45 ? 3 : 2;
         drawYAxisTicks(laneTop, laneH, range.min, range.max, {
           labelX: PAD.left - 8,
@@ -697,19 +591,16 @@ export function LivePlotCanvas({
           subtle: true,
         });
 
-        // Lane label (variable name) - top left
         ctx.fillStyle = color; ctx.font = "bold 10px sans-serif"; ctx.textAlign = "left";
         const labelY = laneTop + (laneH >= 45 ? 14 : 10);
         ctx.fillText(s.expr, PAD.left + 4, labelY);
 
-        // Current value - top right
         const last = s.points.length > 0 ? s.points[s.points.length - 1] : null;
         if (last) {
           ctx.fillStyle = color; ctx.font = "bold 11px monospace"; ctx.textAlign = "right";
           ctx.fillText(formatTickValue(last.v), PAD.left + plotW - 6, labelY);
         }
 
-        // Range info - below current value if enough space
         if (laneH >= 55) {
           ctx.fillStyle = plotMuted; ctx.font = "9px monospace"; ctx.textAlign = "right";
           const rangeStr = `${formatTickValue(range.min)} ~ ${formatTickValue(range.max)}`;
@@ -717,18 +608,11 @@ export function LivePlotCanvas({
         }
         ctx.textAlign = "start";
 
-        // Clip to lane area before drawing curves
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(PAD.left, laneTop, plotW, laneH);
-        ctx.clip();
-        const toY = (v: number) => yToPx(v, range.min, range.max, laneTop, laneH);
+        const toY = (v: number) => laneTop + laneH - ((v - range.min) / (range.max - range.min)) * laneH;
         drawSeriesLine(s.points, toY, color, cfg?.lineWidth ?? 1.5);
         drawMarkers(s.points, toY, color);
-        ctx.restore();
       }
 
-      // X axis labels at bottom
       ctx.fillStyle = plotMuted; ctx.font = "10px monospace"; ctx.textAlign = "center";
       for (const tick of xTicks) {
         const x = PAD.left + ((tick - tStart) / safeTimeSpan) * plotW;
@@ -738,31 +622,29 @@ export function LivePlotCanvas({
     }
 
     // ── Draw session markers (shared across all modes) ───────────
-    function drawMarkersOnPlot() {
-      if (markers.length === 0) return;
+    if (markers.length > 0) {
       const visibleMarkers = markers.filter((m) => m.t >= tStart && m.t <= tEnd);
-      if (visibleMarkers.length === 0) return;
-      ctx.save();
-      for (const mk of visibleMarkers) {
-        const x = PAD.left + ((mk.t - tStart) / safeTimeSpan) * plotW;
-        // Dashed vertical line
-        ctx.strokeStyle = "rgba(180,140,100,0.55)";
-        ctx.lineWidth = 1;
-        ctx.setLineDash([4, 4]);
-        ctx.beginPath();
-        ctx.moveTo(x, PAD.top);
-        ctx.lineTo(x, PAD.top + plotH);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        // Label at top
-        ctx.fillStyle = plotMuted;
-        ctx.font = "9px sans-serif";
-        ctx.textAlign = "center";
-        const labelY = PAD.top - 4;
-        ctx.fillText(mk.label, x, labelY > 8 ? labelY : PAD.top + 10);
-        ctx.textAlign = "start";
+      if (visibleMarkers.length > 0) {
+        ctx.save();
+        for (const mk of visibleMarkers) {
+          const x = PAD.left + ((mk.t - tStart) / safeTimeSpan) * plotW;
+          ctx.strokeStyle = "rgba(180,140,100,0.55)";
+          ctx.lineWidth = 1;
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.moveTo(x, PAD.top);
+          ctx.lineTo(x, PAD.top + plotH);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = plotMuted;
+          ctx.font = "9px sans-serif";
+          ctx.textAlign = "center";
+          const labelY = PAD.top - 4;
+          ctx.fillText(mk.label, x, labelY > 8 ? labelY : PAD.top + 10);
+          ctx.textAlign = "start";
+        }
+        ctx.restore();
       }
-      ctx.restore();
     }
 
     // ── Debug: X axis mode info ──────────────────────────────────────
@@ -772,11 +654,9 @@ export function LivePlotCanvas({
     ctx.fillText(
       `${plotXMode} span=${((tEnd - tStart) / 1000).toFixed(2)}s data=${(debugDataSpan / 1000).toFixed(2)}s zoom=${xZoom.toFixed(1)}x pts=${allVisiblePoints.length}`,
       PAD.left + 6,
-      PAD.top + 26,
+      PAD.top + plotH + 14,
     );
-
-    drawMarkersOnPlot();
-  }, [version, resizeVersion, watchVars, visibleIds, plotChannelCfg, windowSec, autoScale, yZoom, yScaleMode, plotXMode, xZoom, selectedWatchId, historyRef, lang, markers]);
+  }, [version, resizeVersion, watchVars, visibleIds, plotChannelCfg, windowSec, autoScale, yZoom, yScaleMode, plotXMode, xZoom, _xPan, selectedWatchId, historyRef, lang, markers, emptyMessage]);
 
   // ── Crosshair mouse handlers ─────────────────────────────────────────
   const handlePlotPointerMove = useCallback((e: React.PointerEvent) => {
@@ -787,7 +667,6 @@ export function LivePlotCanvas({
     if (plotW <= 0 || plotH <= 0) { setPlotHover(null); return; }
     const safeSpan = Math.max(1, tEnd - tStart);
     const hoverT = tStart + ((x - padLeft) / plotW) * safeSpan;
-    // Find nearest point for each visible series
     const hPoints: { expr: string; value: number; color: string; sessionId?: number }[] = [];
     const visible = watchVars.filter((v) => {
       const cfg = plotChannelCfg[v.id];
@@ -797,17 +676,18 @@ export function LivePlotCanvas({
       const v = visible[si];
       const history = historyRef.current[v.id];
       if (!history || history.length === 0) continue;
-      let best = history[0];
-      let bestDist = Math.abs(best.t - hoverT);
-      for (let i = 1; i < history.length; i++) {
-        const dist = Math.abs(history[i].t - hoverT);
-        if (dist < bestDist) { best = history[i]; bestDist = dist; }
+      let lo = 0, hi = history.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (history[mid].t < hoverT) lo = mid + 1; else hi = mid;
       }
+      const right = Math.min(history.length - 1, lo);
+      const left = Math.max(0, right - 1);
+      const best = Math.abs(history[left].t - hoverT) <= Math.abs(history[right].t - hoverT) ? history[left] : history[right];
       const cfg = plotChannelCfg[v.id];
       hPoints.push({ expr: v.expression, value: best.value, color: cfg?.color ?? CHART_COLORS[si % CHART_COLORS.length], sessionId: best.sessionId });
     }
     if (hPoints.length === 0) { setPlotHover(null); return; }
-    // Sort: selected watch first
     if (selectedWatchId) {
       hPoints.sort((a, b) => {
         const aSel = watchVars.find(w => w.id === selectedWatchId && w.expression === a.expr) ? -1 : 0;
@@ -825,12 +705,6 @@ export function LivePlotCanvas({
     return Math.max(lo, Math.min(hi, v));
   }, []);
 
-  const pxToY = useCallback((px: number, rangeMin: number, rangeMax: number, rectY: number, rectH: number): number => {
-    if (rectH <= 0) return (rangeMin + rangeMax) / 2;
-    const span = rangeMax - rangeMin;
-    return rangeMin + (1 - (px - rectY) / rectH) * span;
-  }, []);
-
   const handlePlotDoubleClick = useCallback(() => {
     if (onViewportChange) {
       onViewportChange({ xMode: "auto_fit", xZoom: 1, xPan: 1, yZoom: 1, autoScale: true });
@@ -839,67 +713,64 @@ export function LivePlotCanvas({
     }
   }, [plotXMode, onViewportChange]);
 
-  const effectiveWheelZoomActive = wheelZoomActive ?? enableWheelZoom;
+  // Refs for values read inside the wheel handler to avoid stale closures.
+  const yZoomRef = useRef(yZoom);
+  yZoomRef.current = yZoom;
+  const xZoomRef = useRef(xZoom);
+  xZoomRef.current = xZoom;
+  const xPanRef = useRef(_xPan);
+  xPanRef.current = _xPan;
+  const plotXModeRef = useRef(plotXMode);
+  plotXModeRef.current = plotXMode;
+  const onViewportChangeRef = useRef(onViewportChange);
+  onViewportChangeRef.current = onViewportChange;
 
-  const processPlotWheel = useCallback((e: WheelEvent, el: HTMLElement) => {
-    const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
-    if (e.shiftKey) {
-      if (onViewportChange) {
-        const rect = el.getBoundingClientRect();
-        const mouseY = e.clientY - rect.top;
-        const yRange = currentYRangeRef.current;
-        if (yRange && timeRangeRef.current.plotH > 0) {
-          const anchorValue = pxToY(mouseY, yRange.min, yRange.max, timeRangeRef.current.padTop, timeRangeRef.current.plotH);
-          const oldSpan = yRange.max - yRange.min;
-          const newSpan = oldSpan * (1 / factor);
-          const clampedSpan = clampNum(newSpan, 1e-6, 1e12);
-          const ratioAbove = (yRange.max - anchorValue) / oldSpan;
-          const ratioBelow = (anchorValue - yRange.min) / oldSpan;
-          const newMax = anchorValue + ratioAbove * clampedSpan;
-          const newMin = anchorValue - ratioBelow * clampedSpan;
-          const newZoom = clampNum(yZoom * factor, 0.1, 20);
-          lockedYRangeRef.current = { min: newMin, max: newMax };
-          onViewportChange({ yZoom: newZoom, autoScale: false });
-        } else {
-          onViewportChange({ yZoom: clampNum(yZoom * factor, 0.1, 20), autoScale: false });
-        }
-      }
-    } else if (e.altKey) {
-      const panDelta = e.deltaY < 0 ? 0.08 : -0.08;
-      if (onViewportChange) {
-        const patch: { xPan?: number; xMode?: PlotXMode } = { xPan: clampNum(_xPan + panDelta, 0, 1) };
-        if (plotXMode === "auto_fit") patch.xMode = "full_history";
-        onViewportChange(patch);
-      }
-    } else {
-      if (onViewportChange) {
-        const patch: { xZoom?: number; xMode?: PlotXMode } = { xZoom: clampNum(xZoom * factor, 0.2, 50) };
-        if (plotXMode === "auto_fit") patch.xMode = "full_history";
-        onViewportChange(patch);
-      }
-    }
-  }, [onViewportChange, yZoom, xZoom, _xPan, plotXMode]);
-
-  // Native wheel listener — HMR-safe, cleaned up on unmount/deps change.
-  // When effectiveWheelZoomActive is true, prevents default scroll and zooms the plot.
-  // When false, returns early — event bubbles normally and page scrolls.
+  // Native wheel listener with { passive: false } so preventDefault() works.
+  // Coalesces wheel events per animation frame via requestAnimationFrame,
+  // then commits the viewport change to React state via onViewportChange.
   useEffect(() => {
     const el = containerRef.current;
-    if (!el) return;
-    const onWheel = (ev: WheelEvent) => {
-      if (!enableWheelZoom || !effectiveWheelZoomActive) return;
-      // Block scroll chaining to parent containers
-      if (ev.cancelable) ev.preventDefault();
-      ev.stopPropagation();
-      processPlotWheel(ev, el);
+    if (!el || !enableWheelZoom) return;
+    let rafId = 0;
+    let lastEvent: WheelEvent | null = null;
+
+    const flush = () => {
+      rafId = 0;
+      const e = lastEvent;
+      if (!e) return;
+      lastEvent = null;
+      const cb = onViewportChangeRef.current;
+      if (!cb) return;
+      const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+      if (e.shiftKey) {
+        cb({ yZoom: clampNum(yZoomRef.current * factor, 0.1, 20), autoScale: false });
+      } else if (e.altKey) {
+        const panDelta = e.deltaY < 0 ? 0.08 : -0.08;
+        const patch: { xPan?: number; xMode?: PlotXMode } = { xPan: clampNum(xPanRef.current + panDelta, 0, 1) };
+        if (plotXModeRef.current === "auto_fit") patch.xMode = "full_history";
+        cb(patch);
+      } else {
+        const patch: { xZoom?: number; xMode?: PlotXMode } = { xZoom: clampNum(xZoomRef.current * factor, 0.2, 50) };
+        if (plotXModeRef.current === "auto_fit") patch.xMode = "full_history";
+        cb(patch);
+      }
     };
-    el.addEventListener("wheel", onWheel, { passive: false });
-    return () => { el.removeEventListener("wheel", onWheel); };
-  }, [enableWheelZoom, effectiveWheelZoomActive, processPlotWheel]);
+
+    const handler = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      lastEvent = e;
+      if (!rafId) rafId = requestAnimationFrame(flush);
+    };
+    el.addEventListener("wheel", handler, { passive: false });
+    return () => {
+      el.removeEventListener("wheel", handler);
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, [enableWheelZoom]);
 
   return (
     <div ref={containerRef} className="live-plot-canvas-fill"
-      data-wheel-zoom-active={effectiveWheelZoomActive ? "true" : "false"}
       onPointerMove={handlePlotPointerMove}
       onPointerLeave={handlePlotPointerLeave}
       onDoubleClick={handlePlotDoubleClick}

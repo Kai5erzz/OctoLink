@@ -1,0 +1,85 @@
+/* ── Console Panel (logs below plot) ────────────────────────────────────── */
+
+.console-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+}
+
+.console-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: 0.82em;
+  font-weight: 600;
+  color: var(--muted);
+  user-select: none;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.console-header:hover { color: var(--text); }
+
+.console-tabs {
+  display: flex;
+  gap: 0;
+  margin-left: 4px;
+}
+
+.console-controls {
+  display: flex;
+  gap: 10px;
+  margin-left: auto;
+}
+
+.console-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--mono-bg);
+  padding: 6px 10px;
+}
+
+/* ── Log lines ──────────────────────────────────────────────────────────── */
+
+.log-line {
+  font-family: "Cascadia Code", "Fira Code", "Consolas", monospace;
+  font-size: 0.7em;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.log-stderr { color: #c0392b; }
+.log-stdout { color: var(--text-soft); }
+.log-octolink { color: var(--accent); font-style: italic; }
+.log-empty { color: var(--muted); font-style: italic; font-size: 0.82em; }
+
+.log-tab {
+  padding: 4px 10px;
+  font-size: 0.8em;
+  cursor: pointer;
+  border: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  color: var(--muted);
+  background: none;
+  border-radius: 0;
+  box-shadow: none;
+  height: auto;
+}
+
+.log-tab:hover { color: var(--text); background: none; }
+.log-tab.active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}

@@ -128,6 +128,17 @@ export interface EvaluateExpressionResult {
   error?: string | null;
 }
 
+export interface WriteGdbVariableResult {
+  expression: string;
+  requestedValue: string;
+  success: boolean;
+  verified: boolean;
+  readBackValue?: string | null;
+  writeRawResponse: string;
+  readRawResponse: string;
+  error?: string | null;
+}
+
 export interface ReadMemoryBytesResult {
   address: string;
   length: number;
@@ -186,13 +197,6 @@ export interface WatchVariable {
   error_count: number;
   stale?: boolean;
   last_error?: string | null;
-  overwrite_input?: string;
-  overwrite_busy?: boolean;
-  overwrite_status?: "idle" | "writing" | "ok" | "mismatch" | "error";
-  overwrite_message?: string | null;
-  last_write_value?: string | null;
-  last_write_readback?: string | null;
-  last_write_ms?: number | null;
 }
 
 export interface WatchPollResult {
@@ -213,25 +217,30 @@ export interface WatchPollResult {
 
 export type WatchMode = "gdb_display_poll" | "halted_snapshot" | "sample_running" | "halt_read_resume" | "running_read" | "openocd_memory_sample";
 
-export interface SetGdbVariableRequest {
-  expression: string;
-  value: string;
-  timeoutMs?: number;
-  haltIfRunning?: boolean;
-  verify?: boolean;
+// ── MCP Server ─────────────────────────────────────────────────────────────
+
+export interface McpServerStatus {
+  running: boolean;
+  message: string;
+  port?: number | null;
 }
 
-export interface SetGdbVariableResult {
-  expression: string;
-  requestedValue: string;
+export interface SetupClaudeProjectRequest {
+  projectPath: string;
+  port?: number;
+  mcpHost?: string;
+  proxyPath?: string;
+  installSkill?: boolean;
+  configName?: string;
+}
+
+export interface SetupClaudeProjectResult {
   success: boolean;
-  writeRawResponse: string;
-  readbackValue?: string | null;
-  readbackRawResponse: string;
-  verified: boolean;
-  targetStateBefore: string;
-  targetStateAfter: string;
-  resumed: boolean;
+  projectPath: string;
+  proxyPath: string;
+  mcpHost: string;
+  port: number;
+  configName: string;
+  filesGenerated: string[];
   error?: string | null;
-  elapsedMs: number;
 }

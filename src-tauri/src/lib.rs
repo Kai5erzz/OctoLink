@@ -1,11 +1,12 @@
-pub mod types;
-pub mod state;
-pub mod utils;
 pub mod commands;
-pub mod openocd;
 pub mod gdb;
+pub mod mcp;
+pub mod openocd;
 pub mod serial;
+pub mod state;
 pub mod symbols;
+pub mod types;
+pub mod utils;
 
 pub fn default_true() -> bool {
     true
@@ -36,8 +37,8 @@ pub fn run() {
             commands::gdb::send_gdb_mi_command,
             commands::gdb::connect_gdb_to_openocd,
             commands::gdb::evaluate_expression,
+            commands::gdb::write_gdb_variable,
             commands::gdb::batch_evaluate_expressions,
-            commands::gdb::set_gdb_variable,
             commands::gdb::continue_target,
             commands::gdb::interrupt_target,
             commands::gdb::reset_halt_target,
@@ -75,7 +76,12 @@ pub fn run() {
             commands::serial::clear_serial_counters,
             commands::window::octolink_window_minimize,
             commands::window::octolink_window_toggle_maximize,
-            commands::window::octolink_window_close
+            commands::window::octolink_window_close,
+            mcp::start_mcp_server,
+            mcp::stop_mcp_server,
+            mcp::get_mcp_status,
+            commands::setup::get_default_mcp_proxy_path,
+            commands::setup::setup_claude_octolink_project
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
