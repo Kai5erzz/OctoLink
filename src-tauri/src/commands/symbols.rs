@@ -382,7 +382,7 @@ pub(crate) fn classify_gdb_type(type_name: &str) -> (Option<String>, bool, bool)
         return (Some("u8".to_string()), true, false);
     }
     if t.ends_with('*') || t.ends_with(" *") {
-        return (Some("u32".to_string()), true, false);
+        return (Some("u32".to_string()), true, true);
     }
     if lower.starts_with("enum ") {
         return (Some("i32".to_string()), true, false);
@@ -840,8 +840,9 @@ fn has_top_level_braces(text: &str) -> bool {
     false
 }
 
-fn parse_struct_children(ptype_text: &str, parent_expr: &str) -> Vec<GdbExpressionChild> {
+fn parse_struct_children_with_access(ptype_text: &str, parent_expr: &str, force_pointer_access: bool) -> Vec<GdbExpressionChild> {
     let mut children = Vec::new();
+    let pointer_parent = force_pointer_access || ptype_text.trim().contains('*');
 
     let in_braces = if let Some(start) = ptype_text.find('{') {
         if let Some(end) = ptype_text.rfind('}') {
@@ -871,7 +872,11 @@ fn parse_struct_children(ptype_text: &str, parent_expr: &str) -> Vec<GdbExpressi
             continue;
         }
 
-        let child_expr = format!("{}.{}", parent_expr, field_name);
+        let child_expr = if pointer_parent {
+            format!("{}->{}", parent_expr, field_name)
+        } else {
+            format!("{}.{}", parent_expr, field_name)
+        };
 
         let lower = line.to_lowercase();
         let is_array_field = line.contains('[');
@@ -897,42 +902,123 @@ fn parse_struct_children(ptype_text: &str, parent_expr: &str) -> Vec<GdbExpressi
     children
 }
 
-fn parse_array_children(parent_expr: &str, len: usize, max_array: usize) -> Vec<GdbExpressionChild> {
+fn parse_struct_children(ptype_text: &str, parent_expr: &str) -> Vec<GdbExpressionChild> {
+    parse_struct_children_with_access(ptype_text, parent_expr, false)
+}
+
+fn strip_gdb_type_prefix(text: &str) -> String {
+    let s = text.trim();
+    if let Some(rest) = s.strip_prefix("type =") {
+        rest.trim().to_string()
+    } else if let Some(rest) = s.strip_prefix("type ") {
+        rest.trim_start_matches('=').trim().to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+fn parse_array_length(range_text: &str) -> Option<usize> {
+    let s = range_text.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(size) = s.parse::<usize>() {
+        return if size > 0 { Some(size) } else { None };
+    }
+    if let Some((start, end)) = s.split_once("..") {
+        let start = start.trim().parse::<isize>().ok()?;
+        let end = end.trim().parse::<isize>().ok()?;
+        if end >= start {
+            let len = (end - start + 1) as usize;
+            return if len > 0 { Some(len) } else { None };
+        }
+    }
+    None
+}
+
+fn brace_depth_at(text: &str, byte_pos: usize) -> i32 {
+    let mut depth = 0;
+    for (idx, ch) in text.char_indices() {
+        if idx >= byte_pos {
+            break;
+        }
+        match ch {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            _ => {}
+        }
+    }
+    depth
+}
+
+fn parse_array_children(parent_expr: &str, len: usize, max_array: usize, element_type: Option<&str>) -> Vec<GdbExpressionChild> {
     let mut children = Vec::new();
     let count = len.min(max_array);
+    let element_type = element_type.map(str::trim).filter(|s| !s.is_empty());
+    let (value_type_hint, drawable, expandable) = if let Some(t) = element_type {
+        let (vt, d, e) = classify_gdb_type(t);
+        let lower = t.to_lowercase();
+        let structural = lower.starts_with("struct ")
+            || lower.starts_with("union ")
+            || lower.starts_with("class ")
+            || lower.contains('{')
+            || lower.contains('[');
+        let unknown_typedef = vt.is_none()
+            && d
+            && !e
+            && !structural
+            && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && (lower.ends_with("_t") || lower.contains("obj") || lower.contains("object"));
+        (vt, d && !structural && !unknown_typedef, e || structural || unknown_typedef)
+    } else {
+        (None, true, true)
+    };
     for i in 0..count {
         children.push(GdbExpressionChild {
             name: format!("[{}]", i),
             expression: format!("{}[{}]", parent_expr, i),
-            type_name: None,
-            value_type_hint: None,
-            drawable: true,
-            expandable: false,
+            type_name: element_type.map(|s| s.to_string()),
+            value_type_hint: value_type_hint.clone(),
+            drawable,
+            expandable,
             child_kind: "array_item".to_string(),
         });
     }
     children
 }
 
-fn parse_top_level_array_type(ptype_text: &str) -> Option<usize> {
-    for line in ptype_text.lines() {
-        let line = line.trim();
-        if !line.starts_with("type ") {
-            continue;
-        }
-        if let Some(bracket_start) = line.rfind('[') {
-            let after = &line[bracket_start + 1..];
-            if let Some(bracket_end) = after.find(']') {
-                let size_str = after[..bracket_end].trim();
-                if let Ok(size) = size_str.parse::<usize>() {
-                    if size > 0 {
-                        return Some(size);
-                    }
-                }
-            }
+fn parse_top_level_array_type(ptype_text: &str) -> Option<(usize, String)> {
+    let text = ptype_text.trim().trim_end_matches(';').trim();
+    let mut bracket_start = None;
+    for (idx, ch) in text.char_indices() {
+        if ch == '[' && brace_depth_at(text, idx) == 0 {
+            bracket_start = Some(idx);
+            break;
         }
     }
-    None
+    let bracket_start = bracket_start?;
+    let bracket_end = text[bracket_start + 1..].find(']')? + bracket_start + 1;
+    let len = parse_array_length(&text[bracket_start + 1..bracket_end])?;
+    let suffix = text[bracket_end + 1..].trim();
+    let suffix_is_type_body = suffix.starts_with('{')
+        || suffix.starts_with("struct ")
+        || suffix.starts_with("union ")
+        || suffix.starts_with("class ")
+        || suffix.contains('{');
+    if !suffix.is_empty()
+        && !suffix_is_type_body
+        && !suffix
+            .chars()
+            .all(|ch| ch.is_ascii_whitespace() || matches!(ch, '[' | ']' | '.' | '-' | '0'..='9'))
+    {
+        return None;
+    }
+    let mut element_type = strip_gdb_type_prefix(&text[..bracket_start]);
+    if !suffix.is_empty() {
+        element_type.push(' ');
+        element_type.push_str(suffix);
+    }
+    Some((len, element_type.trim().to_string()))
 }
 
 pub(crate) fn parse_ptype_children(raw_ptype: &str, parent_expr: &str, max_array: usize) -> Vec<GdbExpressionChild> {
@@ -945,13 +1031,45 @@ fn parse_ptype_children_from_text(ptype_text: &str, parent_expr: &str, max_array
     if text.is_empty() {
         return vec![];
     }
+    if let Some((len, element_type)) = parse_top_level_array_type(text) {
+        return parse_array_children(parent_expr, len, max_array, Some(&element_type));
+    }
     if has_top_level_braces(text) {
         return parse_struct_children(text, parent_expr);
     }
-    if let Some(len) = parse_top_level_array_type(text) {
-        return parse_array_children(parent_expr, len, max_array);
+    vec![]
+}
+
+fn parse_pointer_target_children_from_text(ptype_text: &str, parent_expr: &str, max_array: usize) -> Vec<GdbExpressionChild> {
+    let text = ptype_text.trim();
+    if text.is_empty() {
+        return vec![];
+    }
+    if let Some((len, element_type)) = parse_top_level_array_type(text) {
+        return parse_array_children(parent_expr, len, max_array, Some(&element_type));
+    }
+    if has_top_level_braces(text) {
+        return parse_struct_children_with_access(text, parent_expr, true);
     }
     vec![]
+}
+
+fn parse_array_children_from_type_name(type_name: Option<&str>, parent_expr: &str, max_array: usize) -> Vec<GdbExpressionChild> {
+    if let Some(type_name) = type_name {
+        if let Some((len, element_type)) = parse_top_level_array_type(type_name) {
+            return parse_array_children(parent_expr, len, max_array, Some(&element_type));
+        }
+    }
+    vec![]
+}
+
+fn is_pointer_type_name(type_name: Option<&str>) -> bool {
+    type_name
+        .map(|t| {
+            let t = t.trim();
+            t.ends_with('*') || t.ends_with(" *")
+        })
+        .unwrap_or(false)
 }
 
 #[tauri::command]
@@ -997,14 +1115,33 @@ pub fn gdb_expand_expression(
         }
     };
 
-    let children = parse_ptype_children(&raw_ptype, expr, max_array);
+    let array_children = parse_array_children_from_type_name(type_name.as_deref(), expr, max_array);
+    let mut children = if !array_children.is_empty() {
+        array_children
+    } else {
+        parse_ptype_children(&raw_ptype, expr, max_array)
+    };
+    let mut result_raw_ptype = raw_ptype;
+    if children.is_empty() && is_pointer_type_name(type_name.as_deref()) {
+        let escaped_deref_ptype = escape_mi_string(&format!("ptype *({})", expr));
+        let cmd_deref_ptype = format!("-interpreter-exec console \"{}\"", escaped_deref_ptype);
+        if let Ok((_token, raw)) = send_gdb_mi_command_wait(&cmd_deref_ptype, 4000, &state, Some(&app), false) {
+            let decoded = decode_gdb_console_text(&raw);
+            let cleaned = if decoded.trim().is_empty() { raw.clone() } else { decoded };
+            let deref_children = parse_pointer_target_children_from_text(&cleaned, expr, max_array);
+            if !deref_children.is_empty() {
+                children = deref_children;
+                result_raw_ptype = raw;
+            }
+        }
+    }
 
     Ok(GdbExpandExpressionResult {
         success: true,
         expression: expr.to_string(),
         type_name,
         children,
-        raw_ptype,
+        raw_ptype: result_raw_ptype,
         error: None,
     })
 }
@@ -1112,6 +1249,11 @@ pub fn offline_gdb_query_type(req: OfflineQueryRequest) -> Result<GdbTypeInfo, S
 #[tauri::command]
 pub fn offline_gdb_expand_expression(req: OfflineExpandRequest) -> Result<GdbExpandExpressionResult, String> {
     let gdb_exe = req.gdb_path.as_deref().unwrap_or("arm-none-eabi-gdb");
+    let whatis_cmd = format!("whatis {}", req.expression);
+    let raw_whatis = run_offline_gdb_batch(gdb_exe, &req.elf_path, &["set pagination off", &whatis_cmd], 15).ok();
+    let type_name_from_whatis = raw_whatis
+        .as_deref()
+        .and_then(parse_gdb_type_from_console);
     let cmd = format!("ptype {}", req.expression);
     let raw_ptype = run_offline_gdb_batch(gdb_exe, &req.elf_path, &["set pagination off", &cmd], 15)?;
     let decoded = decode_gdb_console_text(&raw_ptype);
@@ -1120,10 +1262,33 @@ pub fn offline_gdb_expand_expression(req: OfflineExpandRequest) -> Result<GdbExp
     } else {
         decoded.trim().to_string()
     };
-    let type_name = parse_gdb_type_from_console(&raw_ptype);
-    let children = parse_ptype_children_from_text(&cleaned, &req.expression, req.max_array_items.unwrap_or(16));
+    let type_name = type_name_from_whatis.or_else(|| parse_gdb_type_from_console(&raw_ptype));
+    let max_array = req.max_array_items.unwrap_or(16);
+    let array_children = parse_array_children_from_type_name(type_name.as_deref(), &req.expression, max_array);
+    let mut children = if !array_children.is_empty() {
+        array_children
+    } else {
+        parse_ptype_children_from_text(&cleaned, &req.expression, max_array)
+    };
+    let mut result_raw_ptype = cleaned;
+    if children.is_empty() && is_pointer_type_name(type_name.as_deref()) {
+        let deref_cmd = format!("ptype *({})", req.expression);
+        if let Ok(raw_deref_ptype) = run_offline_gdb_batch(gdb_exe, &req.elf_path, &["set pagination off", &deref_cmd], 15) {
+            let decoded = decode_gdb_console_text(&raw_deref_ptype);
+            let cleaned_deref = if decoded.trim().is_empty() {
+                raw_deref_ptype.clone()
+            } else {
+                decoded.trim().to_string()
+            };
+            let deref_children = parse_pointer_target_children_from_text(&cleaned_deref, &req.expression, max_array);
+            if !deref_children.is_empty() {
+                children = deref_children;
+                result_raw_ptype = cleaned_deref;
+            }
+        }
+    }
     Ok(GdbExpandExpressionResult {
-        success: true, expression: req.expression.clone(), type_name, children, raw_ptype: cleaned, error: None,
+        success: true, expression: req.expression.clone(), type_name, children, raw_ptype: result_raw_ptype, error: None,
     })
 }
 
@@ -1192,4 +1357,181 @@ pub fn offline_nm_list_variables(req: OfflineNmListRequest) -> Result<GdbListVar
         error: if has_vars { None } else { Some("nm found no variables".into()) },
         diagnostics: Some(diag),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expands_struct_array_as_array_items() {
+        let ptype = r#"
+type = struct SensorSample {
+    float x;
+    float y;
+} [3]
+"#;
+        let children = parse_ptype_children_from_text(ptype, "samples", 16);
+        assert_eq!(children.len(), 3);
+        assert_eq!(children[0].name, "[0]");
+        assert_eq!(children[0].expression, "samples[0]");
+        assert_eq!(children[0].child_kind, "array_item");
+        assert!(children[0].expandable);
+        assert!(!children[0].drawable);
+        assert!(children[0].type_name.as_deref().unwrap_or("").contains("struct SensorSample"));
+    }
+
+    #[test]
+    fn expands_struct_array_when_dimension_precedes_body() {
+        let ptype = r#"
+type = struct SensorSample [2] {
+    float x;
+    float y;
+}
+"#;
+        let children = parse_ptype_children_from_text(ptype, "samples", 16);
+        assert_eq!(children.len(), 2);
+        assert_eq!(children[0].name, "[0]");
+        assert_eq!(children[0].expression, "samples[0]");
+        assert_eq!(children[0].child_kind, "array_item");
+        assert!(children[0].expandable);
+        assert!(!children[0].drawable);
+        assert!(children[0].type_name.as_deref().unwrap_or("").contains("struct SensorSample"));
+    }
+
+    #[test]
+    fn expands_scalar_array_as_drawable_items() {
+        let ptype = "type = float [4]";
+        let children = parse_ptype_children_from_text(ptype, "values", 16);
+        assert_eq!(children.len(), 4);
+        assert_eq!(children[2].expression, "values[2]");
+        assert_eq!(children[2].value_type_hint.as_deref(), Some("float"));
+        assert!(children[2].drawable);
+        assert!(!children[2].expandable);
+    }
+
+    #[test]
+    fn keeps_array_fields_expandable_inside_structs() {
+        let ptype = r#"
+type = struct Packet {
+    uint8_t payload[8];
+    int state;
+}
+"#;
+        let children = parse_ptype_children_from_text(ptype, "packet", 16);
+        let payload = children.iter().find(|child| child.name == "payload").unwrap();
+        let state = children.iter().find(|child| child.name == "state").unwrap();
+        assert!(payload.expandable);
+        assert!(!payload.drawable);
+        assert_eq!(payload.expression, "packet.payload");
+        assert!(state.drawable);
+        assert!(!state.expandable);
+    }
+
+    #[test]
+    fn expands_first_dimension_of_multidimensional_arrays() {
+        let ptype = "type = float [3][4]";
+        let children = parse_ptype_children_from_text(ptype, "matrix", 16);
+        assert_eq!(children.len(), 3);
+        assert_eq!(children[0].expression, "matrix[0]");
+        assert_eq!(children[0].type_name.as_deref(), Some("float [4]"));
+        assert!(children[0].expandable);
+        assert!(!children[0].drawable);
+    }
+
+    #[test]
+    fn falls_back_to_array_children_from_type_name() {
+        let children = parse_array_children_from_type_name(Some("float [3]"), "values", 16);
+        assert_eq!(children.len(), 3);
+        assert_eq!(children[0].expression, "values[0]");
+        assert!(children[0].drawable);
+        assert!(!children[0].expandable);
+    }
+
+    #[test]
+    fn falls_back_to_struct_array_children_from_type_name() {
+        let children = parse_array_children_from_type_name(Some("struct Packet [2]"), "packets", 16);
+        assert_eq!(children.len(), 2);
+        assert_eq!(children[1].expression, "packets[1]");
+        assert!(children[1].expandable);
+        assert!(!children[1].drawable);
+        assert_eq!(children[1].type_name.as_deref(), Some("struct Packet"));
+    }
+
+    #[test]
+    fn keeps_typedef_struct_array_items_expandable() {
+        let children = parse_array_children_from_type_name(Some("leg_obj_t [2]"), "leg_obj", 16);
+        assert_eq!(children.len(), 2);
+        assert_eq!(children[0].expression, "leg_obj[0]");
+        assert_eq!(children[0].type_name.as_deref(), Some("leg_obj_t"));
+        assert!(children[0].expandable);
+        assert!(!children[0].drawable);
+    }
+
+    #[test]
+    fn keeps_typedef_pointer_array_items_expandable() {
+        let children = parse_array_children_from_type_name(Some("dji_motor_object_t * [3]"), "shoot_motor", 16);
+        assert_eq!(children.len(), 3);
+        assert_eq!(children[2].expression, "shoot_motor[2]");
+        assert_eq!(children[2].type_name.as_deref(), Some("dji_motor_object_t *"));
+        assert_eq!(children[2].value_type_hint.as_deref(), Some("u32"));
+        assert!(children[2].drawable);
+        assert!(children[2].expandable);
+    }
+
+    #[test]
+    fn expands_real_gdb_typedef_pointer_array_ptype() {
+        let ptype = r#"
+type = struct dji_motor_object {
+    FDCAN_HandleTypeDef *can;
+    uint8_t can_id;
+    dji_motor_measure_t measure;
+    uint32_t tx_id;
+    uint32_t rx_id;
+    uint8_t send_group;
+    uint8_t message_num;
+    motor_type_e motor_type;
+    motor_working_type_e stop_flag;
+    void *controller;
+    int16_t (*control)(dji_motor_measure_t);
+} *[3]
+"#;
+        let children = parse_ptype_children_from_text(ptype, "shoot_motor", 16);
+        assert_eq!(children.len(), 3);
+        assert_eq!(children[2].expression, "shoot_motor[2]");
+        assert_eq!(children[2].type_name.as_deref().unwrap_or("").contains("struct dji_motor_object"), true);
+        assert!(children[2].type_name.as_deref().unwrap_or("").contains('*'));
+        assert!(children[2].expandable);
+    }
+
+    #[test]
+    fn expands_pointer_struct_fields_with_arrow_operator() {
+        let ptype = r#"
+type = struct dji_motor_object {
+    FDCAN_HandleTypeDef *can;
+    uint8_t can_id;
+    dji_motor_measure_t measure;
+    int16_t (*control)(dji_motor_measure_t);
+} *
+"#;
+        let children = parse_ptype_children_from_text(ptype, "shoot_motor[2]", 16);
+        assert_eq!(children.len(), 3);
+        assert_eq!(children[0].expression, "shoot_motor[2]->can");
+        assert_eq!(children[1].expression, "shoot_motor[2]->can_id");
+        assert_eq!(children[2].expression, "shoot_motor[2]->measure");
+    }
+
+    #[test]
+    fn expands_dereferenced_pointer_target_with_arrow_operator() {
+        let ptype = r#"
+type = struct DjiMotor {
+    int speed;
+    float current;
+}
+"#;
+        let children = parse_pointer_target_children_from_text(ptype, "shoot_motor[2]", 16);
+        assert_eq!(children.len(), 2);
+        assert_eq!(children[0].expression, "shoot_motor[2]->speed");
+        assert_eq!(children[1].expression, "shoot_motor[2]->current");
+    }
 }

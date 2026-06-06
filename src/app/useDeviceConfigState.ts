@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { DEVICE_PROFILES } from "./constants";
-import { getOpenOcdPresets } from "./tauriApi";
-import type { OpenOcdPreset } from "../types/gdb";
+import { getOpenOcdPresets, listOpenOcdCfgFiles } from "./tauriApi";
+import type { OpenOcdCfgFileLists, OpenOcdPreset } from "../types/gdb";
 
 export function useDeviceConfigState() {
   // ── Toolchain paths ──────────────────────────────────────────────────
@@ -35,9 +35,22 @@ export function useDeviceConfigState() {
   useEffect(() => { localStorage.setItem("octolink.ocdMode", ocdMode); }, [ocdMode]);
 
   // ── OpenOCD split-mode config ────────────────────────────────────────
-  const [interfaceCfg, setInterfaceCfg] = useState("cmsis-dap.cfg");
-  const [targetCfg, setTargetCfg] = useState("stm32h7x.cfg");
-  const [adapterSpeed, setAdapterSpeed] = useState("10000");
+  const [interfaceCfg, setInterfaceCfg] = useState(() => localStorage.getItem("octolink.interfaceCfg") || "cmsis-dap.cfg");
+  const [targetCfg, setTargetCfg] = useState(() => localStorage.getItem("octolink.targetCfg") || "stm32h7x.cfg");
+  const [adapterSpeed, setAdapterSpeed] = useState(() => localStorage.getItem("octolink.adapterSpeed") || "10000");
+  const [openOcdCfgFiles, setOpenOcdCfgFiles] = useState<OpenOcdCfgFileLists>({ interfaces: [], targets: [], error: null });
+  useEffect(() => { localStorage.setItem("octolink.interfaceCfg", interfaceCfg); }, [interfaceCfg]);
+  useEffect(() => { localStorage.setItem("octolink.targetCfg", targetCfg); }, [targetCfg]);
+  useEffect(() => { localStorage.setItem("octolink.adapterSpeed", adapterSpeed); }, [adapterSpeed]);
+  useEffect(() => {
+    let cancelled = false;
+    listOpenOcdCfgFiles(ocdScriptsDir)
+      .then((files) => { if (!cancelled) setOpenOcdCfgFiles(files); })
+      .catch((err) => {
+        if (!cancelled) setOpenOcdCfgFiles({ interfaces: [], targets: [], error: String(err) });
+      });
+    return () => { cancelled = true; };
+  }, [ocdScriptsDir]);
 
   // ── OpenOCD presets ──────────────────────────────────────────────────
   const [, setPresets] = useState<OpenOcdPreset[]>([]);
@@ -72,6 +85,7 @@ export function useDeviceConfigState() {
     interfaceCfg, setInterfaceCfg,
     targetCfg, setTargetCfg,
     adapterSpeed, setAdapterSpeed,
+    openOcdCfgFiles,
     setPresets,
     handleDeviceProfileSelect,
   } as const;

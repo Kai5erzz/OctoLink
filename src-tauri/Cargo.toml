@@ -1,6 +1,6 @@
 [package]
 name = "octolink"
-version = "0.1.0"
+version = "0.1.2"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2021"
@@ -29,4 +29,3 @@ serialport = "4"
 [[bin]]
 name = "octolink-mcp-proxy"
 path = "src/bin/octolink-mcp-proxy.rs"
-

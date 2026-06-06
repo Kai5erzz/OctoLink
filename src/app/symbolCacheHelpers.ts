@@ -4,6 +4,7 @@
  */
 import { readTextFile, writeTextFile, getFileFingerprint } from "./tauriApi";
 import { getSymbolCachePath, isSymbolCacheValid } from "./variableUtils";
+import { SYMBOL_CACHE_PARSER_VERSION } from "./variableUtils";
 import type { SymbolCacheFile } from "./variableUtils";
 
 export async function readSymbolCache(elfPath: string): Promise<SymbolCacheFile | null> {
@@ -55,13 +56,14 @@ export async function updateSymbolCache(
         const lr = lastSymbolListRef.current;
         if (!lr || !lr.variables) return;
         cache = {
-          kind: "octolink.symbol-cache", schemaVersion: 1, elfPath, elfFingerprint: fp,
+          kind: "octolink.symbol-cache", schemaVersion: 1, parserVersion: SYMBOL_CACHE_PARSER_VERSION, elfPath, elfFingerprint: fp,
           createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
           source: "offline-gdb", variables: lr.variables, sourceFiles: lr.sourceFiles || [],
           typeInfoByExpression: {}, expandedByExpression: {},
         };
       }
     }
+    cache.parserVersion = SYMBOL_CACHE_PARSER_VERSION;
     mutator(cache);
     cache.updatedAt = new Date().toISOString();
     await writeSymbolCache(cache);

@@ -6,6 +6,7 @@ import {
   getVariableSymbolSourceKey,
   normalizeSourceKey, uniqueSourceKeys, filterVariableTree,
   groupVariableTreeBySource, buildSourceFilesList,
+  SYMBOL_CACHE_PARSER_VERSION,
 } from "./variableUtils";
 import type { SymbolCacheFile } from "./variableUtils";
 import {
@@ -32,6 +33,107 @@ import type { WatchVariable, GdbStatus } from "../types/gdb";
 type ProfileMessage = { type: "error" | "info" | "success"; text: string } | null;
 
 type VariableProviderMode = "merged" | "gdb" | "nm";
+
+const VARIABLE_BUILD_CHUNK_SIZE = 800;
+
+function nextFrame(): Promise<void> {
+  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+}
+
+function idleYield(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+function parseArrayLengthText(text: string): number | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  const direct = Number.parseInt(trimmed, 10);
+  if (Number.isFinite(direct) && direct > 0) return direct;
+  const range = trimmed.match(/^(-?\d+)\s*\.\.\s*(-?\d+)$/);
+  if (!range) return null;
+  const start = Number.parseInt(range[1], 10);
+  const end = Number.parseInt(range[2], 10);
+  return Number.isFinite(start) && Number.isFinite(end) && end >= start ? end - start + 1 : null;
+}
+
+function inferArrayChildrenFromDeclaration(node: VariableTreeNode, maxArrayItems: number): GdbExpandExpressionResult["children"] {
+  const raw = node.raw as { declaration?: string; name?: string } | undefined;
+  const declaration = raw?.declaration?.trim();
+  const name = raw?.name || node.name;
+  if (!declaration || !name) return [];
+
+  const cleanDecl = declaration.replace(/;\s*$/, "").trim();
+  const nameIndex = cleanDecl.lastIndexOf(name);
+  if (nameIndex < 0) return [];
+
+  const beforeName = cleanDecl.slice(0, nameIndex).trim();
+  const afterName = cleanDecl.slice(nameIndex + name.length).trim();
+  const dimensions = Array.from(afterName.matchAll(/\[([^\]]+)\]/g)).map((m) => m[1]);
+  if (dimensions.length === 0) return [];
+
+  const len = parseArrayLengthText(dimensions[0]);
+  if (!len) return [];
+
+  const remainingDims = dimensions.slice(1).map((dim) => `[${dim}]`).join("");
+  const baseType = beforeName.replace(/\b(static|extern|volatile|const)\b/g, "").trim();
+  const elementType = `${baseType}${remainingDims ? ` ${remainingDims}` : ""}`.trim();
+  const lower = elementType.toLowerCase();
+  const isPointer = elementType.includes("*");
+  const isKnownScalar = /(^|\s)(float|double|int|int8_t|uint8_t|int16_t|uint16_t|int32_t|uint32_t|int64_t|uint64_t|char|short|long|bool|_bool)(\s|$)/.test(lower)
+    && !remainingDims
+    && !isPointer
+    && !lower.includes("struct ")
+    && !lower.includes("union ")
+    && !lower.includes("class ");
+  const expandable = isPointer || !isKnownScalar || Boolean(remainingDims);
+  const valueTypeHint = isKnownScalar
+    ? lower.includes("float") || lower.includes("double") ? "float"
+      : lower.includes("8") || lower.includes("char") || lower.includes("bool") ? "u8"
+      : lower.includes("16") || lower.includes("short") ? "u16"
+      : "u32"
+    : isPointer ? "u32" : null;
+
+  return Array.from({ length: Math.min(len, maxArrayItems) }, (_, i) => ({
+    name: `[${i}]`,
+    expression: `${node.expression}[${i}]`,
+    typeName: elementType || null,
+    valueTypeHint,
+    drawable: isKnownScalar || isPointer,
+    expandable,
+    childKind: "array_item",
+  }));
+}
+
+async function buildVariableTreeNodes(result: GdbListVariablesResult): Promise<VariableTreeNode[]> {
+  const seen = new Set<string>();
+  const nodes: VariableTreeNode[] = [];
+  const variables = result.variables || [];
+
+  for (let start = 0; start < variables.length; start += VARIABLE_BUILD_CHUNK_SIZE) {
+    const chunk = variables.slice(start, start + VARIABLE_BUILD_CHUNK_SIZE);
+    for (const v of chunk) {
+      if (!v?.name || !v?.expression) continue;
+      if (v.expression.startsWith("/") || v.expression.startsWith("\\")) continue;
+      const sourceKey = getVariableSymbolSourceKey(v);
+      const id = `var:${sourceKey}:${v.expression}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      nodes.push({
+        id, name: v.name, expression: v.expression,
+        sourceFile: v.sourceFile || "unknown", sourcePath: v.sourcePath || null,
+        typeName: v.typeText || null, valueTypeHint: null,
+        drawable: true, expandable: true,
+        loadedChildren: false, loadingChildren: false,
+        children: [], raw: v,
+      });
+    }
+    if (start + VARIABLE_BUILD_CHUNK_SIZE < variables.length) {
+      await idleYield();
+    }
+  }
+
+  return nodes;
+}
 
 export interface VariablePickerActionsDeps {
   // Toolchain
@@ -90,7 +192,7 @@ export function useVariablePickerActions(d: VariablePickerActionsDeps) {
   }
 
   function getValidVariableCount(): number {
-    return variableTree.filter((n) => !isInvalidVariableNode(n)).length;
+    return validVariableTree.length;
   }
 
   function hasVariablePickerViewFilter(): boolean {
@@ -100,25 +202,8 @@ export function useVariablePickerActions(d: VariablePickerActionsDeps) {
   }
 
   // ── setVariableTreeFromResult (internal helper) ──────────────────────
-  function setVariableTreeFromResult(result: GdbListVariablesResult) {
-    const seen = new Set<string>();
-    const nodes: VariableTreeNode[] = [];
-    for (const v of result.variables || []) {
-      if (!v?.name || !v?.expression) continue;
-      if (v.expression.startsWith("/") || v.expression.startsWith("\\")) continue;
-      const sourceKey = getVariableSymbolSourceKey(v);
-      const id = `var:${sourceKey}:${v.expression}`;
-      if (seen.has(id)) continue;
-      seen.add(id);
-      nodes.push({
-        id, name: v.name, expression: v.expression,
-        sourceFile: v.sourceFile || "unknown", sourcePath: v.sourcePath || null,
-        typeName: v.typeText || null, valueTypeHint: null,
-        drawable: true, expandable: true,
-        loadedChildren: false, loadingChildren: false,
-        children: [], raw: v,
-      });
-    }
+  async function setVariableTreeFromResult(result: GdbListVariablesResult) {
+    const nodes = await buildVariableTreeNodes(result);
     console.debug("[VariablePicker] loaded variables", {
       total: nodes.length,
       files: Array.from(new Set(nodes.map(getVariableNodeSourceKey))).length,
@@ -133,6 +218,7 @@ export function useVariablePickerActions(d: VariablePickerActionsDeps) {
   // ── loadVariablesWithCache ────────────────────────────────────────────
   async function loadVariablesWithCache(forceReload: boolean) {
     setVariableTreeLoading(true); setVariableTreeError(""); d.setSymbolLoadSource("none"); d.setSymbolLoadMessage("");
+    await nextFrame();
     const offlineGdbPath = resolveOfflineGdbPath(d.gdbExePath, d.toolchainBinDir);
     const offlineNmPath = resolveOfflineNmPath(d.gdbExePath, d.toolchainBinDir);
     const loadErrors: string[] = [];
@@ -154,7 +240,7 @@ export function useVariablePickerActions(d: VariablePickerActionsDeps) {
         const cache = await getValidSymbolCache(d.elfPath);
         if (cache) {
           d.symbolCacheRef.current = cache;
-          setVariableTreeFromResult({success:true,variables:cache.variables,sourceFiles:cache.sourceFiles,rawResponse:"",elapsedMs:0});
+          await setVariableTreeFromResult({success:true,variables:cache.variables,sourceFiles:cache.sourceFiles,rawResponse:"",elapsedMs:0});
           if (cache.typeInfoByExpression) d.setSymbolTypeCache(cache.typeInfoByExpression);
           d.setSymbolLoadSource("cache");
           d.setSymbolLoadMessage(d.language==="zh"?"已从缓存加载":"Loaded from cache");
@@ -191,7 +277,7 @@ export function useVariablePickerActions(d: VariablePickerActionsDeps) {
 
       if (mergedResult && mergedResult.variables.length > 0) {
         d.lastSymbolListRef.current = mergedResult;
-        setVariableTreeFromResult(mergedResult);
+        await setVariableTreeFromResult(mergedResult);
 
         const gdbCount = gdbResult?.variables?.length || 0;
         const nmCount = nmResult?.variables?.length || 0;
@@ -221,12 +307,12 @@ export function useVariablePickerActions(d: VariablePickerActionsDeps) {
         if (fp2) {
           const prevCache = d.symbolCacheRef.current;
           await writeSymbolCache({
-            kind:"octolink.symbol-cache",schemaVersion:1,elfPath:d.elfPath,elfFingerprint:fp2,
+            kind:"octolink.symbol-cache",schemaVersion:1,parserVersion:SYMBOL_CACHE_PARSER_VERSION,elfPath:d.elfPath,elfFingerprint:fp2,
             createdAt:(prevCache?.elfFingerprint?.size===fp2.size&&prevCache?.elfFingerprint?.modifiedMs===fp2.modifiedMs&&prevCache?.createdAt)?prevCache.createdAt:new Date().toISOString(),
             updatedAt:new Date().toISOString(),source: variableProviderMode === "merged" ? "offline-gdb+nm" : variableProviderMode === "gdb" ? "offline-gdb" : "nm-fallback",
             variables:mergedResult.variables,sourceFiles:mergedResult.sourceFiles,
             typeInfoByExpression:prevCache?.typeInfoByExpression??{},
-            expandedByExpression:prevCache?.expandedByExpression??{},
+            expandedByExpression:(prevCache?.parserVersion || 0) >= SYMBOL_CACHE_PARSER_VERSION ? prevCache?.expandedByExpression??{} : {},
           });
           d.symbolCacheRef.current = await readSymbolCache(d.elfPath);
           d.setSymbolCacheStats({variables:mergedCount,typeInfo:Object.keys(prevCache?.typeInfoByExpression??{}).length,expanded:Object.keys(prevCache?.expandedByExpression??{}).length});
@@ -282,6 +368,7 @@ export function useVariablePickerActions(d: VariablePickerActionsDeps) {
   async function loadGlobalVariables() {
     setVariableTreeLoading(true);
     setVariableTreeError("");
+    await nextFrame();
     try {
       const result = await gdbListGlobalVariables({
         includeStatic: true, includeFunctions: false, maxVariables: 50000, includeSystemFiles: false,
@@ -292,31 +379,16 @@ export function useVariablePickerActions(d: VariablePickerActionsDeps) {
       }
       const backendSourceFiles = uniqueSourceKeys(result.sourceFiles, d.t.allFiles);
       setVariableSourceFiles(backendSourceFiles);
-      const nodes: VariableTreeNode[] = result.variables
-        .filter((v) => {
+      const cleanedResult = {
+        ...result,
+        variables: result.variables.filter((v) => {
           if (!v.name || !v.expression) return false;
           if (v.expression.startsWith("/") || v.expression.startsWith("\\")) return false;
           if (v.expression.includes("gnu-tools") || v.expression.includes("newlib")) return false;
           return true;
-        })
-        .map((v) => {
-          const sourceKey = getVariableSymbolSourceKey(v);
-          return {
-            id: `var:${sourceKey}:${v.expression}`,
-            name: v.name,
-            expression: v.expression,
-            sourceFile: v.sourceFile || "unknown",
-            sourcePath: v.sourcePath || null,
-            typeName: v.typeText || null,
-            valueTypeHint: null,
-            drawable: true,
-            expandable: true,
-            loadedChildren: false,
-            loadingChildren: false,
-            children: [],
-            raw: v,
-          };
-        });
+        }),
+      };
+      const nodes = await buildVariableTreeNodes(cleanedResult);
       setVariableTree(nodes);
     } catch (e) {
       setVariableTreeError(String(e));
@@ -339,18 +411,20 @@ export function useVariablePickerActions(d: VariablePickerActionsDeps) {
       if (cached) return cached;
     }
     // Try offline GDB expand
+    let emptyOfflineResult: GdbExpandExpressionResult | null = null;
     if (d.elfPath) {
       try {
         const result = await offlineGdbExpandExpression({
           elfPath:d.elfPath, gdbPath: d.gdbExePath || null, expression: expr, maxArrayItems,
         });
-        if (result?.success) {
+        if (result?.success && result.children.length > 0) {
           await updateSymbolCache({elfPath:d.elfPath, symbolCacheRef:d.symbolCacheRef, lastSymbolListRef:d.lastSymbolListRef, setSymbolCacheStats:d.setSymbolCacheStats}, (c) => {
             if (!c.expandedByExpression) c.expandedByExpression = {};
             c.expandedByExpression[expr] = result;
           });
           return result;
         }
+        if (result?.success) emptyOfflineResult = result;
       } catch {}
     }
     // Fallback to runtime GDB
@@ -362,6 +436,7 @@ export function useVariablePickerActions(d: VariablePickerActionsDeps) {
         if (result?.success) return result;
       } catch {}
     }
+    if (emptyOfflineResult) return emptyOfflineResult;
     if (!options?.silent) {
       d.setProfileMessage({ type: "info", text: d.language === "zh" ? `无法展开: ${expr}` : `Cannot expand: ${expr}` });
     }
@@ -382,6 +457,7 @@ export function useVariablePickerActions(d: VariablePickerActionsDeps) {
     // Load children
     setVariableTree((prev) => updateNodeInTree(prev, nodeId, (n) => ({ ...n, loadingChildren: true })));
     try {
+      await nextFrame();
       const result = await expandSymbolExpression(node.expression, 16);
       if (!result) {
         d.setProfileMessage({ type: "error", text: "Failed to expand" });
@@ -393,13 +469,18 @@ export function useVariablePickerActions(d: VariablePickerActionsDeps) {
         setVariableTree((prev) => updateNodeInTree(prev, nodeId, (n) => ({ ...n, loadingChildren: false })));
         return;
       }
-      if (result.children.length === 0) {
+      const declarationArrayChildren = inferArrayChildrenFromDeclaration(node, 16);
+      const resultChildren = declarationArrayChildren.length > 0 && !result.children.some((child) => child.childKind === "array_item")
+        ? declarationArrayChildren
+        : result.children;
+
+      if (resultChildren.length === 0) {
         d.setProfileMessage({ type: "info", text: d.language === "zh" ? "未解析到子字段，可查看 raw ptype" : "No child fields parsed; check raw ptype" });
         setVariableTree((prev) => updateNodeInTree(prev, nodeId, (n) => ({ ...n, loadingChildren: false })));
         return;
       }
       const parentNodeSourceKey = getVariableNodeSourceKey(node);
-      const childNodes: VariableTreeNode[] = result.children.map((c) => ({
+      const childNodes: VariableTreeNode[] = resultChildren.map((c) => ({
         id: `var:${parentNodeSourceKey}:${c.expression}`,
         name: c.name,
         expression: c.expression,
@@ -472,26 +553,48 @@ export function useVariablePickerActions(d: VariablePickerActionsDeps) {
 
   // ── getFilteredVariableTree / getGroupedVariableTree ────────────────
   function getFilteredVariableTree(): VariableTreeNode[] {
-    return filterVariableTree(variableTree, selectedSourceFile, variableSearch, d.t.allFiles);
+    return filteredVariableTree;
   }
 
   function getGroupedVariableTree(projectRoot: string): Record<string, VariableTreeNode[]> {
+    if (projectRoot === projectRootForVariablePicker) return groupedVariableTree;
     return groupVariableTreeBySource(variableTree, selectedSourceFile, variableSearch, projectRoot, d.t.allFiles, d.t.unknownSource);
   }
 
   // ── Derived values ──────────────────────────────────────────────────
-  const sourceFilesForSidebar = buildSourceFilesList(variableTree, d.t.allFiles);
+  const sourceFilesForSidebar = useMemo(
+    () => buildSourceFilesList(variableTree, d.t.allFiles),
+    [variableTree, d.t.allFiles],
+  );
+
+  const validVariableTree = useMemo(
+    () => variableTree.filter((n) => !isInvalidVariableNode(n)),
+    [variableTree],
+  );
 
   const projectRootForVariablePicker = useMemo(() => {
     return inferProjectRootFromSourceKeys(sourceFilesForSidebar.filter((k) => k !== "all"));
   }, [sourceFilesForSidebar]);
 
-  const sourceFileTree = buildSourceFileTree(
-    sourceFilesForSidebar.filter((k) => k !== "all"),
-    variableTree.filter((n) => !isInvalidVariableNode(n)),
-    projectRootForVariablePicker,
-    d.t.allFiles,
-    d.t.unknownSource,
+  const filteredVariableTree = useMemo(
+    () => filterVariableTree(variableTree, selectedSourceFile, variableSearch, d.t.allFiles),
+    [variableTree, selectedSourceFile, variableSearch, d.t.allFiles],
+  );
+
+  const groupedVariableTree = useMemo(
+    () => groupVariableTreeBySource(variableTree, selectedSourceFile, variableSearch, projectRootForVariablePicker, d.t.allFiles, d.t.unknownSource),
+    [variableTree, selectedSourceFile, variableSearch, projectRootForVariablePicker, d.t.allFiles, d.t.unknownSource],
+  );
+
+  const sourceFileTree = useMemo(
+    () => buildSourceFileTree(
+      sourceFilesForSidebar.filter((k) => k !== "all"),
+      validVariableTree,
+      projectRootForVariablePicker,
+      d.t.allFiles,
+      d.t.unknownSource,
+    ),
+    [sourceFilesForSidebar, validVariableTree, projectRootForVariablePicker, d.t.allFiles, d.t.unknownSource],
   );
 
   // Reset selectedSourceFile if it's no longer in the sidebar list

@@ -72,6 +72,13 @@ pub struct OpenOcdPreset {
     pub description: String,
 }
 
+#[derive(Clone, Serialize)]
+pub struct OpenOcdCfgFileLists {
+    pub interfaces: Vec<String>,
+    pub targets: Vec<String>,
+    pub error: Option<String>,
+}
+
 // ── GDB ───────────────────────────────────────────────────────────────────
 
 #[derive(Clone, Serialize, Deserialize)]

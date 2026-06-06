@@ -310,6 +310,7 @@ export function guessValueTypeFromSymbol(symbol: ElfSymbol): WatchVariable["valu
 export interface SymbolCacheFile {
   kind: "octolink.symbol-cache";
   schemaVersion: 1;
+  parserVersion?: number;
   elfPath: string;
   elfFingerprint: { size: number; modifiedMs: number };
   createdAt: string;
@@ -321,6 +322,8 @@ export interface SymbolCacheFile {
   expandedByExpression?: Record<string, GdbExpandExpressionResult>;
 }
 
+export const SYMBOL_CACHE_PARSER_VERSION = 4;
+
 export function getSymbolCachePath(elf: string): string {
   return elf + ".octolink.symbol-cache.json";
 }
@@ -328,6 +331,7 @@ export function getSymbolCachePath(elf: string): string {
 export function isSymbolCacheValid(cache: SymbolCacheFile, fp: { size: number; modifiedMs: number }): boolean {
   return cache?.schemaVersion === 1
     && cache?.kind === "octolink.symbol-cache"
+    && (cache?.parserVersion || 0) >= SYMBOL_CACHE_PARSER_VERSION
     && cache?.elfFingerprint?.size === fp.size
     && cache?.elfFingerprint?.modifiedMs === fp.modifiedMs;
 }

@@ -178,6 +178,7 @@ function App() {
     interfaceCfg, setInterfaceCfg,
     targetCfg, setTargetCfg,
     adapterSpeed, setAdapterSpeed,
+    openOcdCfgFiles,
     handleDeviceProfileSelect,
   } = useDeviceConfigState();
 
@@ -876,6 +877,10 @@ function App() {
             interfaceCfg,
             targetCfg,
             adapterSpeed,
+            onInterfaceCfgChange: setInterfaceCfg,
+            onTargetCfgChange: setTargetCfg,
+            onAdapterSpeedChange: setAdapterSpeed,
+            openOcdCfgFiles,
             ocdLoading,
             ocdError,
             gdbLoading,

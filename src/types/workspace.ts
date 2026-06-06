@@ -8,6 +8,7 @@ import type { GdbExpandExpressionResult, GdbTypeInfo, GdbVariableSymbol } from "
 
 export interface WorkspaceSymbolsState {
   elfPath?: string;
+  parserVersion?: number;
   loadSource?: "none" | "cache" | "offline-gdb" | "offline-gdb+nm" | "runtime-gdb" | "fallback-runtime" | "nm-fallback" | "error" | "workspace";
   loadMessage?: string;
   cacheStats?: { variables: number; typeInfo: number; expanded: number };

@@ -130,6 +130,14 @@ export function WidgetInspectorPanel({
             <div className="widget-config-field"><label>{t.maximum}</label><input type="number" value={_gcn("max",100)} onChange={e=>{const v=parseFloat(e.target.value);if(Number.isFinite(v))_uc({max:v});}} /></div>
           </div>
         </div>)}
+        {/* ── Variable Writer Settings ── */}
+        {widget.type === "variable_writer" && (<div className="inspector-section"><div className="inspector-section-title">{t.variableWriterSettings}</div>
+          <div className="widget-config-grid">
+            <div className="widget-config-field"><label>{t.placeholder}</label><input type="text" value={_gcs("placeholder","value")} onChange={e=>_uc({placeholder:e.target.value})} /></div>
+            <div className="widget-config-field"><label>{t.buttonLabel}</label><input type="text" value={_gcs("buttonLabel","Write")} onChange={e=>_uc({buttonLabel:e.target.value})} /></div>
+            <div className="widget-config-field" style={{gridColumn:"1/-1"}}><label>{t.confirmText}</label><input type="text" value={_gcs("haltHint",language==="zh"?"写入前建议暂停目标":"Target should be halted before writing")} onChange={e=>_uc({haltHint:e.target.value})} /></div>
+          </div>
+        </div>)}
         {/* ── Bitfield Settings ── */}
         {widget.type === "bitfield" && (<div className="inspector-section"><div className="inspector-section-title">{t.bitfieldSettings}</div>
           <div className="widget-config-grid">

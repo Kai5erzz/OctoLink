@@ -66,6 +66,12 @@ export interface OpenOcdPreset {
   description: string;
 }
 
+export interface OpenOcdCfgFileLists {
+  interfaces: string[];
+  targets: string[];
+  error?: string | null;
+}
+
 export interface OpenOcdStatus {
   running: boolean;
   pid?: number | null;

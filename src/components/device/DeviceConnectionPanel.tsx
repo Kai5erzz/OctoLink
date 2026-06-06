@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { I18nDict } from "../../app/i18n";
 import type { AppLanguage, DeviceProfileEntry } from "../settings/SettingsModal";
-import type { OpenOcdStatus, GdbStatus } from "../../types/gdb";
+import type { OpenOcdCfgFileLists, OpenOcdStatus, GdbStatus } from "../../types/gdb";
 
 export interface DeviceConnectionPanelProps {
   language: AppLanguage;
@@ -24,6 +24,10 @@ export interface DeviceConnectionPanelProps {
   interfaceCfg: string;
   targetCfg: string;
   adapterSpeed: string;
+  onInterfaceCfgChange: (v: string) => void;
+  onTargetCfgChange: (v: string) => void;
+  onAdapterSpeedChange: (v: string) => void;
+  openOcdCfgFiles: OpenOcdCfgFileLists;
   ocdLoading: boolean;
   ocdError: string | null;
   gdbLoading: boolean;
@@ -65,6 +69,10 @@ export function DeviceConnectionPanel({
   interfaceCfg,
   targetCfg,
   adapterSpeed,
+  onInterfaceCfgChange,
+  onTargetCfgChange,
+  onAdapterSpeedChange,
+  openOcdCfgFiles,
   ocdLoading,
   ocdError,
   gdbLoading,
@@ -96,6 +104,36 @@ export function DeviceConnectionPanel({
         <input type="text" value={elfPath} onChange={(e) => onElfPathChange(e.target.value)} placeholder="path/to/file.elf" />
         <button className="browse-button" onClick={() => onPickFile(onElfPathChange, [{ name: "ELF", extensions: ["elf", "axf", "out"] }])}>{t.browse}</button>
       </div>
+
+      {/* OpenOCD CFG */}
+      <label className="panel-label"><span>{t.ocdCfgFile}</span></label>
+      {ocdMode === "custom" ? (
+        <div className="path-input-row">
+          <input type="text" value={ocdCfgFile} onChange={(e) => onOcdCfgFileChange(e.target.value)} placeholder="path/to/openocd.cfg" />
+          <button className="browse-button" onClick={() => onPickFile(onOcdCfgFileChange, [{ name: "OpenOCD Config", extensions: ["cfg"] }])}>{t.browse}</button>
+        </div>
+      ) : (
+        <div className="openocd-cfg-selectors">
+          <label className="panel-label"><span>{t.interfaceCfg}</span></label>
+          <select value={interfaceCfg} onChange={(e) => onInterfaceCfgChange(e.target.value)}>
+            {interfaceCfg && !openOcdCfgFiles.interfaces.includes(interfaceCfg) && <option value={interfaceCfg}>{interfaceCfg}</option>}
+            {openOcdCfgFiles.interfaces.map((cfg) => <option key={cfg} value={cfg}>{cfg}</option>)}
+          </select>
+          <label className="panel-label"><span>{t.targetCfg}</span></label>
+          <select value={targetCfg} onChange={(e) => onTargetCfgChange(e.target.value)}>
+            {targetCfg && !openOcdCfgFiles.targets.includes(targetCfg) && <option value={targetCfg}>{targetCfg}</option>}
+            {openOcdCfgFiles.targets.map((cfg) => <option key={cfg} value={cfg}>{cfg}</option>)}
+          </select>
+          <div className="split-summary">
+            <span className="mono" style={{ fontSize: "0.72em", color: "var(--muted)" }}>
+              {language === "zh" ? "速度" : "Speed"}: {adapterSpeed}
+            </span>
+            {openOcdCfgFiles.error && (
+              <span style={{ display: "block", marginTop: 3, fontSize: "0.68em", color: "var(--danger)" }}>{openOcdCfgFiles.error}</span>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Device Profile */}
       <label className="panel-label"><span>{t.deviceProfile}</span></label>
@@ -132,18 +170,23 @@ export function DeviceConnectionPanel({
         <span className="arrow">{showManualControls ? "▼" : "▶"}</span> {language === "zh" ? "高级配置与手动控制" : "Advanced Config & Manual Controls"}
       </div>
       {showManualControls && (<div className="manual-controls-section">
-        {ocdMode === "custom" ? (
+        {ocdMode !== "custom" && (
           <>
-            <label className="panel-label"><span>{t.ocdCfgFile}</span></label>
+            <label className="panel-label"><span>{t.interfaceCfg}</span></label>
             <div className="path-input-row compact">
-              <input type="text" value={ocdCfgFile} onChange={(e) => onOcdCfgFileChange(e.target.value)} className="path-preview" />
-              <button className="browse-button" onClick={() => onPickFile(onOcdCfgFileChange, [{ name: "OpenOCD Config", extensions: ["cfg"] }])}>{t.browse}</button>
+              <input type="text" value={interfaceCfg} onChange={(e) => onInterfaceCfgChange(e.target.value)} className="path-preview" />
+              <button className="browse-button" onClick={() => onPickFile(onInterfaceCfgChange, [{ name: "OpenOCD Config", extensions: ["cfg"] }])}>{t.browse}</button>
+            </div>
+            <label className="panel-label"><span>{t.targetCfg}</span></label>
+            <div className="path-input-row compact">
+              <input type="text" value={targetCfg} onChange={(e) => onTargetCfgChange(e.target.value)} className="path-preview" />
+              <button className="browse-button" onClick={() => onPickFile(onTargetCfgChange, [{ name: "OpenOCD Config", extensions: ["cfg"] }])}>{t.browse}</button>
+            </div>
+            <label className="panel-label"><span>{t.adapterSpeed}</span></label>
+            <div className="path-input-row compact">
+              <input type="text" value={adapterSpeed} onChange={(e) => onAdapterSpeedChange(e.target.value)} className="path-preview" />
             </div>
           </>
-        ) : (
-          <div className="split-summary">
-            <span className="mono" style={{ fontSize: "0.72em", color: "var(--muted)" }}>{interfaceCfg} · {targetCfg} · {adapterSpeed}</span>
-          </div>
         )}
         <div className="preview-box">{onPreviewCommand()}</div>
         <span className="manual-controls-group-label">OpenOCD</span>

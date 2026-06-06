@@ -17,7 +17,7 @@ export const OCTO_VALUE_TYPE_SIZES: Record<number, number | null> = {
   4: 2, 5: 2,         // i16, u16
   6: 1, 7: 1,         // i8, u8
   8: null,            // raw: any
-  9: null, 10: null, 11: null, // arrays: checked separately
+  9: null, 10: null, 11: null, 12: null, // arrays: checked separately
 };
 
 // ── Payload validation ──────────────────────────────────────────────────
@@ -38,6 +38,8 @@ export function expectedPayloadOk(vt: number, payloadLen: number, shape: number[
       return shape.length >= 1 ? payloadLen === shape[0] * 2 : true;
     case 11: // u8 matrix
       return shape.length >= 2 ? payloadLen === shape[0] * shape[1] : true;
+    case 12: // bit matrix (packed bits)
+      return shape.length >= 2 ? payloadLen === Math.ceil(shape[0] * shape[1] / 8) : payloadLen >= 1 && payloadLen <= OCTO_MAX_PAYLOAD;
     default: return false;
   }
 }
@@ -68,6 +70,14 @@ export function parseOctolinkPayload(valueType: number, payload: number[], _shap
     case 11: { // u8 matrix
       const arr: number[] = [];
       for (let i = 0; i < pl; i++) arr.push(dv.getUint8(i));
+      return { vt: "u8", value: arr };
+    }
+    case 12: { // bit matrix (packed bits, LSB-first)
+      const totalBits = _shape.length >= 2 ? _shape[0] * _shape[1] : pl * 8;
+      const arr: number[] = new Array(totalBits);
+      for (let i = 0; i < totalBits; i++) {
+        arr[i] = (payload[i >> 3] >> (i & 7)) & 1;
+      }
       return { vt: "u8", value: arr };
     }
     default: return { vt: "raw", value: null };

@@ -29,15 +29,6 @@ pub fn build_openocd_args(config: &OpenOcdConfig) -> Vec<String> {
                     }
                 }
             }
-            if let Some(ref cmds) = config.commands {
-                for cmd in cmds {
-                    let trimmed = cmd.trim();
-                    if !trimmed.is_empty() {
-                        args.push("-c".into());
-                        args.push(trimmed.to_string());
-                    }
-                }
-            }
         }
         _ => {
             if let Some(ref iface) = config.interface_cfg {
@@ -55,6 +46,16 @@ pub fn build_openocd_args(config: &OpenOcdConfig) -> Vec<String> {
             if let Some(speed) = config.adapter_speed {
                 args.push("-c".into());
                 args.push(format!("adapter speed {}", speed));
+            }
+        }
+    }
+
+    if let Some(ref cmds) = config.commands {
+        for cmd in cmds {
+            let trimmed = cmd.trim();
+            if !trimmed.is_empty() {
+                args.push("-c".into());
+                args.push(trimmed.to_string());
             }
         }
     }

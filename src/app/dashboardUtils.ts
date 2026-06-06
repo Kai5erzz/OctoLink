@@ -15,6 +15,7 @@ export function getWidgetMinSize(type: DashboardWidgetType): { w: number; h: num
     matrix: { w: 4, h: 4 },
     status_led: { w: 3, h: 2 },
     raw_text: { w: 3, h: 3 },
+    variable_writer: { w: 3, h: 3 },
   };
   return s[type] || { w: 3, h: 3 };
 }
@@ -30,6 +31,7 @@ export function getDefaultWidgetSize(type: DashboardWidgetType): { w: number; h:
     matrix: { w: 5, h: 6 },
     status_led: { w: 3, h: 3 },
     raw_text: { w: 4, h: 4 },
+    variable_writer: { w: 4, h: 4 },
   };
   return s[type] || { w: 4, h: 4 };
 }

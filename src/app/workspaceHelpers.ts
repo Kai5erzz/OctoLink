@@ -8,6 +8,7 @@ import type { PlotYScaleMode, PlotXMode, PlotChannelConfig } from "../types/plot
 import type { StreamDecoderMode, StreamVariable, LogTab } from "../types/serial";
 import type { DashboardCanvas } from "../types/dashboard";
 import type { GdbTypeInfo, GdbExpandExpressionResult, GdbVariableSymbol } from "../types/symbols";
+import { SYMBOL_CACHE_PARSER_VERSION } from "./variableUtils";
 import type { SymbolCacheFile } from "./variableUtils";
 import type { LeftWorkbenchTab, WorkspaceLayout } from "./workspaceUtils";
 import { coerceLeftTab } from "./workspaceUtils";
@@ -137,6 +138,7 @@ export function buildWorkspaceFromParams(p: WorkspaceBuildParams): OctoLinkWorks
     },
     symbols: {
       elfPath: p.elfPath,
+      parserVersion: SYMBOL_CACHE_PARSER_VERSION,
       loadSource: p.symbolLoadSource,
       loadMessage: p.symbolLoadMessage,
       cacheStats: p.symbolCacheStats,
@@ -338,6 +340,8 @@ export function applyWorkspaceToState(ws: OctoLinkWorkspace, cbs: WorkspaceResto
 
   if (ws.symbols) {
     const sy = ws.symbols;
+    const symbolParserVersion = sy.parserVersion || 0;
+    const canRestoreExpandedSymbols = symbolParserVersion >= SYMBOL_CACHE_PARSER_VERSION;
     if (sy.loadSource) cbs.setSymbolLoadSource(sy.loadSource as SymbolLoadSource);
     if (sy.loadMessage) cbs.setSymbolLoadMessage(sy.loadMessage);
     if (sy.cacheStats) cbs.setSymbolCacheStats(prev => ({ ...prev, ...sy.cacheStats }));
@@ -345,6 +349,7 @@ export function applyWorkspaceToState(ws: OctoLinkWorkspace, cbs: WorkspaceResto
       cbs.setSymbolCacheRef({
         kind: "octolink.symbol-cache" as const,
         schemaVersion: 1 as const,
+        parserVersion: SYMBOL_CACHE_PARSER_VERSION,
         elfPath: sy.elfPath || ws.paths?.elfPath || "",
         elfFingerprint: { size: 0, modifiedMs: 0 },
         createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
@@ -352,11 +357,11 @@ export function applyWorkspaceToState(ws: OctoLinkWorkspace, cbs: WorkspaceResto
         variables: sy.variables || [],
         sourceFiles: sy.sourceFiles || [],
         typeInfoByExpression: sy.typeInfoByExpression,
-        expandedByExpression: sy.expandedByExpression,
+        expandedByExpression: canRestoreExpandedSymbols ? sy.expandedByExpression : {},
       });
       if (sy.variables) cbs.setSymbolCacheStats(prev => ({ ...prev, variables: sy.variables!.length }));
       if (sy.typeInfoByExpression) cbs.setSymbolCacheStats(prev => ({ ...prev, typeInfo: Object.keys(sy.typeInfoByExpression!).length }));
-      if (sy.expandedByExpression) cbs.setSymbolCacheStats(prev => ({ ...prev, expanded: Object.keys(sy.expandedByExpression!).length }));
+      if (canRestoreExpandedSymbols && sy.expandedByExpression) cbs.setSymbolCacheStats(prev => ({ ...prev, expanded: Object.keys(sy.expandedByExpression!).length }));
     }
     if (sy.typeInfoByExpression) cbs.setSymbolTypeCache(sy.typeInfoByExpression);
     if (sy.ui) {

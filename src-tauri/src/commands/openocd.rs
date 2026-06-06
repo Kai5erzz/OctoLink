@@ -1,4 +1,6 @@
+use std::fs;
 use std::io::{BufRead, BufReader};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,7 +10,7 @@ use crate::openocd::args::{build_openocd_args, openocd_port_error, resolve_openo
 use crate::openocd::parser::parse_openocd_line;
 use crate::openocd::process::make_stopped_status;
 use crate::state::OpenOcdProcessState;
-use crate::types::{OpenOcdConfig, OpenOcdLogEvent, OpenOcdPreset, OpenOcdStatus};
+use crate::types::{OpenOcdCfgFileLists, OpenOcdConfig, OpenOcdLogEvent, OpenOcdPreset, OpenOcdStatus};
 use crate::utils::process::{check_child_alive, check_openocd_ports, check_tcp_port};
 use crate::utils::time::timestamp_ms;
 
@@ -58,6 +60,61 @@ pub fn get_openocd_presets() -> Vec<OpenOcdPreset> {
             description: "J-Link adapter for STM32H7 targets".to_string(),
         },
     ]
+}
+
+#[tauri::command]
+pub fn list_openocd_cfg_files(scripts_dir: String) -> OpenOcdCfgFileLists {
+    let root = Path::new(scripts_dir.trim());
+    if scripts_dir.trim().is_empty() {
+        return OpenOcdCfgFileLists {
+            interfaces: vec![],
+            targets: vec![],
+            error: Some("OpenOCD scripts directory is empty".to_string()),
+        };
+    }
+    if !root.is_dir() {
+        return OpenOcdCfgFileLists {
+            interfaces: vec![],
+            targets: vec![],
+            error: Some(format!("OpenOCD scripts directory does not exist: {}", root.display())),
+        };
+    }
+
+    let mut errors = Vec::new();
+    let interfaces = read_cfg_names(&root.join("interface"), &mut errors);
+    let targets = read_cfg_names(&root.join("target"), &mut errors);
+
+    OpenOcdCfgFileLists {
+        interfaces,
+        targets,
+        error: if errors.is_empty() { None } else { Some(errors.join("; ")) },
+    }
+}
+
+fn read_cfg_names(dir: &Path, errors: &mut Vec<String>) -> Vec<String> {
+    if !dir.is_dir() {
+        errors.push(format!("Missing {}", dir.display()));
+        return vec![];
+    }
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            errors.push(format!("Failed to read {}: {}", dir.display(), e));
+            return vec![];
+        }
+    };
+
+    let mut names = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("cfg")) {
+            if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
+                names.push(name.to_string());
+            }
+        }
+    }
+    names.sort_by_key(|name| name.to_lowercase());
+    names
 }
 
 #[tauri::command]

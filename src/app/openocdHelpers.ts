@@ -31,9 +31,14 @@ export function buildOpenOcdConfig(p: OpenOcdConfigParams): OpenOcdConfig {
   }
   return {
     mode: "split",
+    executablePath: p.executablePath || null,
+    scriptsDir: p.scriptsDir || null,
     interfaceCfg: p.interfaceCfg || null,
     targetCfg: p.targetCfg || null,
     adapterSpeed: parseInt(p.adapterSpeed, 10) || 10000,
+    commands: p.extraCommands.trim()
+      ? p.extraCommands.split("\n").map((l) => l.trim()).filter(Boolean)
+      : null,
     disableTelnetTcl: p.disableTelnetTcl,
   };
 }

@@ -5,7 +5,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
-  BackendStatus, ToolStatus, OpenOcdConfig, OpenOcdPreset, OpenOcdStatus,
+  BackendStatus, ToolStatus, OpenOcdCfgFileLists, OpenOcdConfig, OpenOcdPreset, OpenOcdStatus,
   GdbStatus, GdbCommandResult, ConnectGdbResult,
   DisplayWatchConfigResult, DisplayPollResult, WatchPollResult,
   EvaluateExpressionResult, WriteGdbVariableResult,
@@ -108,6 +108,10 @@ export async function gdbExpandExpression(request: {
 
 export async function getOpenOcdPresets(): Promise<OpenOcdPreset[]> {
   return invoke<OpenOcdPreset[]>("get_openocd_presets");
+}
+
+export async function listOpenOcdCfgFiles(scriptsDir: string): Promise<OpenOcdCfgFileLists> {
+  return invoke<OpenOcdCfgFileLists>("list_openocd_cfg_files", { scriptsDir });
 }
 
 export async function getOpenOcdStatus(): Promise<OpenOcdStatus> {

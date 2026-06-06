@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import type { I18nDict } from "../../app/i18n";
 import type { GdbStatus, WatchVariable } from "../../types/gdb";
 import type { SourceFileTreeNode, VariableTreeNode, GdbVariableSymbol } from "../../types/symbols";
@@ -101,6 +102,21 @@ export function VariablePickerModal({
   onAddWatchExpression: (expression: string, valueType?: WatchVariable["value_type"], options?: { plotVisible?: boolean }) => void;
   onHandlePickerResizerDown: (side: "left" | "right") => (e: React.PointerEvent) => void;
 }) {
+  const filteredVariableTree = useMemo(() => onGetFilteredVariableTree(), [
+    onGetFilteredVariableTree,
+    variableTree,
+    selectedSourceFile,
+    variableSearch,
+  ]);
+  const groupedVariableTree = useMemo(() => onGetGroupedVariableTree(projectRootForVariablePicker), [
+    onGetGroupedVariableTree,
+    variableTree,
+    selectedSourceFile,
+    variableSearch,
+    projectRootForVariablePicker,
+  ]);
+  const validVariableCount = useMemo(() => onGetValidVariableCount(), [onGetValidVariableCount, variableTree]);
+
   return (
     <div className="settings-backdrop" onClick={onClose}>
       <div className="variable-picker-modal" onClick={(e) => e.stopPropagation()}>
@@ -186,8 +202,8 @@ export function VariablePickerModal({
                 />
                 <span className="variable-filter-count" style={{fontSize:"0.72em",color:"var(--muted)",whiteSpace:"nowrap"}}>
                   {language === "zh"
-                    ? `显示 ${onGetFilteredVariableTree().length} / ${onGetValidVariableCount()}`
-                    : `Showing ${onGetFilteredVariableTree().length} / ${onGetValidVariableCount()}`}
+                    ? `显示 ${filteredVariableTree.length} / ${validVariableCount}`
+                    : `Showing ${filteredVariableTree.length} / ${validVariableCount}`}
                 </span>
                 {onHasVariablePickerViewFilter() && (
                   <button
@@ -202,13 +218,16 @@ export function VariablePickerModal({
               </div>
               <div className="variable-tree-list">
                 {variableTreeLoading && variableTree.length === 0 ? (
-                  <div className="variable-tree-empty">Loading...</div>
+                  <div className="variable-tree-loading">
+                    <span className="variable-tree-loading-icon" aria-hidden="true" />
+                    <span>{language === "zh" ? "加载变量中..." : "Loading variables..."}</span>
+                  </div>
                 ) : variableTreeError ? (
                   <div className="variable-tree-error">{variableTreeError}</div>
-                ) : onGetFilteredVariableTree().length === 0 ? (
+                ) : filteredVariableTree.length === 0 ? (
                   <div className="variable-tree-empty">{variableTree.length === 0 ? t.requiresGdb : "No matching variables"}</div>
                 ) : onNormalizeSourceKey(selectedSourceFile) !== "all" ? (
-                  onGetFilteredVariableTree().map((node) => (
+                  filteredVariableTree.map((node) => (
                     <VariableTreeItem
                       key={node.id}
                       node={node}
@@ -222,7 +241,7 @@ export function VariablePickerModal({
                     />
                   ))
                 ) : (
-                  Object.entries(onGetGroupedVariableTree(projectRootForVariablePicker)).map(([sourceFile, nodes]) => {
+                  Object.entries(groupedVariableTree).map(([sourceFile, nodes]) => {
                     const isCollapsed = collapsedVariableFileGroups[sourceFile] === true;
                     return (
                       <div key={sourceFile} className="variable-file-group">

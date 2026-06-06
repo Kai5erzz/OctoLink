@@ -489,6 +489,42 @@
   color: var(--muted);
 }
 
+.variable-tree-loading {
+  min-height: 180px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 0.9em;
+}
+
+.variable-tree-loading-icon,
+.variable-tree-inline-loading {
+  display: inline-block;
+  border-radius: 999px;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  animation: variable-tree-spin 0.75s linear infinite;
+}
+
+.variable-tree-loading-icon {
+  width: 26px;
+  height: 26px;
+}
+
+.variable-tree-inline-loading {
+  width: 14px;
+  height: 14px;
+}
+
+@keyframes variable-tree-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .variable-tree-error {
   color: var(--danger);
 }

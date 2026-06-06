@@ -27,6 +27,7 @@ pub fn run() {
             commands::toolchain::kill_all_openocd_processes,
             commands::toolchain::kill_all_gdb_processes,
             commands::openocd::get_openocd_presets,
+            commands::openocd::list_openocd_cfg_files,
             commands::openocd::start_openocd,
             commands::openocd::stop_openocd,
             commands::openocd::get_openocd_status,

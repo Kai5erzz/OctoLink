@@ -3,6 +3,7 @@ import type { WatchVariable } from "../../types/gdb";
 import type { WatchHistoryMap, PlotChannelConfig, PlotYScaleMode, PlotXMode, SessionMarker } from "../../types/plot";
 import type { DashboardWidget, WidgetBinding } from "../../types/dashboard";
 import { CHART_COLORS } from "../../app/constants";
+import { writeGdbVariable } from "../../app/tauriApi";
 import { LivePlotCanvas } from "../plot/LivePlotCanvas";
 
 export function formatWidgetValue(val: number, precision: number): string {
@@ -212,11 +213,68 @@ export function renderDashboardWidget(widget: DashboardWidget, watchVars: WatchV
       return <MatrixWidget widget={widget} />;
     case "status_led":
       return <StatusLedWidget widget={widget} />;
+    case "variable_writer":
+      return <VariableWriterWidget widget={widget} />;
     case "raw_text":
       return <RawTextWidget widget={widget} />;
     default:
       return <div className="numeric-card-empty">Unknown widget: {widget.type}</div>;
   }
+}
+
+// ── Variable Writer Widget ──────────────────────────────────────────────
+export function VariableWriterWidget({ widget }: { widget: DashboardWidget }) {
+  const binding = widget.bindings[0];
+  const placeholder = (widget.config.placeholder as string) || "value";
+  const buttonLabel = (widget.config.buttonLabel as string) || "Write";
+  const haltHint = (widget.config.haltHint as string) || "Target should be halted before writing.";
+  const [draft, setDraft] = React.useState("");
+  const [status, setStatus] = React.useState<"idle" | "pending" | "ok" | "error">("idle");
+  const [message, setMessage] = React.useState("");
+
+  if (!binding || !binding.expression) return <div className="widget-empty-hint">Drag variable here</div>;
+  const r = resolveBinding(binding);
+  const current = r.displayValue ?? r.valueRaw ?? "—";
+  const canWrite = status !== "pending" && draft.trim().length > 0;
+
+  async function submit() {
+    if (!canWrite) return;
+    const value = draft.trim();
+    setStatus("pending");
+    setMessage("");
+    try {
+      const result = await writeGdbVariable({ expression: binding.expression, value, timeoutMs: 2000 });
+      if (result.success && result.verified !== false) {
+        setStatus("ok");
+        setMessage(result.readBackValue != null ? `OK: ${result.readBackValue}` : "OK");
+      } else {
+        setStatus("error");
+        setMessage(result.error || "Write failed");
+      }
+    } catch (err) {
+      setStatus("error");
+      setMessage(String(err));
+    }
+  }
+
+  return (
+    <div className="variable-writer-widget">
+      <div className="variable-writer-name" title={binding.expression}>{binding.label || binding.expression}</div>
+      <div className="variable-writer-current" title={`raw: ${r.valueRaw ?? "—"}`}>{current}</div>
+      <div className="variable-writer-row">
+        <input
+          value={draft}
+          onChange={(e) => { setDraft(e.target.value); if (status !== "pending") setStatus("idle"); }}
+          onKeyDown={(e) => { if (e.key === "Enter") void submit(); }}
+          placeholder={placeholder}
+        />
+        <button className="btn-sm btn-accent" disabled={!canWrite} onClick={() => void submit()}>
+          {status === "pending" ? "..." : buttonLabel}
+        </button>
+      </div>
+      <div className={`variable-writer-status ${status}`}>{message || haltHint}</div>
+    </div>
+  );
 }
 
 // ── Status LED Widget ──────────────────────────────────────────────────

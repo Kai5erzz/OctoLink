@@ -19,6 +19,7 @@ export const WIDGET_CATALOG: WidgetCatalogItem[] = [
   { type: "bar_array", titleKey: "barArray", descKey: "widgetDescBarArray", useCaseKey: "widgetUseCaseBarArray", defaultSize: { w: 4, h: 5 }, tags: ["array","scalar"], icon: "📊" },
   { type: "matrix", titleKey: "matrixHeatmap", descKey: "widgetDescMatrix", useCaseKey: "widgetUseCaseMatrix", defaultSize: { w: 5, h: 6 }, tags: ["array","image"], icon: "🧊" },
   { type: "status_led", titleKey: "statusLed", descKey: "widgetDescStatusLed", useCaseKey: "widgetUseCaseStatusLed", defaultSize: { w: 3, h: 3 }, tags: ["status"], icon: "💡" },
+  { type: "variable_writer", titleKey: "variableWriter", descKey: "widgetDescVariableWriter", useCaseKey: "widgetUseCaseVariableWriter", defaultSize: { w: 4, h: 4 }, tags: ["write","gdb"], icon: "✍" },
   { type: "raw_text", titleKey: "rawText", descKey: "widgetDescRawText", useCaseKey: "widgetUseCaseRawText", defaultSize: { w: 4, h: 4 }, tags: ["text"], icon: "📝" },
 ];
 

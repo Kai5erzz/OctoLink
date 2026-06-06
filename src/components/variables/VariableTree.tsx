@@ -107,7 +107,7 @@ export function VariableTreeItem({
           )}
         </div>
         <div className="variable-tree-actions">
-          {node.loadingChildren && <span style={{ fontSize: "0.7em", color: "var(--muted)" }}>...</span>}
+          {node.loadingChildren && <span className="variable-tree-inline-loading" title="Loading" aria-label="Loading" />}
           {isLeaf && (
             <>
               <button className="btn-sm btn-accent" style={{ fontSize: "0.68em", height: "20px", padding: "0 5px" }} onClick={(e) => { e.stopPropagation(); onAdd(node); }}>Add</button>

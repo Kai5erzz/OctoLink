@@ -2,7 +2,7 @@
 
 import type { WatchVariable } from "./gdb";
 
-export type DashboardWidgetType = "live_plot" | "numeric_card" | "bitfield" | "bar_array" | "matrix" | "status_led" | "raw_text";
+export type DashboardWidgetType = "live_plot" | "numeric_card" | "bitfield" | "bar_array" | "matrix" | "status_led" | "raw_text" | "variable_writer";
 
 export interface DashboardWidget {
   id: string;

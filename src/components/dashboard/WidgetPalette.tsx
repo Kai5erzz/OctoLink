@@ -34,6 +34,8 @@ export function WidgetCatalogPreview({ type }: { type: DashboardWidgetType }) {
       return <div className="widget-preview-matrix">{[...Array(16)].map((_,i)=><span key={i} className="preview-matrix-cell" style={{background:i%5===0?"#d97706":i%3===0?"#ccc":"#eee7da"}}/>)}</div>;
     case "status_led":
       return <div className="widget-preview-led"><span className="preview-led on"/> <span style={{fontSize:"0.7em",fontWeight:600}}>READY</span></div>;
+    case "variable_writer":
+      return <div className="widget-preview-numeric"><span className="preview-num" style={{fontSize:"1em"}}>1500</span><span className="preview-unit">write</span><span className="badge badge-ok" style={{fontSize:"0.55em"}}>OK</span></div>;
     case "raw_text":
       return <div className="widget-preview-raw"><span className="preview-raw-line">uwTick = 123456</span><span className="preview-raw-line">yaw = 3.14</span></div>;
     default:
