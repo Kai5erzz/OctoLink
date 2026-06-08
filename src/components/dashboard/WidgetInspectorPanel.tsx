@@ -162,8 +162,8 @@ export function WidgetInspectorPanel({
         {/* ── Matrix Settings ── */}
         {widget.type === "matrix" && (<div className="inspector-section"><div className="inspector-section-title">{t.matrixSettings}</div>
           <div className="widget-config-grid">
-            <div className="widget-config-field"><label>{t.rows}</label><input type="number" value={_gcn("rows",8)} onChange={e=>{const v=parseInt(e.target.value);if(Number.isFinite(v))_uc({rows:v});}} /></div>
-            <div className="widget-config-field"><label>{t.columns}</label><input type="number" value={_gcn("cols",8)} onChange={e=>{const v=parseInt(e.target.value);if(Number.isFinite(v))_uc({cols:v});}} /></div>
+            <div className="widget-config-field"><label>{t.rows}</label><input type="number" min={1} max={256} value={_gcn("rows",8)} onChange={e=>{const v=parseInt(e.target.value);if(Number.isFinite(v))_uc({rows:Math.max(1,Math.min(256,v))});}} /></div>
+            <div className="widget-config-field"><label>{t.columns}</label><input type="number" min={1} max={256} value={_gcn("cols",8)} onChange={e=>{const v=parseInt(e.target.value);if(Number.isFinite(v))_uc({cols:Math.max(1,Math.min(256,v))});}} /></div>
             <div className="widget-config-field"><label>{t.minimum}</label><input type="number" value={_gcn("min",0)} onChange={e=>{const v=parseFloat(e.target.value);if(Number.isFinite(v))_uc({min:v});}} /></div>
             <div className="widget-config-field"><label>{t.maximum}</label><input type="number" value={_gcn("max",255)} onChange={e=>{const v=parseFloat(e.target.value);if(Number.isFinite(v))_uc({max:v});}} /></div>
             <div className="widget-config-field"><label>{t.colorMode}</label><select value={_gcs("colorMode","grayscale")} onChange={e=>_uc({colorMode:e.target.value})}><option value="grayscale">Grayscale</option><option value="threshold">Threshold</option><option value="heatmap">Heatmap</option></select></div>

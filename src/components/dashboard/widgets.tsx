@@ -123,14 +123,17 @@ export function BarArrayWidget({ widget }: { widget: DashboardWidget }) {
 }
 
 export function MatrixWidget({ widget }: { widget: DashboardWidget }) {
-  const rows = Math.max(1, Math.min(32, (widget.config.rows as number) || 8));
-  const cols = Math.max(1, Math.min(32, (widget.config.cols as number) || 8));
+  const rows = Math.max(1, Math.min(256, (widget.config.rows as number) || 8));
+  const cols = Math.max(1, Math.min(256, (widget.config.cols as number) || 8));
   const min = (widget.config.min as number) ?? 0;
   const max = (widget.config.max as number) ?? 255;
   const colorMode = (widget.config.colorMode as string) || "grayscale";
   const threshold = (widget.config.threshold as number) ?? 128;
   const showValues = (widget.config.showValues as boolean) ?? false;
   const range = max - min || 1;
+  const totalCells = rows * cols;
+  const denseMatrix = totalCells > 256 || rows > 32 || cols > 32;
+  const gap = totalCells > 4096 ? 0 : totalCells > 1024 ? 0.5 : 1;
 
   // Support single binding with arrayValue
   let cellValues: { val: number; expr: string }[] = [];
@@ -164,14 +167,21 @@ export function MatrixWidget({ widget }: { widget: DashboardWidget }) {
     return `rgb(${g},${g},${g})`;
   }
 
-  const totalCells = rows * cols;
   const cells = Array.from({ length: totalCells }, (_, i) => cellValues[i] ?? { val: NaN, expr: "" });
 
   return (
-    <div className="matrix-widget" style={{ display: "grid", gridTemplateColumns: `repeat(${cols}, 1fr)`, gap: 1 }}>
+    <div
+      className={`matrix-widget${denseMatrix ? " dense" : ""}`}
+      style={{
+        display: "grid",
+        gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+        gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`,
+        gap,
+      }}
+    >
       {cells.map((cell, i) => (
         <div key={i} className="matrix-cell" style={{ background: cellColor(cell.val), opacity: Number.isFinite(cell.val) ? 1 : 0.3 }} title={cell.expr ? `${cell.expr}: ${Number.isFinite(cell.val) ? cell.val.toFixed(1) : "—"}` : "—"}>
-          {showValues && Number.isFinite(cell.val) && <span className="matrix-cell-val">{Math.round(cell.val)}</span>}
+          {showValues && !denseMatrix && Number.isFinite(cell.val) && <span className="matrix-cell-val">{Math.round(cell.val)}</span>}
         </div>
       ))}
     </div>

@@ -216,16 +216,23 @@ body.octolink-widget-dragging * { cursor: grabbing !important; }
 
 .matrix-widget {
   height: 100%;
-  align-content: start;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 .matrix-cell {
-  aspect-ratio: 1;
   border-radius: 2px;
   display: flex;
   align-items: center;
   justify-content: center;
   transition: background 0.15s;
-  min-width: 12px; min-height: 12px;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.matrix-widget.dense .matrix-cell {
+  border-radius: 1px;
 }
 .matrix-cell-val {
   font-size: 0.5em;

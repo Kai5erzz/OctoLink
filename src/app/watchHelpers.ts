@@ -75,6 +75,25 @@ export function buildWatchHistoryCsv(params: WatchHistoryCsvRow): string {
     return hits.map((m) => m.label).join(";");
   }
 
+  function streamLabel(sv: StreamVariable): string {
+    return sv.displayName ?? sv.name;
+  }
+
+  function getStreamElementKeys(sv: StreamVariable): string[] {
+    const prefix = `${sv.key}[`;
+    return Object.keys(streamHistory)
+      .filter((key) => key.startsWith(prefix) && key.endsWith("]") && (streamHistory[key] ?? []).length > 0)
+      .sort((a, b) => {
+        const ai = Number.parseInt(a.slice(prefix.length, -1), 10);
+        const bi = Number.parseInt(b.slice(prefix.length, -1), 10);
+        return (Number.isFinite(ai) ? ai : 0) - (Number.isFinite(bi) ? bi : 0);
+      });
+  }
+
+  function streamElementLabel(sv: StreamVariable, key: string): string {
+    return `${streamLabel(sv)}${key.slice(sv.key.length)}`;
+  }
+
   if (mode === "long") {
     const points: { t: number; expr: string; value: number; source: string; raw: string; sessionId?: number }[] = [];
     for (const v of watchVars) {
@@ -85,7 +104,12 @@ export function buildWatchHistoryCsv(params: WatchHistoryCsvRow): string {
     const sVars = Object.values(streamVariables);
     for (const sv of sVars) {
       for (const p of streamHistory[sv.key] ?? []) {
-        if (Number.isFinite(p.value)) points.push({ t: p.t, expr: sv.displayName ?? sv.name, value: p.value, source: p.source, raw: p.raw });
+        if (Number.isFinite(p.value)) points.push({ t: p.t, expr: streamLabel(sv), value: p.value, source: p.source, raw: p.raw });
+      }
+      for (const key of getStreamElementKeys(sv)) {
+        for (const p of streamHistory[key] ?? []) {
+          if (Number.isFinite(p.value)) points.push({ t: p.t, expr: streamElementLabel(sv, key), value: p.value, source: p.source, raw: p.raw });
+        }
       }
     }
     points.sort((a, b) => a.t - b.t);
@@ -108,7 +132,14 @@ export function buildWatchHistoryCsv(params: WatchHistoryCsvRow): string {
   // wide mode
   const activeWatches = watchVars.filter((v) => (watchHistory[v.id] ?? []).length > 0);
   const sVars = Object.values(streamVariables).filter((sv) => (streamHistory[sv.key] ?? []).length > 0);
-  if (activeWatches.length === 0 && sVars.length === 0) return "";
+  const streamSeries = Object.values(streamVariables).flatMap((sv) => {
+    const own = (streamHistory[sv.key] ?? []).length > 0
+      ? [{ key: sv.key, label: streamLabel(sv) }]
+      : [];
+    const elements = getStreamElementKeys(sv).map((key) => ({ key, label: streamElementLabel(sv, key) }));
+    return [...own, ...elements];
+  });
+  if (activeWatches.length === 0 && streamSeries.length === 0) return "";
 
   const CSV_BUCKET_MS = 10;
   const rowsByBucket = new Map<number, { timestamp: number; wVals: Record<string, number>; wRaw: Record<string, string>; sVals: Record<string, number>; sRaw: Record<string, string> }>();
@@ -124,15 +155,15 @@ export function buildWatchHistoryCsv(params: WatchHistoryCsvRow): string {
       row.wRaw[v.id] = p.raw;
     }
   }
-  for (const sv of sVars) {
-    for (const p of streamHistory[sv.key] ?? []) {
+  for (const series of streamSeries) {
+    for (const p of streamHistory[series.key] ?? []) {
       if (!Number.isFinite(p.value)) continue;
       const bucket = Math.round(p.t / CSV_BUCKET_MS) * CSV_BUCKET_MS;
       let row = rowsByBucket.get(bucket);
       if (!row) { row = { timestamp: p.t, wVals: {}, wRaw: {}, sVals: {}, sRaw: {} }; rowsByBucket.set(bucket, row); }
       row.timestamp = Math.min(row.timestamp, p.t);
-      row.sVals[sv.key] = p.value;
-      row.sRaw[sv.key] = p.raw;
+      row.sVals[series.key] = p.value;
+      row.sRaw[series.key] = p.raw;
     }
   }
 
@@ -141,7 +172,7 @@ export function buildWatchHistoryCsv(params: WatchHistoryCsvRow): string {
   const t0 = rows[0].timestamp;
   const header = ["timestamp_ms", "relative_time_s", "marker"];
   for (const v of activeWatches) { header.push(escapeCsvCell(v.expression), "raw"); }
-  for (const sv of sVars) { header.push(escapeCsvCell(sv.displayName ?? sv.name), "raw"); }
+  for (const series of streamSeries) { header.push(escapeCsvCell(series.label), "raw"); }
   const lines = [header.join(",")];
   for (const row of rows) {
     const cols = [String(row.timestamp), ((row.timestamp - t0) / 1000).toFixed(6), escapeCsvCell(markerAt(row.timestamp))];
@@ -149,9 +180,9 @@ export function buildWatchHistoryCsv(params: WatchHistoryCsvRow): string {
       const val = row.wVals[v.id];
       cols.push(Number.isFinite(val) ? String(val) : "", escapeCsvCell(row.wRaw[v.id] ?? ""));
     }
-    for (const sv of sVars) {
-      const val = row.sVals[sv.key];
-      cols.push(Number.isFinite(val) ? String(val) : "", escapeCsvCell(row.sRaw[sv.key] ?? ""));
+    for (const series of streamSeries) {
+      const val = row.sVals[series.key];
+      cols.push(Number.isFinite(val) ? String(val) : "", escapeCsvCell(row.sRaw[series.key] ?? ""));
     }
     lines.push(cols.join(","));
   }
