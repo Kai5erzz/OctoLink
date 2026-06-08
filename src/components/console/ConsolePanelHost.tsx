@@ -20,6 +20,7 @@ export function ConsolePanelHost({
   gdbLogEndRef,
   ocdLogEndRef,
   serialTerminalLines,
+  totalReceivedLines,
   serialStatus,
   serialDecoderMode,
   decoderMetrics,
@@ -31,6 +32,7 @@ export function ConsolePanelHost({
   serialTxInput,
   serialAppendNewline,
   t,
+  language,
   onToggleLogs,
   onLogTabChange,
   onAutoScrollLogsChange,
@@ -57,6 +59,7 @@ export function ConsolePanelHost({
   gdbLogEndRef: RefObject<HTMLDivElement | null>;
   ocdLogEndRef: RefObject<HTMLDivElement | null>;
   serialTerminalLines: SerialTerminalLine[];
+  totalReceivedLines: number;
   serialStatus: SerialStatus;
   serialDecoderMode: StreamDecoderMode;
   decoderMetrics: DecoderMetrics;
@@ -68,6 +71,7 @@ export function ConsolePanelHost({
   serialTxInput: string;
   serialAppendNewline: "none" | "lf" | "crlf";
   t: I18nDict;
+  language: string;
   onToggleLogs: () => void;
   onLogTabChange: (tab: LogTab) => void;
   onAutoScrollLogsChange: (v: boolean) => void;
@@ -96,6 +100,7 @@ export function ConsolePanelHost({
       gdbLogEndRef={gdbLogEndRef}
       ocdLogEndRef={ocdLogEndRef}
       serialTerminalLines={serialTerminalLines}
+      totalReceivedLines={totalReceivedLines}
       serialStatus={serialStatus}
       serialDecoderMode={serialDecoderMode}
       decoderMetrics={decoderMetrics}
@@ -107,6 +112,7 @@ export function ConsolePanelHost({
       serialTxInput={serialTxInput}
       serialAppendNewline={serialAppendNewline}
       t={t}
+      language={language}
       onToggleLogs={onToggleLogs}
       onLogTabChange={onLogTabChange}
       onAutoScrollLogsChange={onAutoScrollLogsChange}

@@ -7,6 +7,7 @@ import type {
   StreamVariable,
   DecoderMetrics,
 } from "../../types/serial";
+import { OctoLiteSnippetPanel } from "../serial/OctoLiteSnippetPanel";
 
 export interface StreamTabPanelProps {
   language: AppLanguage;
@@ -135,6 +136,7 @@ export function StreamTabPanel({
         <span>{language === "zh" ? "原始终端也显示在下方，可打开底部完整控制台。" : "Raw terminal is shown below. You can also open the full bottom console."}</span>
         <button className="btn-link-inline" onClick={onOpenSerialConsole}>{t.openFullConsole}</button>
       </div>
+      {serialDecoderMode === "octolink_binary" && <OctoLiteSnippetPanel language={language} />}
     </div>
     <div className="panel serial-terminal-hint-panel">
       <h3 className="panel-title">{t.rawTerminal}</h3>

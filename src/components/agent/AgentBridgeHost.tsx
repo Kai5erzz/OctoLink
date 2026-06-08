@@ -4,6 +4,7 @@ import type { AgentSnapshot } from "../../app/agentSnapshot";
 import { buildAgentPromptFromSnapshot } from "../../app/agentSnapshot";
 import type { McpServerStatus } from "../../types/gdb";
 import { startMcpServer, stopMcpServer, getMcpStatus } from "../../app/tauriApi";
+import { useMcpDebugLog } from "../../app/useMcpDebugLog";
 import { AgentBridgeModal } from "./AgentBridgeModal";
 
 export function AgentBridgeHost({
@@ -37,6 +38,7 @@ export function AgentBridgeHost({
   setProfileMessage: (msg: { type: "error" | "info" | "success"; text: string } | null) => void;
   onClose: () => void;
 }) {
+  const mcpLog = useMcpDebugLog();
   const [mcpStatus, setMcpStatus] = useState<McpServerStatus | null>(null);
   const [mcpPort, setMcpPort] = useState(48731);
 
@@ -44,8 +46,11 @@ export function AgentBridgeHost({
     try {
       const s = await getMcpStatus();
       setMcpStatus(s);
-    } catch {}
-  }, []);
+      mcpLog.logOk("MCP status refreshed", `running=${s.running}, port=${s.port ?? mcpPort}`);
+    } catch (err) {
+      mcpLog.logErr("MCP status refresh failed", String(err));
+    }
+  }, [mcpLog, mcpPort]);
 
   // Poll MCP status every 5s while modal is open
   useEffect(() => {
@@ -56,18 +61,26 @@ export function AgentBridgeHost({
   }, [agentBridgeOpen, refreshMcpStatus]);
 
   const handleMcpStart = useCallback(async () => {
+    mcpLog.logInfo("MCP start", `port ${mcpPort}`);
     try {
       const s = await startMcpServer(mcpPort);
       setMcpStatus(s);
-    } catch {}
-  }, [mcpPort]);
+      mcpLog.logOk("MCP started", `port ${s.port ?? mcpPort}`);
+    } catch (err) {
+      mcpLog.logErr("MCP start failed", String(err));
+    }
+  }, [mcpPort, mcpLog]);
 
   const handleMcpStop = useCallback(async () => {
+    mcpLog.logInfo("MCP stop");
     try {
       const s = await stopMcpServer();
       setMcpStatus(s);
-    } catch {}
-  }, []);
+      mcpLog.logOk("MCP stopped");
+    } catch (err) {
+      mcpLog.logErr("MCP stop failed", String(err));
+    }
+  }, [mcpLog]);
 
   if (!agentBridgeOpen) return null;
 
@@ -87,12 +100,14 @@ export function AgentBridgeHost({
       onCopyJson={() => {
         const s = buildAgentSnapshot();
         navigator.clipboard.writeText(JSON.stringify(s, null, 2));
+        mcpLog.logOk("Copied JSON snapshot");
         setProfileMessage({ type: "success", text: t.copied });
       }}
       onCopyAgentPrompt={() => {
         const s = buildAgentSnapshot();
         const p = buildAgentPromptFromSnapshot(s);
         navigator.clipboard.writeText(p);
+        mcpLog.logOk("Copied agent prompt");
         setProfileMessage({ type: "success", text: t.agentPromptCopied });
       }}
       mcpStatus={mcpStatus}
@@ -101,6 +116,7 @@ export function AgentBridgeHost({
       onMcpStart={handleMcpStart}
       onMcpStop={handleMcpStop}
       onMcpRefresh={refreshMcpStatus}
+      mcpLog={mcpLog}
     />
   );
 }

@@ -19,6 +19,7 @@ export function ConsolePanel({
   gdbLogEndRef,
   ocdLogEndRef,
   serialTerminalLines,
+  totalReceivedLines,
   serialStatus,
   serialDecoderMode,
   decoderMetrics,
@@ -30,6 +31,7 @@ export function ConsolePanel({
   serialTxInput,
   serialAppendNewline,
   t,
+  language,
   onToggleLogs,
   onLogTabChange,
   onAutoScrollLogsChange,
@@ -55,6 +57,7 @@ export function ConsolePanel({
   gdbLogEndRef: RefObject<HTMLDivElement | null>;
   ocdLogEndRef: RefObject<HTMLDivElement | null>;
   serialTerminalLines: SerialTerminalLine[];
+  totalReceivedLines: number;
   serialStatus: SerialStatus;
   serialDecoderMode: StreamDecoderMode;
   decoderMetrics: DecoderMetrics;
@@ -66,6 +69,7 @@ export function ConsolePanel({
   serialTxInput: string;
   serialAppendNewline: "none" | "lf" | "crlf";
   t: I18nDict;
+  language: string;
   onToggleLogs: () => void;
   onLogTabChange: (tab: LogTab) => void;
   onAutoScrollLogsChange: (v: boolean) => void;
@@ -122,6 +126,7 @@ export function ConsolePanel({
         <div className="console-body console-body-serial">
           <SerialTerminalPanel
             lines={serialTerminalLines}
+            totalReceivedLines={totalReceivedLines}
             status={serialStatus}
             decoderMode={serialDecoderMode}
             decoderMetrics={decoderMetrics}
@@ -133,6 +138,7 @@ export function ConsolePanel({
             txInput={serialTxInput}
             appendNewline={serialAppendNewline}
             t={t}
+            language={language}
             onSend={onTerminalSend}
             onClear={onTerminalClear}
             onCopy={onTerminalCopy}

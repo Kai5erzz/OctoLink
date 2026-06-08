@@ -3,6 +3,8 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { getDefaultMcpProxyPath } from "../../app/tauriApi";
 import type { I18nDict } from "../../app/i18n";
 import type { McpServerStatus } from "../../types/gdb";
+import type { McpDebugLogApi } from "../../app/useMcpDebugLog";
+import { McpDebugLog } from "./McpDebugLog";
 
 export function AgentBridgeModal({
   enabled,
@@ -24,6 +26,7 @@ export function AgentBridgeModal({
   onMcpStart,
   onMcpStop,
   onMcpRefresh,
+  mcpLog,
 }: {
   enabled: boolean;
   onEnabledChange: (v: boolean) => void;
@@ -44,6 +47,7 @@ export function AgentBridgeModal({
   onMcpStart: () => void;
   onMcpStop: () => void;
   onMcpRefresh: () => void;
+  mcpLog: McpDebugLogApi;
 }) {
   const [defaultProxyPath, setDefaultProxyPath] = useState("");
   const proxyCommand = `${defaultProxyPath || "octolink-mcp-proxy.exe"} --port ${mcpPort}`;
@@ -161,6 +165,11 @@ export function AgentBridgeModal({
                 <button className="btn-sm btn-secondary ab-cmd-copy" onClick={() => navigator.clipboard.writeText(smokeCommand)}>Copy</button>
               </div>
             </div>
+          </section>
+
+          {/* -- debug log -- */}
+          <section className="ab-section">
+            <McpDebugLog log={mcpLog} />
           </section>
 
           {/* -- footer action row -- */}

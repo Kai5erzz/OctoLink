@@ -11,6 +11,10 @@ export const OCTO_MAX_SHAPE_DIMS = 4;
 export const OCTO_MAX_PAYLOAD = 128;
 export const OCTO_MAX_FRAME_LEN = 142; // 2+1+2+1+1+4+2+128+1
 export const OCTO_DECODE_BUFFER_LIMIT = 8192;
+export const OCTOLITE_SOF = 0xAA;
+export const OCTOLITE_MAX_PAYLOAD = 128;
+export const OCTOLITE_MAX_CHUNKS = 16;
+export const OCTOLITE_MIN_FRAME_LEN = 6; // sof+var_id+type_shape+seq+len+crc
 
 export const OCTO_VALUE_TYPE_SIZES: Record<number, number | null> = {
   1: 4, 2: 4, 3: 4,  // i32, u32, f32
@@ -164,6 +168,157 @@ export interface BinaryFrameResult {
   shape?: number[];
 }
 
+type LiteAssembly = {
+  chunks: Array<number[] | undefined>;
+  received: boolean[];
+  chunkCount: number;
+  type: number;
+  shapeCode: number;
+  shape?: number[];
+  updatedAt: number;
+};
+
+const octoliteAssemblies = new Map<string, LiteAssembly>();
+
+function findNextProtocolSof(buf: number[], start = 0): number {
+  const oldSof = buf.indexOf(0xA5, start);
+  const liteSof = buf.indexOf(OCTOLITE_SOF, start);
+  if (oldSof < 0) return liteSof;
+  if (liteSof < 0) return oldSof;
+  return Math.min(oldSof, liteSof);
+}
+
+function parseNumericArray(payload: number[], byteWidth: number, read: (dv: DataView, offset: number) => number): number[] | null {
+  if (payload.length === 0 || payload.length % byteWidth !== 0) return null;
+  const dv = new DataView(new Uint8Array(payload).buffer);
+  const values: number[] = [];
+  for (let i = 0; i + byteWidth - 1 < payload.length; i += byteWidth) values.push(read(dv, i));
+  return values;
+}
+
+function parseOctolitePayload(type: number, shapeCode: number, payload: number[], shape?: number[]): { vt: WatchVariable["value_type"]; value: number | number[] | null } {
+  const dv = new DataView(new Uint8Array(payload).buffer);
+  const scalar = shapeCode === 0;
+
+  if (scalar) {
+    switch (type) {
+      case 0: return { vt: "u8", value: payload.length >= 1 ? dv.getUint8(0) : null };
+      case 1: return { vt: "i8", value: payload.length >= 1 ? dv.getInt8(0) : null };
+      case 2: return { vt: "u16", value: payload.length >= 2 ? dv.getUint16(0, true) : null };
+      case 3: return { vt: "i16", value: payload.length >= 2 ? dv.getInt16(0, true) : null };
+      case 4: return { vt: "u32", value: payload.length >= 4 ? dv.getUint32(0, true) : null };
+      case 5: return { vt: "i32", value: payload.length >= 4 ? dv.getInt32(0, true) : null };
+      case 6: return { vt: "float", value: payload.length >= 4 ? dv.getFloat32(0, true) : null };
+      case 8: return { vt: "raw", value: payload };
+      default: return { vt: "raw", value: null };
+    }
+  }
+
+  if (shapeCode === 3) {
+    const totalBits = shape && shape.length >= 2 ? shape[0] * shape[1] : payload.length * 8;
+    if (payload.length !== Math.ceil(totalBits / 8)) return { vt: "u8", value: null };
+    const values = new Array<number>(totalBits);
+    for (let i = 0; i < totalBits; i++) values[i] = (payload[i >> 3] >> (i & 7)) & 1;
+    return { vt: "u8", value: values };
+  }
+
+  switch (type) {
+    case 0: return { vt: "u8", value: payload.slice() };
+    case 1: return { vt: "i8", value: payload.map((b) => (b & 0x80 ? b - 0x100 : b)) };
+    case 2: return { vt: "u16", value: parseNumericArray(payload, 2, (d, o) => d.getUint16(o, true)) };
+    case 3: return { vt: "i16", value: parseNumericArray(payload, 2, (d, o) => d.getInt16(o, true)) };
+    case 4: return { vt: "u32", value: parseNumericArray(payload, 4, (d, o) => d.getUint32(o, true)) };
+    case 5: return { vt: "i32", value: parseNumericArray(payload, 4, (d, o) => d.getInt32(o, true)) };
+    case 6: return { vt: "float", value: parseNumericArray(payload, 4, (d, o) => d.getFloat32(o, true)) };
+    case 8: return { vt: "raw", value: payload.slice() };
+    default: return { vt: "raw", value: null };
+  }
+}
+
+function decodeOctoliteFrame(buf: number[], m: DecoderMetrics): { frame?: BinaryFrameResult; consumed: number; wait?: boolean } {
+  if (buf.length < OCTOLITE_MIN_FRAME_LEN) return { consumed: 0, wait: true };
+
+  const varId = buf[1];
+  const typeShape = buf[2];
+  const seq = buf[3];
+  const payloadLen = buf[4];
+  if (payloadLen === 0 || payloadLen > OCTOLITE_MAX_PAYLOAD) {
+    m.invalidLength++;
+    return { consumed: 1 };
+  }
+
+  const crcIndex = 5 + payloadLen;
+  const totalLen = crcIndex + 1;
+  if (buf.length < totalLen) return { consumed: 0, wait: true };
+
+  let crc = 0;
+  for (let i = 1; i < crcIndex; i++) crc ^= buf[i];
+  if (crc !== buf[crcIndex]) {
+    m.crcError++;
+    m.crcErrorSinceLastLog++;
+    return { consumed: 1 };
+  }
+
+  const type = typeShape >> 4;
+  const shapeCode = typeShape & 0x0f;
+  const chunkIndex = seq >> 4;
+  const chunkCount = (seq & 0x0f) + 1;
+  if (type > 8 || shapeCode > 3 || chunkCount > OCTOLITE_MAX_CHUNKS || chunkIndex >= chunkCount) {
+    m.invalidHeader++;
+    return { consumed: totalLen };
+  }
+
+  const rawPayload = buf.slice(5, crcIndex);
+  let shape: number[] | undefined;
+  let payload = rawPayload;
+  if (shapeCode === 2 || shapeCode === 3) {
+    if (chunkIndex === 0) {
+      if (rawPayload.length < 3) {
+        m.invalidLength++;
+        return { consumed: totalLen };
+      }
+      shape = [rawPayload[0], rawPayload[1]];
+      payload = rawPayload.slice(2);
+    }
+  }
+
+  const key = `${varId}:${type}:${shapeCode}:${chunkCount}`;
+  if (chunkCount === 1) {
+    const parsed = parseOctolitePayload(type, shapeCode, payload, shape);
+    m.framesOk++;
+    return {
+      consumed: totalLen,
+      frame: parsed.value !== null ? { varId, vt: parsed.vt, value: parsed.value, shape } : undefined,
+    };
+  }
+
+  const now = Date.now();
+  for (const [assemblyKey, assembly] of octoliteAssemblies) {
+    if (now - assembly.updatedAt > 3000) octoliteAssemblies.delete(assemblyKey);
+  }
+
+  let assembly = octoliteAssemblies.get(key);
+  if (!assembly || chunkIndex === 0) {
+    assembly = { chunks: new Array(chunkCount), received: new Array(chunkCount).fill(false), chunkCount, type, shapeCode, updatedAt: now };
+    octoliteAssemblies.set(key, assembly);
+  }
+  if (shape) assembly.shape = shape;
+  assembly.chunks[chunkIndex] = payload;
+  assembly.received[chunkIndex] = true;
+  assembly.updatedAt = now;
+
+  if (!assembly.received.every(Boolean)) return { consumed: totalLen };
+
+  const merged = assembly.chunks.flatMap((chunk) => chunk ?? []);
+  octoliteAssemblies.delete(key);
+  const parsed = parseOctolitePayload(assembly.type, assembly.shapeCode, merged, assembly.shape);
+  m.framesOk++;
+  return {
+    consumed: totalLen,
+    frame: parsed.value !== null ? { varId, vt: parsed.vt, value: parsed.value, shape: assembly.shape } : undefined,
+  };
+}
+
 /**
  * Pure binary frame decoder. Parses OctoLink binary protocol frames from a
  * byte buffer, returns parsed frames and remaining buffer. Mutates `m` in-place
@@ -173,10 +328,19 @@ export function decodeOctolinkFrames(buf: number[], m: DecoderMetrics): { frames
   const frames: BinaryFrameResult[][] = [];
   let totalFrames = 0;
 
-  while (buf.length >= 10) {
-    const sof = buf.indexOf(0xA5);
+  while (buf.length >= OCTOLITE_MIN_FRAME_LEN) {
+    const sof = findNextProtocolSof(buf);
     if (sof < 0) { buf = []; break; }
     if (sof > 0) { m.resyncDropBytes += sof; buf = buf.slice(sof); }
+
+    if (buf[0] === OCTOLITE_SOF) {
+      const lite = decodeOctoliteFrame(buf, m);
+      if (lite.wait) break;
+      if (lite.frame) frames[totalFrames++] = [lite.frame];
+      buf = buf.slice(Math.max(1, lite.consumed));
+      continue;
+    }
+
     if (buf.length < 10) break;
     if (buf[1] !== 0x5A) { buf = buf.slice(1); continue; }
     const version = buf[2];
@@ -203,7 +367,7 @@ export function decodeOctolinkFrames(buf: number[], m: DecoderMetrics): { frames
     for (let i = 2; i < crcIndex; i++) crc ^= buf[i];
     if (crc !== buf[crcIndex]) {
       m.crcError++; m.crcErrorSinceLastLog++;
-      const nextSof = buf.indexOf(0xA5, 1);
+      const nextSof = findNextProtocolSof(buf, 1);
       if (nextSof >= 0) { m.resyncDropBytes += nextSof; buf = buf.slice(nextSof); } else { buf = []; }
       continue;
     }
@@ -216,7 +380,9 @@ export function decodeOctolinkFrames(buf: number[], m: DecoderMetrics): { frames
   }
 
   if (buf.length > OCTO_DECODE_BUFFER_LIMIT) {
-    const nextSof = buf.lastIndexOf(0xA5);
+    const oldSof = buf.lastIndexOf(0xA5);
+    const liteSof = buf.lastIndexOf(OCTOLITE_SOF);
+    const nextSof = Math.max(oldSof, liteSof);
     buf = nextSof > 0 ? buf.slice(nextSof) : buf.slice(-OCTO_DECODE_BUFFER_LIMIT / 2);
   }
   m.decodeBufferLen = buf.length;

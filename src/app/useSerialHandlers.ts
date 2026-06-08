@@ -63,6 +63,8 @@ export function useSerialHandlers(deps: {
   serialTerminalPausedRef.current = serialTerminalPaused;
 
   const [serialTerminalLines, setSerialTerminalLines] = useState<SerialTerminalLine[]>([]);
+  const totalReceivedRef = useRef(0);
+  const [totalReceivedLines, setTotalReceivedLines] = useState(0);
   const [streamVariables, setStreamVariables] = useState<Record<string, StreamVariable>>({});
   const [_streamDataVersion, setStreamDataVersion] = useState(0);
 
@@ -138,6 +140,8 @@ export function useSerialHandlers(deps: {
     serialRxBytesPendingRef.current = 0;
     if (queuedLines.length > 0) {
       const linesToAppend = queuedLines.length > MAX_TERMINAL_APPEND_PER_FLUSH ? queuedLines.slice(-MAX_TERMINAL_APPEND_PER_FLUSH) : queuedLines;
+      totalReceivedRef.current += queuedLines.length;
+      setTotalReceivedLines(totalReceivedRef.current);
       setSerialTerminalLines(prev => {
         const next = prev.concat(linesToAppend);
         return next.length > MAX_TERMINAL_LINES ? next.slice(-MAX_TERMINAL_LINES) : next;
@@ -165,6 +169,12 @@ export function useSerialHandlers(deps: {
       const path = await saveSerialTerminalText(serialTerminalLines);
       if (path) setProfileMessage({ type: "success", text: language === "zh" ? "已保存" : "Saved" });
     } catch {}
+  }
+  function clearSerialTerminal() {
+    serialTerminalQueueRef.current = [];
+    setSerialTerminalLines([]);
+    totalReceivedRef.current = 0;
+    setTotalReceivedLines(0);
   }
 
   function handleSerialRx(event: SerialRxEvent) {
@@ -252,6 +262,8 @@ export function useSerialHandlers(deps: {
     setWorkspaceDirty(true);
     if (options?.clearTerminal) {
       setSerialTerminalLines([]);
+      totalReceivedRef.current = 0;
+      setTotalReceivedLines(0);
     }
     setProfileMessage({
       type: "success",
@@ -302,13 +314,14 @@ export function useSerialHandlers(deps: {
     streamLatestRef,
     decoderMetricsRef,
     serialTerminalLines, setSerialTerminalLines,
+    totalReceivedLines,
     streamVariables, setStreamVariables,
     _streamDataVersion, setStreamDataVersion,
     handleSerialRx,
     appendTerminalLine,
     refreshSerialPorts, openSerial, closeSerial,
     handleTerminalSend,
-    copySerialTerminal, saveSerialTerminal,
+    copySerialTerminal, saveSerialTerminal, clearSerialTerminal,
     clearStreamData, confirmAndClearStreamData,
     injectDemoSerialData, updateStreamVariable,
     getStreamValueByExpression,

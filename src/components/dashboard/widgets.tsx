@@ -3,8 +3,12 @@ import type { WatchVariable } from "../../types/gdb";
 import type { WatchHistoryMap, PlotChannelConfig, PlotYScaleMode, PlotXMode, SessionMarker } from "../../types/plot";
 import type { DashboardWidget, WidgetBinding } from "../../types/dashboard";
 import { CHART_COLORS } from "../../app/constants";
-import { writeGdbVariable } from "../../app/tauriApi";
 import { LivePlotCanvas } from "../plot/LivePlotCanvas";
+
+export type VariableWriterSubmit = (
+  binding: WidgetBinding,
+  value: string,
+) => Promise<{ success: boolean; readBackValue?: string | null; error?: string | null }>;
 
 export function formatWidgetValue(val: number, precision: number): string {
   if (!Number.isFinite(val)) return "—";
@@ -203,7 +207,7 @@ export function buildWidgetPlotChannelConfig(widget: DashboardWidget, globalCfg:
   return next;
 }
 
-export function renderDashboardWidget(widget: DashboardWidget, watchVars: WatchVariable[], historyRef: React.RefObject<WatchHistoryMap>, visibleIds: Record<string, boolean>, plotChannelCfg: Record<string, PlotChannelConfig>, windowSec: number, chartVersion: number, autoScaleY: boolean, chartYZoom: number, plotYScaleMode: PlotYScaleMode, plotXMode: PlotXMode, plotXZoom: number, selectedWatchId: string | null, lang: string, markers: SessionMarker[], onWidgetConfigPatch?: (widgetId: string, patch: Record<string, unknown>) => void) {
+export function renderDashboardWidget(widget: DashboardWidget, watchVars: WatchVariable[], historyRef: React.RefObject<WatchHistoryMap>, visibleIds: Record<string, boolean>, plotChannelCfg: Record<string, PlotChannelConfig>, windowSec: number, chartVersion: number, autoScaleY: boolean, chartYZoom: number, plotYScaleMode: PlotYScaleMode, plotXMode: PlotXMode, plotXZoom: number, selectedWatchId: string | null, lang: string, markers: SessionMarker[], onWidgetConfigPatch?: (widgetId: string, patch: Record<string, unknown>) => void, onVariableWrite?: VariableWriterSubmit) {
   const _gcn = (k: string, f: number) => { const v = widget.config?.[k]; return (typeof v === "number" && Number.isFinite(v)) ? v : f; };
   const _gcs = (k: string, f: string) => { const v = widget.config?.[k]; return typeof v === "string" ? v : f; };
   const _gcb = (k: string, f: boolean) => { const v = widget.config?.[k]; return typeof v === "boolean" ? v : f; };
@@ -224,7 +228,7 @@ export function renderDashboardWidget(widget: DashboardWidget, watchVars: WatchV
     case "status_led":
       return <StatusLedWidget widget={widget} />;
     case "variable_writer":
-      return <VariableWriterWidget widget={widget} />;
+      return <VariableWriterWidget widget={widget} onWrite={onVariableWrite} lang={lang} />;
     case "raw_text":
       return <RawTextWidget widget={widget} />;
     default:
@@ -233,11 +237,11 @@ export function renderDashboardWidget(widget: DashboardWidget, watchVars: WatchV
 }
 
 // ── Variable Writer Widget ──────────────────────────────────────────────
-export function VariableWriterWidget({ widget }: { widget: DashboardWidget }) {
+export function VariableWriterWidget({ widget, onWrite, lang }: { widget: DashboardWidget; onWrite?: VariableWriterSubmit; lang?: string }) {
   const binding = widget.bindings[0];
   const placeholder = (widget.config.placeholder as string) || "value";
   const buttonLabel = (widget.config.buttonLabel as string) || "Write";
-  const haltHint = (widget.config.haltHint as string) || "Target should be halted before writing.";
+  const haltHint = (widget.config.haltHint as string) || (lang === "zh" ? "写入前建议暂停目标。" : "Target should be halted before writing.");
   const [draft, setDraft] = React.useState("");
   const [status, setStatus] = React.useState<"idle" | "pending" | "ok" | "error">("idle");
   const [message, setMessage] = React.useState("");
@@ -245,7 +249,8 @@ export function VariableWriterWidget({ widget }: { widget: DashboardWidget }) {
   if (!binding || !binding.expression) return <div className="widget-empty-hint">Drag variable here</div>;
   const r = resolveBinding(binding);
   const current = r.displayValue ?? r.valueRaw ?? "—";
-  const canWrite = status !== "pending" && draft.trim().length > 0;
+  const isWritableBinding = binding.source !== "stream" && !binding.expression.startsWith("stream:");
+  const canWrite = status !== "pending" && draft.trim().length > 0 && isWritableBinding && !!onWrite;
 
   async function submit() {
     if (!canWrite) return;
@@ -253,10 +258,11 @@ export function VariableWriterWidget({ widget }: { widget: DashboardWidget }) {
     setStatus("pending");
     setMessage("");
     try {
-      const result = await writeGdbVariable({ expression: binding.expression, value, timeoutMs: 2000 });
-      if (result.success && result.verified !== false) {
+      const result = await onWrite(binding, value);
+      if (result.success) {
         setStatus("ok");
         setMessage(result.readBackValue != null ? `OK: ${result.readBackValue}` : "OK");
+        setDraft("");
       } else {
         setStatus("error");
         setMessage(result.error || "Write failed");
@@ -276,13 +282,16 @@ export function VariableWriterWidget({ widget }: { widget: DashboardWidget }) {
           value={draft}
           onChange={(e) => { setDraft(e.target.value); if (status !== "pending") setStatus("idle"); }}
           onKeyDown={(e) => { if (e.key === "Enter") void submit(); }}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
           placeholder={placeholder}
+          disabled={!isWritableBinding || !onWrite}
         />
-        <button className="btn-sm btn-accent" disabled={!canWrite} onClick={() => void submit()}>
+        <button className="btn-sm btn-accent" disabled={!canWrite} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); void submit(); }}>
           {status === "pending" ? "..." : buttonLabel}
         </button>
       </div>
-      <div className={`variable-writer-status ${status}`}>{message || haltHint}</div>
+      <div className={`variable-writer-status ${status}`}>{message || (!isWritableBinding ? (lang === "zh" ? "串口流不能写入 GDB，请绑定 GDB 变量。" : "Stream bindings cannot be written to GDB.") : haltHint)}</div>
     </div>
   );
 }

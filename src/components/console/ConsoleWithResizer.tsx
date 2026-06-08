@@ -23,6 +23,7 @@ export function ConsoleWithResizer({
   gdbLogEndRef: RefObject<HTMLDivElement | null>;
   ocdLogEndRef: RefObject<HTMLDivElement | null>;
   serialTerminalLines: SerialTerminalLine[];
+  totalReceivedLines: number;
   serialStatus: SerialStatus;
   serialDecoderMode: StreamDecoderMode;
   decoderMetrics: DecoderMetrics;
@@ -34,6 +35,7 @@ export function ConsoleWithResizer({
   serialTxInput: string;
   serialAppendNewline: "none" | "lf" | "crlf";
   t: I18nDict;
+  language: string;
   onToggleLogs: () => void;
   onLogTabChange: (tab: LogTab) => void;
   onAutoScrollLogsChange: (v: boolean) => void;

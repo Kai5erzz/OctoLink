@@ -12,7 +12,7 @@ import type {
   PlotXMode,
   SessionMarker,
 } from "../../types/plot";
-import { renderDashboardWidget } from "./widgets";
+import { renderDashboardWidget, type VariableWriterSubmit } from "./widgets";
 import { WIDGET_CATALOG } from "./WidgetGalleryPanel";
 
 export interface DashboardCanvasPanelProps {
@@ -55,6 +55,7 @@ export interface DashboardCanvasPanelProps {
   setBindingDropTargetId: (id: string | null) => void;
   onDashboardWidgetContext: (e: React.MouseEvent, widgetId: string) => void;
   onWidgetConfigPatch: (wid: string, patch: Record<string, unknown>) => void;
+  onVariableWrite?: VariableWriterSubmit;
 }
 
 export function DashboardCanvasPanel(props: DashboardCanvasPanelProps) {
@@ -98,6 +99,7 @@ export function DashboardCanvasPanel(props: DashboardCanvasPanelProps) {
     setBindingDropTargetId,
     onDashboardWidgetContext,
     onWidgetConfigPatch,
+    onVariableWrite,
   } = props;
 
   return (
@@ -222,7 +224,8 @@ export function DashboardCanvasPanel(props: DashboardCanvasPanelProps) {
                 selectedWatchId,
                 language,
                 sessionMarkers,
-                onWidgetConfigPatch
+                onWidgetConfigPatch,
+                onVariableWrite
               )}
             </div>
             <div

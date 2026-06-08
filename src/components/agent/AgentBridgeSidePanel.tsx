@@ -3,6 +3,8 @@ import { save, open } from "@tauri-apps/plugin-dialog";
 import type { I18nDict } from "../../app/i18n";
 import type { McpServerStatus, SetupClaudeProjectResult } from "../../types/gdb";
 import { getDefaultMcpProxyPath, getMcpStatus, startMcpServer, stopMcpServer, setupClaudeOctolinkProject } from "../../app/tauriApi";
+import { useMcpDebugLog } from "../../app/useMcpDebugLog";
+import { McpDebugLog } from "./McpDebugLog";
 
 interface AgentBridgeSidePanelProps {
   enabled: boolean;
@@ -35,6 +37,7 @@ export function AgentBridgeSidePanel({
   onCopyJson,
   onCopyAgentPrompt,
 }: AgentBridgeSidePanelProps) {
+  const mcpLog = useMcpDebugLog();
   const [mcpStatus, setMcpStatus] = useState<McpServerStatus | null>(null);
   const [mcpPort, setMcpPort] = useState(48731);
 
@@ -52,8 +55,11 @@ export function AgentBridgeSidePanel({
       const status = await getMcpStatus();
       setMcpStatus(status);
       if (status.port) setMcpPort(status.port);
-    } catch {}
-  }, []);
+      mcpLog.logOk("MCP status refreshed", `running=${status.running}, port=${status.port ?? mcpPort}`);
+    } catch (err) {
+      mcpLog.logErr("MCP status refresh failed", String(err));
+    }
+  }, [mcpLog, mcpPort]);
 
   useEffect(() => {
     refreshMcpStatus();
@@ -68,21 +74,32 @@ export function AgentBridgeSidePanel({
   }, []);
 
   const handleMcpStart = useCallback(async () => {
+    mcpLog.logInfo("MCP start", `port ${mcpPort}`);
     try {
-      setMcpStatus(await startMcpServer(mcpPort));
-    } catch {}
-  }, [mcpPort]);
+      const s = await startMcpServer(mcpPort);
+      setMcpStatus(s);
+      mcpLog.logOk("MCP started", `port ${s.port ?? mcpPort}`);
+    } catch (err) {
+      mcpLog.logErr("MCP start failed", String(err));
+    }
+  }, [mcpPort, mcpLog]);
 
   const handleMcpStop = useCallback(async () => {
+    mcpLog.logInfo("MCP stop");
     try {
-      setMcpStatus(await stopMcpServer());
-    } catch {}
-  }, []);
+      const s = await stopMcpServer();
+      setMcpStatus(s);
+      mcpLog.logOk("MCP stopped");
+    } catch (err) {
+      mcpLog.logErr("MCP stop failed", String(err));
+    }
+  }, [mcpLog]);
 
   const handleSetupProject = useCallback(async () => {
     if (!setupProjectPath) return;
     setSetupLoading(true);
     setSetupResult(null);
+    mcpLog.logInfo("Claude project setup", setupProjectPath);
     try {
       const result = await setupClaudeOctolinkProject({
         projectPath: setupProjectPath,
@@ -90,6 +107,11 @@ export function AgentBridgeSidePanel({
         installSkill: setupInstallSkill,
       });
       setSetupResult(result);
+      if (result.success) {
+        mcpLog.logOk("Claude project setup done", `${result.filesGenerated.length} files`);
+      } else {
+        mcpLog.logErr("Claude project setup failed", result.error ?? undefined);
+      }
     } catch (err) {
       setSetupResult({
         success: false,
@@ -101,10 +123,11 @@ export function AgentBridgeSidePanel({
         filesGenerated: [],
         error: String(err),
       });
+      mcpLog.logErr("Claude project setup error", String(err));
     } finally {
       setSetupLoading(false);
     }
-  }, [setupProjectPath, mcpPort, setupInstallSkill]);
+  }, [setupProjectPath, mcpPort, setupInstallSkill, mcpLog]);
 
   const handleBrowseProjectDir = useCallback(async () => {
     try {
@@ -200,12 +223,12 @@ export function AgentBridgeSidePanel({
         <div className="agent-side-command">
           <span className="agent-side-command-label">Proxy</span>
           <code>{proxyCommand}</code>
-          <button className="btn-sm btn-secondary" onClick={() => navigator.clipboard.writeText(proxyCommand)}>Copy</button>
+          <button className="btn-sm btn-secondary" onClick={() => { navigator.clipboard.writeText(proxyCommand); mcpLog.logOk("Copied proxy command", proxyCommand); }}>Copy</button>
         </div>
         <div className="agent-side-command">
           <span className="agent-side-command-label">Smoke</span>
           <code>{smokeCommand}</code>
-          <button className="btn-sm btn-secondary" onClick={() => navigator.clipboard.writeText(smokeCommand)}>Copy</button>
+          <button className="btn-sm btn-secondary" onClick={() => { navigator.clipboard.writeText(smokeCommand); mcpLog.logOk("Copied smoke command", smokeCommand); }}>Copy</button>
         </div>
       </section>
 
@@ -260,6 +283,10 @@ export function AgentBridgeSidePanel({
         {setupResult?.error && (
           <div className="error" style={{ marginTop: 4 }}>{setupResult.error}</div>
         )}
+      </section>
+
+      <section className="agent-side-section">
+        <McpDebugLog log={mcpLog} />
       </section>
 
       <button className="btn-sm btn-secondary agent-side-open-modal" onClick={onOpenModal}>

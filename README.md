@@ -144,6 +144,53 @@ Development mode opens the Tauri desktop window and enables frontend hot reload.
 4. Send text or hexadecimal data from the terminal.
 5. If the output is structured, choose a decoder and bind stream values to plots or dashboards.
 
+### OctoLink Binary 与 OctoLite / OctoLink Binary and OctoLite
+
+OctoLink 保留原有二进制帧协议，同时新增更轻量的 **OctoLite V1** 串口帧，适合高频标量、数组、矩阵和 bit matrix 数据上报。
+
+OctoLink keeps the original binary frame protocol and adds the lighter **OctoLite V1** serial frame for high-rate scalar, array, matrix, and bit-matrix telemetry.
+
+旧协议仍然可用：
+
+The legacy protocol remains supported:
+
+```text
+A5 5A | version | var_id:u16le | value_type | shape_len | shape... | payload_len:u16le | payload | crc
+```
+
+OctoLite V1 帧格式：
+
+OctoLite V1 frame format:
+
+```text
+AA | var_id:u8 | type_shape:u8 | seq:u8 | payload_len:u8 | payload | crc
+```
+
+- `type_shape`: 高 4 位是类型，低 4 位是形状。
+- `seq`: 高 4 位是分片序号，低 4 位是 `分片总数 - 1`。单帧数据为 `0x00`。
+- `crc`: 从 `var_id` 到 `payload` 的逐字节 XOR。
+- 矩阵和 bit matrix 的第 0 个分片 payload 前两个字节是 `rows, cols`，后面是数据。
+
+- `type_shape`: high nibble is the data type, low nibble is the shape.
+- `seq`: high nibble is the chunk index, low nibble is `chunk_count - 1`. Single-frame data uses `0x00`.
+- `crc`: byte-wise XOR from `var_id` through `payload`.
+- Matrix and bit-matrix chunk 0 starts with `rows, cols`, followed by data bytes.
+
+嵌入式端可使用 `User/drv/octolinker` 中的 Lite API：
+
+Firmware can use the Lite API in `User/drv/octolinker`:
+
+```c
+Octolinker_SendLiteF32(&octo, 1, imu_roll);
+Octolinker_SendLiteU16Array(&octo, 2, adc_values, adc_count);
+Octolinker_SendLiteU8Matrix(&octo, 3, image_u8, rows, cols);
+Octolinker_SendLiteBitMatrix(&octo, 4, packed_bits, rows, cols);
+```
+
+在 OctoLink 软件中，把串口流解析模式设为 `octolink_binary` 即可同时接收旧协议和 OctoLite V1。
+
+In OctoLink, set the serial stream decoder to `octolink_binary` to receive both the legacy protocol and OctoLite V1.
+
 ## Agent Bridge 和 MCP / Agent Bridge and MCP
 
 Agent Bridge 是 OctoLink 的核心能力之一。它让 AI Agent 通过 MCP 调用 OctoLink，而不是只能通过截图或文本猜测硬件状态。

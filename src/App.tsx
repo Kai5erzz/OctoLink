@@ -76,7 +76,9 @@ import type {
 } from "./types/gdb";
 import type {
   DashboardWidgetType,
+  WidgetBinding,
 } from "./types/dashboard";
+import { writeGdbVariable } from "./app/tauriApi";
 // ── Extracted components ────────────────────────────────────────────────────
 
 import { setBindingResolver } from "./components/dashboard/widgets";
@@ -391,11 +393,11 @@ function App() {
   // ── Serial / Stream handlers (extracted to src/app/useSerialHandlers.ts) ──
   const {
     streamHistoryRef, streamLatestRef, decoderMetricsRef,
-    serialTerminalLines, setSerialTerminalLines,
+    serialTerminalLines, totalReceivedLines,
     streamVariables, setStreamVariables,
     _streamDataVersion,
     refreshSerialPorts, openSerial, closeSerial,
-    handleTerminalSend, copySerialTerminal, saveSerialTerminal,
+    handleTerminalSend, copySerialTerminal, saveSerialTerminal, clearSerialTerminal,
     confirmAndClearStreamData, injectDemoSerialData,
     getStreamValueByExpression,
   } = useSerialHandlers({
@@ -607,6 +609,59 @@ function App() {
   stopWatchPollingRef.current = stopWatchPolling;
   addWatchExpressionRef.current = addWatchExpression;
 
+  async function writeDashboardVariable(binding: WidgetBinding, value: string) {
+    const expression = binding.expression.trim();
+    if (!expression) {
+      return { success: false, error: language === "zh" ? "变量表达式为空" : "Expression is empty" };
+    }
+    if (binding.source === "stream" || expression.startsWith("stream:")) {
+      return { success: false, error: language === "zh" ? "串口流不能写入 GDB，请绑定 GDB 变量。" : "Stream bindings cannot be written to GDB." };
+    }
+    if (!gdbStatus.running) {
+      return { success: false, error: language === "zh" ? "GDB 未运行" : "GDB is not running" };
+    }
+
+    const result = await writeGdbVariable({ expression, value, timeoutMs: 3000 });
+    if (result.success && result.readBackValue != null) {
+      const now = Date.now();
+      setWatchVars((prev) => {
+        const existing = prev.find((v) => v.expression === expression);
+        if (existing) {
+          return prev.map((item) => item.expression === expression ? {
+            ...item,
+            value: result.readBackValue ?? null,
+            error: null,
+            raw_response: result.readRawResponse,
+            last_update_ms: now,
+            success_count: item.success_count + 1,
+            stale: false,
+            last_error: null,
+          } : item);
+        }
+        return [...prev, {
+          id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+          expression,
+          enabled: true,
+          value_type: binding.valueType || "u32",
+          value: result.readBackValue ?? null,
+          raw_response: result.readRawResponse,
+          last_update_ms: now,
+          success_count: 1,
+          error_count: 0,
+          stale: false,
+          last_error: null,
+        }];
+      });
+      setProfileDirty(true);
+      setProfileMessage({ type: "success", text: `${language === "zh" ? "已写入并回读" : "Written and read back"}: ${expression} = ${result.readBackValue}` });
+      return { success: true, readBackValue: result.readBackValue };
+    }
+
+    const error = result.error || (language === "zh" ? "写入失败" : "Write failed");
+    setProfileMessage({ type: "error", text: error });
+    return { success: false, error };
+  }
+
   // ── Dashboard interactions (extracted to src/app/useDashboardInteractions.ts) ──
   const {
     dashboardGridRef, expressionDrag, paletteDrag, paletteDropPreview,
@@ -743,6 +798,7 @@ function App() {
       gdbLogEndRef={gdbLogEndRef}
       ocdLogEndRef={ocdLogEndRef}
       serialTerminalLines={serialTerminalLines}
+      totalReceivedLines={totalReceivedLines}
       serialStatus={serialStatus}
       serialDecoderMode={serialDecoderMode}
       decoderMetrics={decoderMetricsRef.current}
@@ -754,12 +810,13 @@ function App() {
       serialTxInput={serialTxInput}
       serialAppendNewline={serialAppendNewline}
       t={t as I18nDict}
+      language={language}
       onToggleLogs={() => setShowLogs(!showLogs)}
       onLogTabChange={setLogTab}
       onAutoScrollLogsChange={setAutoScrollLogs}
       onShowVerboseLogsChange={setShowVerboseLogs}
       onTerminalSend={handleTerminalSend}
-      onTerminalClear={() => setSerialTerminalLines([])}
+      onTerminalClear={clearSerialTerminal}
       onTerminalCopy={copySerialTerminal}
       onTerminalSave={saveSerialTerminal}
       onTerminalPausedChange={setSerialTerminalPaused}
@@ -1064,6 +1121,7 @@ function App() {
                 setDashboardCanvas(prev => ({ ...prev, updatedAt: new Date().toISOString(), widgets: prev.widgets.map(w => w.id === wid ? { ...w, config: { ...w.config, ...patch } } : w) }));
                 setWorkspaceDirty(true);
               }}
+              onVariableWrite={writeDashboardVariable}
             />
           {consolePanel}
           </>) : (<>

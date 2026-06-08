@@ -593,3 +593,98 @@ button:active { transform: scale(0.97); }
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ── MCP Debug Log ──────────────────────────────────────────────────────── */
+.mcp-debug-log {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  font-size: 12px;
+}
+.mcp-debug-log-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 8px;
+  margin-bottom: 0;
+}
+.mcp-debug-log-title {
+  font-weight: 700;
+  font-size: 12px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.mcp-debug-log-count {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: var(--surface-3);
+  color: var(--muted);
+  margin-left: 2px;
+}
+.mcp-debug-log-btn {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+  margin-left: auto;
+}
+.mcp-debug-log-btn:last-child {
+  margin-left: 0;
+}
+.mcp-debug-log-body {
+  max-height: 160px;
+  min-height: 32px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  font-family: ui-monospace, "Cascadia Code", "Fira Code", Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.55;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 4px 0;
+}
+.mcp-debug-log-empty {
+  padding: 8px 10px;
+  color: var(--muted);
+  font-style: italic;
+  font-size: 11px;
+}
+.mcp-debug-log-entry {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 1px 10px;
+  white-space: nowrap;
+}
+.mcp-debug-log-entry:hover {
+  background: var(--surface-3);
+}
+.mcp-debug-log-time {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 10px;
+}
+.mcp-debug-log-level {
+  flex-shrink: 0;
+  font-weight: 700;
+  font-size: 10px;
+  min-width: 36px;
+  text-align: center;
+}
+.mcp-log-info { color: var(--muted); }
+.mcp-log-ok { color: #22c55e; }
+.mcp-log-warn { color: #f59e0b; }
+.mcp-log-error { color: #ef4444; }
+.mcp-debug-log-action {
+  flex-shrink: 0;
+  color: var(--text);
+}
+.mcp-debug-log-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  min-width: 0;
+}

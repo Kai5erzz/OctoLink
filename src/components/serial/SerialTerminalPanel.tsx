@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import type { I18nDict } from "../../app/i18n";
 import type {
   SerialTerminalLine,
@@ -6,8 +7,12 @@ import type {
   DecoderMetrics,
 } from "../../types";
 
+const SERIAL_TERMINAL_RENDER_LIMIT = 300;
+const SERIAL_TERMINAL_RENDER_LIMIT_COMPACT = 60;
+
 export function SerialTerminalPanel({
   lines,
+  totalReceivedLines,
   status,
   decoderMode,
   decoderMetrics,
@@ -20,6 +25,7 @@ export function SerialTerminalPanel({
   txInput,
   appendNewline,
   t,
+  language,
   onSend,
   onClear,
   onCopy,
@@ -33,6 +39,7 @@ export function SerialTerminalPanel({
   onAppendNewlineChange,
 }: {
   lines: SerialTerminalLine[];
+  totalReceivedLines: number;
   status: SerialStatus;
   decoderMode: StreamDecoderMode;
   decoderMetrics: DecoderMetrics;
@@ -45,6 +52,7 @@ export function SerialTerminalPanel({
   txInput: string;
   appendNewline: "none" | "lf" | "crlf";
   t: I18nDict;
+  language: string;
   onSend: (data: { text: string; mode: "text" | "hex"; newline: "none" | "lf" | "crlf" }) => void;
   onClear: () => void;
   onCopy: () => void;
@@ -57,8 +65,9 @@ export function SerialTerminalPanel({
   onTxInputChange: (v: string) => void;
   onAppendNewlineChange: (v: "none" | "lf" | "crlf") => void;
 }) {
-  const SERIAL_TERMINAL_RENDER_LIMIT = 300;
-  const recentLines = compact ? lines.slice(-60) : lines.slice(-SERIAL_TERMINAL_RENDER_LIMIT);
+  const renderLimit = compact ? SERIAL_TERMINAL_RENDER_LIMIT_COMPACT : SERIAL_TERMINAL_RENDER_LIMIT;
+  const recentLines = useMemo(() => lines.slice(-renderLimit), [lines, renderLimit]);
+  const hiddenCount = totalReceivedLines - recentLines.length;
 
   function handleSend() {
     if (!txInput.trim()) return;
@@ -92,6 +101,13 @@ export function SerialTerminalPanel({
       </div>
       <div className="serial-terminal-body" ref={(el) => { if (el && autoScroll && !paused) el.scrollTop = el.scrollHeight; }}>
         {recentLines.length === 0 && <div className="serial-terminal-line system"><span>{t.noSerialData}</span></div>}
+        {hiddenCount > 0 && (
+          <div className="serial-terminal-hidden-summary">
+            {language === "zh"
+              ? `↑ 已隐藏 ${hiddenCount.toLocaleString()} 条早期行，仅渲染最近 ${recentLines.length.toLocaleString()} 条`
+              : `↑ ${hiddenCount.toLocaleString()} earlier lines hidden; rendering latest ${recentLines.length.toLocaleString()}`}
+          </div>
+        )}
         {recentLines.map(line => (
           <div key={line.id} className={`serial-terminal-line ${line.direction}`}>
             <span className={`serial-terminal-badge ${line.direction}`}>{line.direction === "rx" ? "RX" : line.direction === "tx" ? "TX" : "SYS"}</span>
