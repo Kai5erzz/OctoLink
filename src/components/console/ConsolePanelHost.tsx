@@ -8,6 +8,7 @@ import type {
   StreamDecoderMode,
   DecoderMetrics,
 } from "../../types";
+import type { McpDebugLogApi } from "../../app/useMcpDebugLog";
 
 export function ConsolePanelHost({
   onResizerPointerDown,
@@ -24,6 +25,7 @@ export function ConsolePanelHost({
   serialStatus,
   serialDecoderMode,
   decoderMetrics,
+  mcpLog,
   serialTerminalPaused,
   serialTerminalAutoScroll,
   serialShowTimestamp,
@@ -63,6 +65,7 @@ export function ConsolePanelHost({
   serialStatus: SerialStatus;
   serialDecoderMode: StreamDecoderMode;
   decoderMetrics: DecoderMetrics;
+  mcpLog: McpDebugLogApi;
   serialTerminalPaused: boolean;
   serialTerminalAutoScroll: boolean;
   serialShowTimestamp: boolean;
@@ -104,6 +107,7 @@ export function ConsolePanelHost({
       serialStatus={serialStatus}
       serialDecoderMode={serialDecoderMode}
       decoderMetrics={decoderMetrics}
+      mcpLog={mcpLog}
       serialTerminalPaused={serialTerminalPaused}
       serialTerminalAutoScroll={serialTerminalAutoScroll}
       serialShowTimestamp={serialShowTimestamp}

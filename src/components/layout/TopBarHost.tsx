@@ -53,6 +53,7 @@ interface TopBarHostProps {
   onOpenDebugSnapshot: () => void;
   onOpenAgentBridge: () => void;
   onOpenDevTools: () => void;
+  onOpenClaudeProjectSetup: () => void;
   onOpenSettings: () => void;
 }
 

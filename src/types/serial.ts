@@ -3,7 +3,7 @@
 import type { WatchVariable } from "./gdb";
 
 export type StreamDecoderMode = "raw" | "line_kv" | "json_lines" | "octolink_binary";
-export type LogTab = "gdb" | "openocd" | "serial";
+export type LogTab = "gdb" | "openocd" | "serial" | "mcp";
 
 export interface SerialPortInfo {
   portName: string;

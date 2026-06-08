@@ -8,6 +8,7 @@ import type {
   StreamDecoderMode,
   DecoderMetrics,
 } from "../../types";
+import type { McpDebugLogApi } from "../../app/useMcpDebugLog";
 import type { RefObject } from "react";
 
 export function ConsoleWithResizer({
@@ -27,6 +28,7 @@ export function ConsoleWithResizer({
   serialStatus: SerialStatus;
   serialDecoderMode: StreamDecoderMode;
   decoderMetrics: DecoderMetrics;
+  mcpLog: McpDebugLogApi;
   serialTerminalPaused: boolean;
   serialTerminalAutoScroll: boolean;
   serialShowTimestamp: boolean;

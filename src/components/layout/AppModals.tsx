@@ -1,5 +1,6 @@
 import type { I18nDict } from "../../app/i18n";
 import type { AgentSnapshot } from "../../app/agentSnapshot";
+import type { McpDebugLogApi } from "../../app/useMcpDebugLog";
 import type { AppLanguage, AppTheme, SettingsTab } from "../settings/SettingsModal";
 import type {
   BackendStatus,
@@ -26,6 +27,7 @@ import { VariablePickerHost } from "../variables/VariablePickerHost";
 import { CommandPaletteHost } from "../command/CommandPaletteHost";
 import { DebugSnapshotHost } from "../debug/DebugSnapshotHost";
 import { AgentBridgeHost } from "../agent/AgentBridgeHost";
+import { ClaudeProjectSetupModal } from "../claude/ClaudeProjectSetupModal";
 import { WorkspaceRenameModal } from "../workspace/WorkspaceRenameModal";
 import { SettingsModal } from "../settings/SettingsModal";
 import { DashboardContextMenu } from "../dashboard/DashboardContextMenu";
@@ -156,6 +158,11 @@ interface AppModalsProps {
   setAgentBridgeEnabled: (v: boolean) => void;
   setAgentSnapshotPath: (v: string) => void;
   setAgentSnapshotIntervalMs: (v: number) => void;
+  mcpLog: McpDebugLogApi;
+
+  // Claude Project Setup
+  claudeProjectSetupOpen: boolean;
+  setClaudeProjectSetupOpen: (v: boolean) => void;
 
   // Workspace Rename
   workspaceRenameOpen: boolean;
@@ -354,8 +361,17 @@ export function AppModals(p: AppModalsProps) {
         writeAgentSnapshot={p.writeAgentSnapshot}
         t={p.t}
         setProfileMessage={p.setProfileMessage}
+        mcpLog={p.mcpLog}
         onClose={() => p.setAgentBridgeOpen(false)}
       />
+
+      {p.claudeProjectSetupOpen && (
+        <ClaudeProjectSetupModal
+          t={p.t}
+          onClose={() => p.setClaudeProjectSetupOpen(false)}
+          setProfileMessage={p.setProfileMessage}
+        />
+      )}
 
       {p.workspaceRenameOpen && (
         <WorkspaceRenameModal

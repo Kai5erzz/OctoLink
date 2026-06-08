@@ -13,6 +13,7 @@ import type { AppLanguage } from "../settings/SettingsModal";
 import type { DeviceConnectionPanelProps } from "../device/DeviceConnectionPanel";
 import type { VariablesTabPanelProps } from "../variables/VariablesTabPanel";
 import type { StreamTabPanelProps } from "../stream/StreamTabPanel";
+import type { McpDebugLogApi } from "../../app/useMcpDebugLog";
 import SidePanelHeader from "./SidePanelHeader";
 import { WatchTabPanel } from "../watch/WatchTabPanel";
 import { VariablesTabPanel } from "../variables/VariablesTabPanel";
@@ -88,6 +89,7 @@ export interface AgentPanelProps {
   onWriteOnce: () => void;
   onCopyJson: () => void;
   onCopyAgentPrompt: () => void;
+  mcpLog: McpDebugLogApi;
 }
 
 export interface SidePanelContentProps {
@@ -127,6 +129,7 @@ export function SidePanelContent({ activeLeftTab, language, t, device, watch, va
           onWriteOnce={agent.onWriteOnce}
           onCopyJson={agent.onCopyJson}
           onCopyAgentPrompt={agent.onCopyAgentPrompt}
+          mcpLog={agent.mcpLog}
         />
       )}
       {activeLeftTab === "watch" && (

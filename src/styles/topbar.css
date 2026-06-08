@@ -31,6 +31,20 @@
   background: var(--surface-2);
 }
 
+.octo-pet {
+  position: relative;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  cursor: default;
+  transform-origin: 50% 85%;
+  animation: octo-idle 3.8s ease-in-out infinite;
+}
+
 .app-title-icon {
   width: 18px;
   height: 18px;
@@ -40,6 +54,107 @@
   user-select: none;
   -webkit-user-drag: none;
   pointer-events: none;
+  transform-origin: 50% 85%;
+  filter: drop-shadow(0 1px 0 rgba(80, 60, 30, 0.1));
+  transition: transform 0.18s ease, filter 0.18s ease;
+}
+
+.octo-pet::before {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border-radius: inherit;
+  background: radial-gradient(circle at 50% 58%, rgba(217,119,6,0.14), transparent 68%);
+  opacity: 0;
+  transform: scale(0.7);
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.octo-pet::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  width: 18px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(80, 60, 30, 0.12);
+  transform: translateX(-50%) scaleX(0.7);
+  opacity: 0;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.octo-pet-bubble {
+  position: absolute;
+  left: 50%;
+  top: calc(100% + 8px);
+  z-index: 1200;
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--accent-soft);
+  color: var(--accent);
+  box-shadow: 0 6px 16px rgba(80, 60, 30, 0.14);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, -4px) scale(0.92);
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+
+.brand:hover .octo-pet,
+.brand:focus-within .octo-pet {
+  animation: octo-wave 0.9s ease-in-out both;
+}
+
+.brand:hover .app-title-icon,
+.brand:focus-within .app-title-icon {
+  filter: drop-shadow(0 4px 6px rgba(217, 119, 6, 0.22));
+}
+
+.brand:hover .octo-pet::before,
+.brand:focus-within .octo-pet::before {
+  opacity: 1;
+  transform: scale(1.15);
+}
+
+.brand:hover .octo-pet::after,
+.brand:focus-within .octo-pet::after {
+  opacity: 1;
+  transform: translateX(-50%) scaleX(1);
+}
+
+.brand:hover .octo-pet-bubble,
+.brand:focus-within .octo-pet-bubble {
+  opacity: 1;
+  transform: translate(-50%, 0) scale(1);
+}
+
+@keyframes octo-idle {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  45% { transform: translateY(-1px) rotate(-1deg); }
+  70% { transform: translateY(0) rotate(1deg); }
+}
+
+@keyframes octo-wave {
+  0% { transform: translateY(0) rotate(0deg) scale(1); }
+  18% { transform: translateY(-3px) rotate(-8deg) scale(1.08); }
+  38% { transform: translateY(-2px) rotate(9deg) scale(1.08); }
+  58% { transform: translateY(-2px) rotate(-6deg) scale(1.05); }
+  78% { transform: translateY(-1px) rotate(4deg) scale(1.03); }
+  100% { transform: translateY(0) rotate(0deg) scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .octo-pet,
+  .brand:hover .octo-pet,
+  .brand:focus-within .octo-pet {
+    animation: none;
+  }
 }
 
 .brand-title {

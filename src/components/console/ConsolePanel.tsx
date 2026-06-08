@@ -8,6 +8,8 @@ import type {
   DecoderMetrics,
 } from "../../types";
 import { SerialTerminalPanel } from "../serial/SerialTerminalPanel";
+import type { McpDebugLogApi } from "../../app/useMcpDebugLog";
+import { McpDebugLog } from "../agent/McpDebugLog";
 
 export function ConsolePanel({
   showLogs,
@@ -23,6 +25,7 @@ export function ConsolePanel({
   serialStatus,
   serialDecoderMode,
   decoderMetrics,
+  mcpLog,
   serialTerminalPaused,
   serialTerminalAutoScroll,
   serialShowTimestamp,
@@ -61,6 +64,7 @@ export function ConsolePanel({
   serialStatus: SerialStatus;
   serialDecoderMode: StreamDecoderMode;
   decoderMetrics: DecoderMetrics;
+  mcpLog: McpDebugLogApi;
   serialTerminalPaused: boolean;
   serialTerminalAutoScroll: boolean;
   serialShowTimestamp: boolean;
@@ -95,8 +99,9 @@ export function ConsolePanel({
           <button className={`log-tab ${logTab === "gdb" ? "active" : ""}`} onClick={(e) => { e.stopPropagation(); onLogTabChange("gdb"); }}>GDB</button>
           <button className={`log-tab ${logTab === "openocd" ? "active" : ""}`} onClick={(e) => { e.stopPropagation(); onLogTabChange("openocd"); }}>OpenOCD</button>
           <button className={`log-tab ${logTab === "serial" ? "active" : ""}`} onClick={(e) => { e.stopPropagation(); onLogTabChange("serial"); }}>Serial</button>
+          <button className={`log-tab ${logTab === "mcp" ? "active" : ""}`} onClick={(e) => { e.stopPropagation(); onLogTabChange("mcp"); }}>MCP</button>
         </div>
-        {showLogs && logTab !== "serial" && (
+        {showLogs && (logTab === "gdb" || logTab === "openocd") && (
           <div className="console-controls" onClick={(e) => e.stopPropagation()}>
             <label className="watch-interval-label" onClick={(e) => e.stopPropagation()}>
               <input type="checkbox" checked={autoScrollLogs} onChange={(e) => onAutoScrollLogsChange(e.target.checked)} />
@@ -109,7 +114,7 @@ export function ConsolePanel({
           </div>
         )}
       </div>
-      {showLogs && logTab !== "serial" && (
+      {showLogs && (logTab === "gdb" || logTab === "openocd") && (
         <div className="console-body">
           {(logTab === "gdb" ? gdbLogs : ocdLogs).length === 0 && (
             <div className="log-empty">No {logTab.toUpperCase()} logs yet.</div>
@@ -120,6 +125,11 @@ export function ConsolePanel({
             </div>
           ))}
           <div ref={logTab === "gdb" ? gdbLogEndRef : ocdLogEndRef} />
+        </div>
+      )}
+      {showLogs && logTab === "mcp" && (
+        <div className="console-body console-body-mcp">
+          <McpDebugLog log={mcpLog} />
         </div>
       )}
       {showLogs && logTab === "serial" && (

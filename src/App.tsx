@@ -58,6 +58,7 @@ import { useWatchActions } from "./app/useWatchActions";
 import { useSymbolActions } from "./app/useSymbolActions";
 import { useVariablePickerActions } from "./app/useVariablePickerActions";
 import { useAgentSnapshotWriter } from "./app/useAgentSnapshotWriter";
+import { useMcpDebugLog } from "./app/useMcpDebugLog";
 import { useCommandActionsBridge } from "./app/useCommandActionsBridge";
 import { useDeviceConfigState } from "./app/useDeviceConfigState";
 import { useBackendLogEffects } from "./app/useBackendLogEffects";
@@ -94,6 +95,13 @@ import { WatchQuickBar } from "./components/variables/WatchQuickBar";
 // ── App Component ───────────────────────────────────────────────────────────
 
 function App() {
+  const [startupIntroActive, setStartupIntroActive] = useState(true);
+
+  useEffect(() => {
+    const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ?? false;
+    const id = window.setTimeout(() => setStartupIntroActive(false), reduceMotion ? 120 : 1450);
+    return () => window.clearTimeout(id);
+  }, []);
   // ── Language & Theme ────────────────────────────────────────────────────
   const { language, setLanguage, appTheme, setAppTheme } = useLanguageTheme();
 
@@ -364,6 +372,12 @@ function App() {
     agentLastWriteMs, setAgentLastWriteMs,
     agentBridgeError, setAgentBridgeError,
   } = useAgentBridge();
+
+  // ── MCP Debug Log (shared across console, side panel, modal) ─────────────
+  const mcpLog = useMcpDebugLog();
+
+  // ── Claude Project Setup modal ──────────────────────────────────────────
+  const [claudeProjectSetupOpen, setClaudeProjectSetupOpen] = useState(false);
 
   // ── Debug Snapshot state ─────────────────────────────────────────────────
   const { debugSnapshotOpen, setDebugSnapshotOpen, debugSnapshotTab, setDebugSnapshotTab } = useDebugSnapshot();
@@ -736,7 +750,7 @@ function App() {
     setSymbolBrowserOpen, loadElfSymbols, exportWatchDataCsv,
     setPlotXMode, setPlotYScaleMode, setChartVersion,
     newProfile, openProfile, saveProfile, saveProfileAs,
-    setSettingsOpen, setDevToolsOpen, setDebugSnapshotOpen, setAgentBridgeOpen,
+    setSettingsOpen, setDevToolsOpen, setDebugSnapshotOpen, setAgentBridgeOpen, setClaudeProjectSetupOpen,
     resetWorkspaceLayout, applyLayoutPreset,
     newSession, saveSession, openSession,
     setDashboardMode, setActiveLeftTab, saveDashboard: () => { void saveDashboard(); }, openDashboard, newDashboard,
@@ -802,6 +816,7 @@ function App() {
       serialStatus={serialStatus}
       serialDecoderMode={serialDecoderMode}
       decoderMetrics={decoderMetricsRef.current}
+      mcpLog={mcpLog}
       serialTerminalPaused={serialTerminalPaused}
       serialTerminalAutoScroll={serialTerminalAutoScroll}
       serialShowTimestamp={serialShowTimestamp}
@@ -878,8 +893,20 @@ function App() {
         onOpenDebugSnapshot={() => setDebugSnapshotOpen(true)}
         onOpenAgentBridge={() => setAgentBridgeOpen(true)}
         onOpenDevTools={() => setDevToolsOpen(true)}
+        onOpenClaudeProjectSetup={() => setClaudeProjectSetupOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
       />
+
+      {startupIntroActive && (
+        <div className="startup-octo-stage" aria-hidden="true">
+          <div className="startup-octo-orbit">
+            <img className="startup-octo-icon" src="/icon.png" alt="" draggable={false} />
+          </div>
+          <div className="startup-octo-text">OctoLink</div>
+        </div>
+      )}
+
+      <div className={`startup-content ${startupIntroActive ? "startup-content-hidden" : "startup-content-ready"}`}>
 
       {/* ── Watch Quick Controls ──────────────────────────────────── */}
       <WatchQuickBar
@@ -1061,6 +1088,7 @@ function App() {
               navigator.clipboard.writeText(p);
               setProfileMessage({ type: "success", text: t.agentPromptCopied });
             },
+            mcpLog,
           }}
         />
 
@@ -1292,6 +1320,8 @@ function App() {
       </div>
 
       {/* ── All modals, overlays, and floating UI ──────────────── */}
+      </div>
+
       <AppModals
         devToolsOpen={devToolsOpen}
         setDevToolsOpen={setDevToolsOpen}
@@ -1400,6 +1430,9 @@ function App() {
         setAgentBridgeEnabled={setAgentBridgeEnabled}
         setAgentSnapshotPath={setAgentSnapshotPath}
         setAgentSnapshotIntervalMs={setAgentSnapshotIntervalMs}
+        mcpLog={mcpLog}
+        claudeProjectSetupOpen={claudeProjectSetupOpen}
+        setClaudeProjectSetupOpen={setClaudeProjectSetupOpen}
         workspaceRenameOpen={workspaceRenameOpen}
         workspaceRenameDraft={workspaceRenameDraft}
         setWorkspaceRenameOpen={setWorkspaceRenameOpen}

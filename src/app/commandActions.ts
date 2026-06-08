@@ -54,6 +54,7 @@ export interface CommandActionsCallbacks {
   setDevToolsOpen: (v: boolean) => void;
   setDebugSnapshotOpen: (v: boolean) => void;
   setAgentBridgeOpen: (v: boolean) => void;
+  setClaudeProjectSetupOpen: (v: boolean) => void;
   resetWorkspaceLayout: () => void;
   applyLayoutPreset: (p: LayoutPreset) => void;
   newSession: () => void;
@@ -126,6 +127,7 @@ export function buildCommandActions(
     { id: "dev-tools", title: t.developerTools, group: "Tools", keywords: ["dev", "tools", "debug"], enabled: true, run: () => actions.setDevToolsOpen(true) },
     { id: "debug-snapshot", title: t.debugSnapshot, group: "Tools", keywords: ["debug", "snapshot", "json"], enabled: true, run: () => actions.setDebugSnapshotOpen(true) },
     { id: "agent-bridge", title: t.agentBridge, group: "Tools", keywords: ["agent", "bridge", "snapshot"], enabled: true, run: () => actions.setAgentBridgeOpen(true) },
+    { id: "claude-project-setup", title: t.claudeProjectSetup||"Claude Project Setup", group: "Tools", keywords: ["claude", "project", "setup", "mcp", "config"], enabled: true, run: () => actions.setClaudeProjectSetupOpen(true) },
     // View
     { id: "reset-layout", title: t.resetLayout, group: "View", keywords: ["reset", "layout", "workspace"], enabled: true, run: actions.resetWorkspaceLayout },
     { id: "layout-balanced", title: `${t.layoutPreset}: ${t.balanced}`, group: "View", keywords: ["layout", "balanced"], enabled: true, run: () => actions.applyLayoutPreset("balanced") },

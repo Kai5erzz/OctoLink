@@ -6,6 +6,7 @@
   display: flex;
   flex-direction: column;
   background: var(--bg);
+  position: relative;
 }
 
 /* ── Workbench (3-column grid) ──────────────────────────────────────────── */
@@ -752,4 +753,156 @@ button:active { transform: scale(0.97); }
   text-overflow: ellipsis;
   color: var(--muted);
   min-width: 0;
+}
+
+/* Startup Octo intro */
+.startup-octo-stage {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 44px;
+  bottom: 0;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  background: var(--bg);
+  pointer-events: none;
+  animation: startup-stage-out 1.45s ease both;
+}
+
+.startup-octo-orbit {
+  position: relative;
+  width: 118px;
+  height: 118px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background:
+    radial-gradient(circle at 50% 50%, rgba(217, 119, 6, 0.18), transparent 58%),
+    radial-gradient(circle at 50% 58%, var(--surface), transparent 70%);
+  box-shadow: 0 24px 70px rgba(80, 60, 30, 0.16), inset 0 0 0 1px var(--accent-soft);
+  animation: startup-octo-orbit 1.18s cubic-bezier(.2, .85, .24, 1.08) both;
+}
+
+.startup-octo-orbit::before,
+.startup-octo-orbit::after {
+  content: "";
+  position: absolute;
+  border-radius: 999px;
+  pointer-events: none;
+}
+
+.startup-octo-orbit::before {
+  inset: 11px;
+  border: 1px solid rgba(217, 119, 6, 0.22);
+  border-top-color: rgba(217, 119, 6, 0.78);
+  animation: startup-ring-spin 1.18s cubic-bezier(.22, .8, .24, 1) both;
+}
+
+.startup-octo-orbit::after {
+  left: 50%;
+  bottom: -16px;
+  width: 66px;
+  height: 14px;
+  background: rgba(80, 60, 30, 0.12);
+  filter: blur(2px);
+  transform: translateX(-50%);
+  animation: startup-shadow 1.18s ease both;
+}
+
+.startup-octo-icon {
+  width: 72px;
+  height: 72px;
+  object-fit: contain;
+  user-select: none;
+  -webkit-user-drag: none;
+  filter: drop-shadow(0 8px 12px rgba(217, 119, 6, 0.22));
+  animation: startup-octo-spin 1.18s cubic-bezier(.2, .85, .24, 1.08) both;
+}
+
+.startup-octo-text {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--muted);
+  letter-spacing: 0;
+  opacity: 0;
+  animation: startup-text-in 1.15s ease both;
+}
+
+.startup-content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.startup-content-hidden {
+  opacity: 0;
+  transform: translateY(8px);
+  pointer-events: none;
+}
+
+.startup-content-ready {
+  opacity: 1;
+  transform: translateY(0);
+  animation: startup-content-in 260ms ease-out both;
+}
+
+@keyframes startup-octo-spin {
+  0% { transform: rotate(0deg) scale(0.82); opacity: 0; }
+  14% { opacity: 1; }
+  62% { transform: rotate(328deg) scale(1.12); }
+  82% { transform: rotate(382deg) scale(0.98); }
+  100% { transform: rotate(360deg) scale(1); opacity: 1; }
+}
+
+@keyframes startup-octo-orbit {
+  0% { transform: translateY(8px) scale(0.78); opacity: 0; }
+  18% { opacity: 1; }
+  70% { transform: translateY(-2px) scale(1.04); }
+  100% { transform: translateY(0) scale(1); opacity: 1; }
+}
+
+@keyframes startup-ring-spin {
+  0% { transform: rotate(-35deg) scale(0.86); opacity: 0; }
+  20% { opacity: 1; }
+  100% { transform: rotate(325deg) scale(1); opacity: 0.85; }
+}
+
+@keyframes startup-shadow {
+  0% { opacity: 0; transform: translateX(-50%) scaleX(0.55); }
+  45% { opacity: 1; transform: translateX(-50%) scaleX(1); }
+  100% { opacity: 0.6; transform: translateX(-50%) scaleX(0.84); }
+}
+
+@keyframes startup-text-in {
+  0%, 16% { opacity: 0; transform: translateY(4px); }
+  46%, 84% { opacity: 1; transform: translateY(0); }
+  100% { opacity: 0; transform: translateY(-2px); }
+}
+
+@keyframes startup-stage-out {
+  0%, 78% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+@keyframes startup-content-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .startup-octo-stage,
+  .startup-octo-orbit,
+  .startup-octo-orbit::before,
+  .startup-octo-orbit::after,
+  .startup-octo-icon,
+  .startup-octo-text,
+  .startup-content-ready {
+    animation-duration: 0.01ms;
+  }
 }

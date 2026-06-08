@@ -52,6 +52,7 @@ interface TopBarProps {
   onOpenDebugSnapshot: () => void;
   onOpenAgentBridge: () => void;
   onOpenDevTools: () => void;
+  onOpenClaudeProjectSetup: () => void;
   onOpenSettings: () => void;
 }
 
@@ -102,6 +103,7 @@ export function TopBar({
   onOpenDebugSnapshot,
   onOpenAgentBridge,
   onOpenDevTools,
+  onOpenClaudeProjectSetup,
   onOpenSettings,
 }: TopBarProps) {
   return (
@@ -111,7 +113,10 @@ export function TopBar({
       onWindowMaximize();
     }}>
       <div className="brand" data-tauri-drag-region>
-        <img className="app-title-icon" src="/icon.png" alt="" aria-hidden="true" draggable={false} />
+        <span className="octo-pet" aria-hidden="true">
+          <img className="app-title-icon" src="/icon.png" alt="" draggable={false} />
+          <span className="octo-pet-bubble">ready</span>
+        </span>
         <span className="brand-title">OctoLink</span>
         <span className="brand-subtitle">Embedded Debugging Bridge</span>
       </div>
@@ -188,6 +193,7 @@ export function TopBar({
               <div className="menu-dropdown-divider" />
               <button className="menu-dropdown-item" onClick={() => { onOpenDebugSnapshot(); onSetActiveMenu(null); }}>{t.debugSnapshot}</button>
               <button className="menu-dropdown-item" onClick={() => { onOpenAgentBridge(); onSetActiveMenu(null); }}>{t.agentBridge}</button>
+              <button className="menu-dropdown-item" onClick={() => { onOpenClaudeProjectSetup(); onSetActiveMenu(null); }}>{t.claudeProjectSetup||"Claude Project Setup"}</button>
               <button className="menu-dropdown-item" onClick={() => { onOpenDevTools(); onSetActiveMenu(null); }}>{t.toggleDevTools}</button>
               <div className="menu-dropdown-divider" />
               <button className="menu-dropdown-item" onClick={() => onExportWatchDataCsv()}>{t.exportWatchDataCsv}</button>

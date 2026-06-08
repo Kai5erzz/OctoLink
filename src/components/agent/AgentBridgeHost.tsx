@@ -4,7 +4,7 @@ import type { AgentSnapshot } from "../../app/agentSnapshot";
 import { buildAgentPromptFromSnapshot } from "../../app/agentSnapshot";
 import type { McpServerStatus } from "../../types/gdb";
 import { startMcpServer, stopMcpServer, getMcpStatus } from "../../app/tauriApi";
-import { useMcpDebugLog } from "../../app/useMcpDebugLog";
+import type { McpDebugLogApi } from "../../app/useMcpDebugLog";
 import { AgentBridgeModal } from "./AgentBridgeModal";
 
 export function AgentBridgeHost({
@@ -21,6 +21,7 @@ export function AgentBridgeHost({
   writeAgentSnapshot,
   t,
   setProfileMessage,
+  mcpLog,
   onClose,
 }: {
   agentBridgeOpen: boolean;
@@ -36,9 +37,9 @@ export function AgentBridgeHost({
   writeAgentSnapshot: () => void;
   t: I18nDict;
   setProfileMessage: (msg: { type: "error" | "info" | "success"; text: string } | null) => void;
+  mcpLog: McpDebugLogApi;
   onClose: () => void;
 }) {
-  const mcpLog = useMcpDebugLog();
   const [mcpStatus, setMcpStatus] = useState<McpServerStatus | null>(null);
   const [mcpPort, setMcpPort] = useState(48731);
 
@@ -116,7 +117,6 @@ export function AgentBridgeHost({
       onMcpStart={handleMcpStart}
       onMcpStop={handleMcpStop}
       onMcpRefresh={refreshMcpStatus}
-      mcpLog={mcpLog}
     />
   );
 }
