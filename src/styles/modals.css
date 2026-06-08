@@ -10,6 +10,12 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  animation: backdrop-in 150ms ease-out;
+}
+
+@keyframes backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 .settings-modal {
@@ -55,11 +61,13 @@
   align-items: center;
   justify-content: center;
   padding: 0;
+  transition: background 0.12s ease, color 0.12s ease, transform 0.12s ease;
 }
 
 .settings-close:hover {
   background: var(--accent-bg);
   color: var(--accent);
+  transform: scale(1.1);
 }
 
 .settings-body {
@@ -92,7 +100,11 @@
   font-size: 0.85em;
   font-weight: 500;
   font-family: inherit;
-  transition: background 0.12s;
+  transition: background 0.12s ease, color 0.12s ease, transform 0.1s ease;
+}
+
+.settings-sidebar-item:active {
+  transform: scale(0.98);
 }
 
 .settings-sidebar-item:hover {
@@ -339,7 +351,11 @@
   align-items: center;
   gap: 10px;
   cursor: pointer;
-  transition: background 0.08s;
+  transition: background 0.1s ease, outline 0.1s ease, transform 0.1s ease;
+}
+
+.command-palette-item:active {
+  transform: scale(0.99);
 }
 
 .command-palette-item:hover,
@@ -460,6 +476,7 @@
   border-bottom: 2px solid transparent;
   cursor: pointer;
   font-family: inherit;
+  transition: color 0.15s ease, border-color 0.2s ease;
 }
 
 .snapshot-tab:hover {
@@ -834,19 +851,18 @@
   }
 }
 
-/* ── Rename Workspace Modal ─────────────────────────────────────────── */
 /* ── Compact Modal Backdrop ─────────────────────────────────────────── */
-.compact-modal-backdrop { display: flex; align-items: center; justify-content: center; padding: 24px; }
+.compact-modal-backdrop { display: flex; align-items: center; justify-content: center; padding: 24px; animation: backdrop-in 150ms ease-out; }
 
 /* ── Rename Workspace Modal ─────────────────────────────────────────── */
 .rename-workspace-modal { width: min(520px, calc(100vw - 48px)); max-height: calc(100vh - 96px); background: var(--surface); border: 1px solid var(--border); border-radius: 18px; box-shadow: 0 24px 70px rgba(70, 55, 35, 0.28); padding: 20px 22px 18px; display: flex; flex-direction: column; gap: 16px; }
 .rename-workspace-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .rename-workspace-header h2 { margin: 0; font-size: 20px; line-height: 1.2; color: var(--text); }
-.modal-close-button { width: 30px; height: 30px; border: none; border-radius: 8px; background: transparent; color: var(--muted); font-size: 22px; line-height: 1; cursor: pointer; }
-.modal-close-button:hover { background: var(--surface-2); color: var(--text); }
+.modal-close-button { width: 30px; height: 30px; border: none; border-radius: 8px; background: transparent; color: var(--muted); font-size: 22px; line-height: 1; cursor: pointer; transition: background 0.12s ease, color 0.12s ease, transform 0.12s ease; }
+.modal-close-button:hover { background: var(--surface-2); color: var(--text); transform: scale(1.1); }
 .rename-workspace-field { display: grid; grid-template-columns: 86px minmax(0, 1fr); gap: 12px; align-items: center; }
 .rename-workspace-field span { font-size: 13px; font-weight: 600; color: var(--muted); }
-.rename-workspace-input { height: 42px; border: 1px solid var(--accent); border-radius: 10px; padding: 0 12px; font-size: 14px; background: var(--surface); color: var(--text); outline: none; box-shadow: 0 0 0 3px var(--accent-soft); }
+.rename-workspace-input { height: 42px; border: 1px solid var(--accent); border-radius: 10px; padding: 0 12px; font-size: 14px; background: var(--surface); color: var(--text); outline: none; box-shadow: 0 0 0 3px var(--accent-soft); transition: box-shadow 0.15s ease; }
 .rename-workspace-hint { font-size: 12px; line-height: 1.5; color: var(--muted); background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
 .rename-workspace-actions { display: flex; justify-content: flex-end; gap: 10px; }
 .rename-workspace-actions button { min-width: 82px; height: 38px; border-radius: 9px; font-size: 13px; font-weight: 600; }
@@ -911,8 +927,9 @@
   cursor: pointer;
   padding: 0 2px;
   line-height: 1;
+  transition: color 0.12s ease, transform 0.12s ease;
 }
-.toast-close:hover { color: var(--text); }
+.toast-close:hover { color: var(--text); transform: scale(1.1); }
 
 @keyframes toast-slide-in {
   from { opacity: 0; transform: translateX(24px); }

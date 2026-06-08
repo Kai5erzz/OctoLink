@@ -46,6 +46,12 @@
   overflow-y: auto;
   background: var(--mono-bg);
   padding: 6px 10px;
+  animation: console-body-in 150ms ease-out;
+}
+
+@keyframes console-body-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 /* ── Log lines ──────────────────────────────────────────────────────────── */
@@ -56,6 +62,13 @@
   line-height: 1.45;
   white-space: pre-wrap;
   word-break: break-all;
+  padding: 1px 4px;
+  border-radius: 3px;
+  transition: background 0.1s ease;
+}
+
+.log-line:hover {
+  background: rgba(80, 60, 30, 0.06);
 }
 
 .log-stderr { color: #c0392b; }
@@ -75,6 +88,7 @@
   border-radius: 0;
   box-shadow: none;
   height: auto;
+  transition: color 0.15s ease, border-color 0.2s ease;
 }
 
 .log-tab:hover { color: var(--text); background: none; }

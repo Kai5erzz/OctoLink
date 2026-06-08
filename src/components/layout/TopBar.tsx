@@ -149,7 +149,8 @@ export function TopBar({
             <div className="menu-dropdown" onClick={(e) => e.stopPropagation()}>
               <button className="menu-dropdown-item" onClick={() => { onSetDashboardMode("classic"); onSetActiveMenu(null); }}>{language === "zh" ? "经典工作台" : "Classic Workspace"}</button>
               <button className="menu-dropdown-item" onClick={() => { onSetDashboardMode("dashboard"); onSetActiveMenu(null); }}>{t.dashboardCanvas}</button>
-              <button className="menu-dropdown-item" onClick={() => { onSetActiveLeftTab("widgets"); onSetActiveMenu(null); }}>{t.widgetPalette}</button>
+              <button className="menu-dropdown-item" onClick={() => { onSetActiveLeftTab("widgets"); onSetActiveMenu(null); }}>{t.widgetPalette}<span className="menu-shortcut">Ctrl+4</span></button>
+              <button className="menu-dropdown-item" onClick={() => { onSetActiveLeftTab("stream"); onSetActiveMenu(null); }}>{language === "zh" ? "串口面板" : "Stream Panel"}<span className="menu-shortcut">Ctrl+5</span></button>
               <div className="menu-dropdown-divider" />
               <button className="menu-dropdown-item" onClick={() => { onToggleLogs(); onSetActiveMenu(null); }}>{t.toggleConsole}</button>
               <button className="menu-dropdown-item" onClick={() => { onSetLogTab("gdb"); onShowLogs(); onSetActiveMenu(null); }}>GDB Console</button>

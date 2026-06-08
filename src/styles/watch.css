@@ -14,7 +14,11 @@
   border-radius: 8px;
   cursor: pointer;
   font-size: 0.8em;
-  transition: background 0.1s;
+  transition: background 0.12s ease, transform 0.1s ease;
+}
+
+.watch-item:active {
+  transform: scale(0.98);
 }
 
 .watch-item:hover { background: var(--accent-bg); }
@@ -142,6 +146,11 @@
   padding: 4px 8px;
   text-align: left;
   border-bottom: 1px solid var(--border);
+  transition: background 0.1s ease;
+}
+
+.watch-table tbody tr:hover td {
+  background: var(--accent-bg);
 }
 
 .watch-table thead th {
@@ -184,6 +193,12 @@
   padding: 8px 12px;
   text-align: left;
   font-size: 0.85em;
+  animation: card-in 150ms ease-out;
+}
+
+@keyframes card-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
 .card-row {
@@ -259,7 +274,7 @@
   padding: 8px 12px;
   cursor: pointer;
   border-bottom: 1px solid var(--border);
-  transition: background 0.1s;
+  transition: background 0.12s ease, padding-left 0.15s ease;
 }
 
 .watch-sidebar-item:hover {
@@ -617,6 +632,7 @@
   font-weight: 600;
   color: var(--text-soft);
   user-select: none;
+  transition: background 0.12s ease;
 }
 
 .watch-group-header:hover {
@@ -667,7 +683,11 @@
   font-weight: 600;
   cursor: pointer;
   font-family: inherit;
-  transition: all 0.12s;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease, transform 0.1s ease;
+}
+
+.watch-group-action-button:active {
+  transform: scale(0.95);
 }
 
 .watch-group-action-button:hover {
@@ -691,10 +711,15 @@
 .watch-usage-badge { display: inline-flex; align-items: center; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--accent-bg); color: var(--accent); font-size: 0.65em; font-weight: 600; cursor: pointer; margin-left: 4px; }
 
 /* ── Watch Quick Controls ───────────────────────────────────────────── */
-.watch-quickbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 14px; border-bottom: 1px solid var(--border); background: var(--surface-2); backdrop-filter: blur(8px); }
+.watch-quickbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 14px; border-bottom: 1px solid var(--border); background: var(--surface-2); backdrop-filter: blur(8px); animation: quickbar-in 150ms ease-out; }
+
+@keyframes quickbar-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
 .watch-quickbar-left { display: flex; align-items: center; gap: 8px; min-width: 180px; }
 .watch-quickbar-title { font-weight: 700; font-size: 13px; color: var(--text); }
-.watch-status-pill { font-size: 11px; border-radius: 999px; padding: 3px 8px; border: 1px solid var(--border); color: var(--muted); }
+.watch-status-pill { font-size: 11px; border-radius: 999px; padding: 3px 8px; border: 1px solid var(--border); color: var(--muted); transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease; }
 .watch-status-pill.running { background: #dcfce7; color: #15803d; border-color: #bbf7d0; }
 .watch-status-pill.stopped { background: var(--surface-2); }
 .watch-quickbar-stat { font-size: 11px; color: var(--muted); }

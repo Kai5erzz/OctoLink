@@ -20,7 +20,6 @@ import { WidgetGalleryPanel } from "../dashboard/WidgetGalleryPanel";
 import { AgentBridgeSidePanel } from "../agent/AgentBridgeSidePanel";
 
 import { DeviceConnectionPanel } from "../device/DeviceConnectionPanel";
-import { DeviceToolsPanel } from "../device/DeviceToolsPanel";
 import { StreamTabPanel } from "../stream/StreamTabPanel";
 import { computeWatchStats } from "../../app/watchHelpers";
 
@@ -76,14 +75,6 @@ interface WidgetPanelProps {
   selectedWidgetId: string | null;
 }
 
-interface DeviceToolsProps {
-  onOpenDebugSnapshot: () => void;
-  onOpenAgentBridge: () => void;
-  onOpenDevTools: () => void;
-  onOpenCommandPalette: () => void;
-  onExportCsv: () => void;
-}
-
 export interface AgentPanelProps {
   enabled: boolean;
   onEnabledChange: (v: boolean) => void;
@@ -108,11 +99,10 @@ export interface SidePanelContentProps {
   variables: Pick<VariablesTabPanelProps, "recentAddedExpressions" | "onOpenVariablePicker" | "onOpenSymbolBrowser" | "onInferValueType" | "onMakeDragPayload" | "onAddWatchFromTemplate">;
   widgets: WidgetPanelProps;
   stream: Omit<StreamTabPanelProps, "language" | "t">;
-  tools: DeviceToolsProps;
   agent: AgentPanelProps;
 }
 
-export function SidePanelContent({ activeLeftTab, language, t, device, watch, variables, widgets, stream, tools, agent }: SidePanelContentProps) {
+export function SidePanelContent({ activeLeftTab, language, t, device, watch, variables, widgets, stream, agent }: SidePanelContentProps) {
   return (
     <aside className="active-side-panel">
       <SidePanelHeader activeLeftTab={activeLeftTab} language={language} t={t} />
@@ -154,9 +144,6 @@ export function SidePanelContent({ activeLeftTab, language, t, device, watch, va
       )}
       {activeLeftTab === "stream" && (
         <StreamTabPanel language={language} t={t} {...stream} />
-      )}
-      {activeLeftTab === "device" && (
-        <DeviceToolsPanel t={t} {...tools} />
       )}
       </div>
     </aside>

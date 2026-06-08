@@ -30,14 +30,14 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 8px 4px;
-  gap: 4px;
+  padding: 10px 4px;
+  gap: 6px;
   overflow-y: auto;
   overflow-x: hidden;
 }
 .left-tab-button {
-  width: 40px;
-  height: 40px;
+  width: 38px;
+  height: 38px;
   border: none;
   border-radius: 10px;
   background: transparent;
@@ -45,9 +45,9 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: background 0.15s, color 0.15s;
   color: var(--muted);
   position: relative;
+  flex-shrink: 0;
 }
 .left-tab-button:hover { background: var(--surface-2); color: var(--text); }
 .left-tab-button.active {
@@ -64,7 +64,7 @@
   border-radius: 0 3px 3px 0;
   background: var(--accent);
 }
-.left-tab-icon { font-size: 1.2em; }
+.left-tab-icon { font-size: 1.15em; }
 
 /* ── Workspace Resizers ─────────────────────────────────────────────────── */
 
@@ -121,11 +121,15 @@ body.octolink-resizing * {
 /* ── Right Rail ─────────────────────────────────────────────────────────── */
 
 .right-rail {
-  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 10px;
   min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  background: var(--surface-2);
+  border-left: 1px solid var(--border);
 }
 
 /* ── Panel ──────────────────────────────────────────────────────────────── */
@@ -137,6 +141,7 @@ body.octolink-resizing * {
   box-shadow: var(--shadow);
   padding: 14px 16px;
   flex-shrink: 0;
+  overflow: hidden;
 }
 
 .panel-header {
@@ -216,29 +221,33 @@ body.octolink-resizing * {
   min-height: 0;
   overflow: hidden;
   background: var(--surface-2);
+  animation: panel-slide-in 160ms ease-out;
 }
 .side-panel-header {
-  padding: 10px 12px;
+  padding: 8px 12px;
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
 }
 .side-panel-title {
   font-weight: 700;
-  font-size: 0.88em;
+  font-size: 0.82em;
   color: var(--text);
   display: block;
+  line-height: 1.3;
 }
 .side-panel-subtitle {
-  font-size: 0.72em;
+  font-size: 0.68em;
   color: var(--muted);
-  margin-top: 2px;
+  margin-top: 1px;
   display: block;
+  line-height: 1.3;
 }
 .side-panel-body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  padding: 2px 0;
 }
 .side-panel-body input[type="text"],
 .side-panel-body select {
@@ -258,7 +267,6 @@ body.octolink-resizing * {
 
 
 /* ── Right Rail Layout ─────────────────────────────────────────────── */
-.right-rail { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; overflow-x: hidden; background: var(--surface-2); border-left: 1px solid var(--border); }
 .right-rail-collapsed { width: 36px; min-width: 36px; max-width: 36px; }
 .right-rail-header { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
 .right-rail-title { font-size: 13px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -291,11 +299,11 @@ body.octolink-resizing * {
 .menu-dropdown-hint { font-size: 11px; color: var(--muted); padding: 4px 12px; }
 
 /* ── Compact Panel Polish ───────────────────────────────────────────── */
-.side-panel-body { gap: 8px; }
+.side-panel-body { gap: 6px; }
 .side-panel-body .panel { margin-bottom: 0; }
-.panel-title { font-size: 12px; margin-bottom: 6px; }
-.panel-label { margin-bottom: 4px; }
-.panel-row { margin-bottom: 4px; }
+.panel-title { font-size: 11px; margin-bottom: 5px; }
+.panel-label { margin-bottom: 3px; }
+.panel-row { margin-bottom: 3px; }
 
 /* Agent Bridge Side Panel */
 .agent-side-panel {
@@ -480,6 +488,12 @@ body.octolink-resizing * {
 .agent-side-mcp-status.running .agent-side-mcp-dot {
   background: #22c55e;
   box-shadow: 0 0 6px rgba(34, 197, 94, 0.4);
+  animation: mcp-dot-pulse 2s ease-in-out infinite;
+}
+
+@keyframes mcp-dot-pulse {
+  0%, 100% { box-shadow: 0 0 6px rgba(34, 197, 94, 0.4); }
+  50% { box-shadow: 0 0 10px rgba(34, 197, 94, 0.6); }
 }
 .agent-side-mcp-status code {
   font-size: 11px;
@@ -575,16 +589,67 @@ body.octolink-resizing * {
 }
 
 
-/* Right Rail Scroll Fix */
-.right-rail { overflow-y: auto; min-height: 0; }
-
 /* ── UI Animations ────────────────────────────────────────────────────── */
 .panel { transition: box-shadow 140ms ease; }
 .panel:hover { box-shadow: var(--shadow); }
-button { transition: background 120ms ease, border-color 120ms ease, transform 100ms ease; }
+button { transition: background 120ms ease, border-color 120ms ease, box-shadow 120ms ease, transform 100ms ease; }
 button:active { transform: scale(0.97); }
-.tab-button, .settings-sidebar-item { transition: background 120ms ease, color 120ms ease; }
-.badge { transition: background 120ms ease, color 120ms ease; }
+.tab-button, .settings-sidebar-item { transition: background 120ms ease, color 120ms ease, transform 100ms ease; }
+.badge { transition: background 120ms ease, color 120ms ease, transform 100ms ease; }
+
+/* Side panel entrance */
+@keyframes panel-slide-in {
+  from { opacity: 0; transform: translateX(-6px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+/* Left tab button hover polish */
+.left-tab-button { transition: background 0.15s, color 0.15s, transform 0.1s ease; }
+.left-tab-button:hover { transform: scale(1.05); }
+.left-tab-button:active { transform: scale(0.94); }
+.left-tab-button.active::before {
+  transition: height 0.15s ease, opacity 0.15s ease;
+}
+
+/* Side panel tab switch cross-fade */
+.side-panel-body > * {
+  animation: side-panel-fade-in 140ms ease-out;
+}
+@keyframes side-panel-fade-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* Resizer dot indicator */
+.workspace-resizer::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--muted);
+  transform: translate(-50%, -50%);
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+.workspace-resizer:hover::after { opacity: 0.5; }
+.workspace-resizer.horizontal::after { width: 16px; height: 3px; border-radius: 2px; }
+
+/* Agent bridge section hover */
+.agent-side-section {
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.agent-side-section:hover {
+  border-color: var(--accent-soft);
+  box-shadow: 0 1px 4px rgba(80, 60, 30, 0.06);
+}
+
+/* Right rail tab underline animation */
+.right-rail-tab {
+  transition: color 0.15s, border-color 0.2s ease, background 0.15s;
+}
 
 /* ── Reduced Motion ───────────────────────────────────────────────────── */
 @media (prefers-reduced-motion: reduce) {

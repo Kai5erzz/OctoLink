@@ -1039,13 +1039,6 @@ function App() {
             onInjectDemoData: injectDemoSerialData,
             onOpenSerialConsole: () => { setLogTab("serial"); setShowLogs(true); },
           }}
-          tools={{
-            onOpenDebugSnapshot: () => setDebugSnapshotOpen(true),
-            onOpenAgentBridge: () => setAgentBridgeOpen(true),
-            onOpenDevTools: () => setDevToolsOpen(true),
-            onOpenCommandPalette: () => setCommandPaletteOpen(true),
-            onExportCsv: () => exportWatchDataCsv(),
-          }}
           agent={{
             enabled: agentBridgeEnabled,
             onEnabledChange: setAgentBridgeEnabled,

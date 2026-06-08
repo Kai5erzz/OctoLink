@@ -22,6 +22,13 @@
   gap: 8px;
   flex-shrink: 0;
   min-width: 0;
+  padding: 2px 6px;
+  border-radius: 6px;
+  transition: background 0.15s;
+}
+
+.brand:hover {
+  background: var(--surface-2);
 }
 
 .app-title-icon {
@@ -85,6 +92,7 @@
   justify-content: center;
   padding: 0;
   pointer-events: auto;
+  transition: background 0.12s ease, color 0.12s ease;
 }
 
 .window-control-button:hover {
@@ -121,7 +129,7 @@
   font-size: 0.82em;
   font-weight: 500;
   font-family: inherit;
-  transition: background 0.12s;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
 }
 
 .menu-button:hover,
@@ -142,6 +150,12 @@
   border-radius: 12px;
   box-shadow: 0 8px 24px rgba(80, 60, 30, 0.14);
   z-index: 1000;
+  animation: menu-dropdown-in 120ms ease-out;
+}
+
+@keyframes menu-dropdown-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
 .menu-dropdown-label {
@@ -166,6 +180,7 @@
   align-items: center;
   font-size: 0.82em;
   font-family: inherit;
+  transition: background 0.1s ease, color 0.1s ease;
 }
 
 .menu-dropdown-item:hover {

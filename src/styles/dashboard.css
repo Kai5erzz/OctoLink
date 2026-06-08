@@ -35,9 +35,15 @@
   display: flex;
   flex-direction: column;
   cursor: pointer;
-  transition: border-color 0.15s;
+  transition: border-color 0.15s, box-shadow 0.15s ease, transform 0.15s ease;
   min-height: 0;
   position: relative;
+  animation: widget-entrance 200ms ease-out both;
+}
+
+@keyframes widget-entrance {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 .dashboard-widget.dragging {
   opacity: 0.88;
@@ -68,7 +74,7 @@
 body.octolink-widget-dragging { user-select: none !important; cursor: grabbing !important; }
 body.octolink-widget-dragging * { cursor: grabbing !important; }
 
-.dashboard-widget:hover { border-color: var(--accent-soft); }
+.dashboard-widget:hover { border-color: var(--accent-soft); box-shadow: var(--shadow-lg); }
 .dashboard-widget.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .dashboard-widget-header {
   height: 28px;
@@ -255,12 +261,13 @@ body.octolink-widget-dragging * { cursor: grabbing !important; }
   border-radius: 12px;
   padding: 14px;
   cursor: pointer;
-  transition: border-color 0.15s, box-shadow 0.15s;
+  transition: border-color 0.15s, box-shadow 0.15s, transform 0.15s ease;
   background: var(--surface);
 }
 .widget-palette-card:hover {
   border-color: var(--accent);
   box-shadow: 0 2px 8px rgba(0,0,0,0.06);
+  transform: translateY(-1px);
 }
 .widget-palette-card-title {
   font-weight: 600;
@@ -346,13 +353,14 @@ body.octolink-widget-dragging * { cursor: grabbing !important; }
   border-radius: 12px;
   padding: 12px;
   cursor: grab;
-  transition: border-color 0.15s, box-shadow 0.15s;
+  transition: border-color 0.15s, box-shadow 0.15s, transform 0.15s ease;
   background: var(--surface);
   display: flex;
   gap: 10px;
   align-items: center;
 }
-.widget-catalog-card:hover { border-color: var(--accent); box-shadow: 0 2px 8px rgba(0,0,0,0.06); }
+.widget-catalog-card:hover { border-color: var(--accent); box-shadow: 0 2px 8px rgba(0,0,0,0.06); transform: translateY(-1px); }
+.widget-catalog-card:active { cursor: grabbing; transform: scale(0.98); }
 .widget-catalog-icon { font-size: 1.5em; flex-shrink: 0; }
 .widget-catalog-info { flex: 1; min-width: 0; }
 .widget-catalog-info .title { font-weight: 600; font-size: 0.85em; color: var(--text); margin-bottom:2px; }
@@ -463,6 +471,12 @@ body.octolink-palette-dragging * { cursor: grabbing !important; }
   box-shadow: 0 12px 32px rgba(80,60,30,0.18);
   padding: 6px;
   z-index: 10000;
+  animation: context-menu-in 120ms ease-out;
+}
+
+@keyframes context-menu-in {
+  from { opacity: 0; transform: scale(0.95); }
+  to { opacity: 1; transform: scale(1); }
 }
 .dashboard-context-menu-title { padding: 6px 8px; color: var(--muted); font-size: 0.72em; font-weight: 700; }
 .dashboard-context-menu-item {
@@ -593,7 +607,7 @@ body.octolink-palette-dragging * { cursor: copy !important; }
 .inspector-section-header { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; cursor: pointer; user-select: none; -webkit-user-select: none; }
 .inspector-section-header:hover { background: var(--surface-3); }
 .inspector-section-title { font-size: 12px; font-weight: 600; color: var(--text); padding: 6px 10px; }
-.inspector-section-arrow { font-size: 10px; color: var(--muted); transition: transform 0.15s; }
+.inspector-section-arrow { font-size: 10px; color: var(--muted); transition: transform 0.2s ease; }
 .inspector-section-arrow.collapsed { transform: rotate(-90deg); }
 .inspector-section-body { padding: 6px 10px 10px; }
 .inspector-section-body.collapsed { display: none; }
@@ -623,11 +637,8 @@ body.octolink-palette-dragging * { cursor: copy !important; }
 .widget-config-row input[type="checkbox"] { height: auto; width: auto; flex: 0; accent-color: var(--accent); }
 
 /* ── Data Source Item Compact ──────────────────────────────────────── */
-.data-source-item { padding: 5px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface-2); }
+.data-source-item { padding: 5px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface-2); transition: border-color 0.12s ease, background 0.12s ease; }
+.data-source-item:hover { border-color: var(--accent-soft); background: var(--surface); }
 .data-source-item + .data-source-item { margin-top: 4px; }
 .data-source-actions { display: flex; gap: 4px; margin-top: 4px; }
 .data-source-actions button { height: 20px; font-size: 10px; padding: 0 6px; }
-
-/* ── Widget Card Animation ─────────────────────────────────────────── */
-.widget-card { transition: transform 140ms ease, box-shadow 140ms ease; }
-.widget-card:hover { transform: translateY(-1px); box-shadow: var(--shadow-lg); }
