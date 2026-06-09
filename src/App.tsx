@@ -79,7 +79,7 @@ import type {
   DashboardWidgetType,
   WidgetBinding,
 } from "./types/dashboard";
-import { writeGdbVariable } from "./app/tauriApi";
+import { writeGdbVariable, openAgentDebugInspector } from "./app/tauriApi";
 // ── Extracted components ────────────────────────────────────────────────────
 
 import { setBindingResolver } from "./components/dashboard/widgets";
@@ -371,6 +371,7 @@ function App() {
     agentSnapshotIntervalMs, setAgentSnapshotIntervalMs,
     agentLastWriteMs, setAgentLastWriteMs,
     agentBridgeError, setAgentBridgeError,
+    autoOpenInspector, setAutoOpenInspector,
   } = useAgentBridge();
 
   // ── MCP Debug Log (shared across console, side panel, modal) ─────────────
@@ -892,6 +893,7 @@ function App() {
         onOpenCommandPalette={() => setCommandPaletteOpen(true)}
         onOpenDebugSnapshot={() => setDebugSnapshotOpen(true)}
         onOpenAgentBridge={() => setAgentBridgeOpen(true)}
+        onOpenAgentDebugInspector={() => { void openAgentDebugInspector(); }}
         onOpenDevTools={() => setDevToolsOpen(true)}
         onOpenClaudeProjectSetup={() => setClaudeProjectSetupOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
@@ -1089,6 +1091,8 @@ function App() {
               setProfileMessage({ type: "success", text: t.agentPromptCopied });
             },
             mcpLog,
+            autoOpenInspector,
+            onAutoOpenInspectorChange: setAutoOpenInspector,
           }}
         />
 
@@ -1431,6 +1435,7 @@ function App() {
         setAgentSnapshotPath={setAgentSnapshotPath}
         setAgentSnapshotIntervalMs={setAgentSnapshotIntervalMs}
         mcpLog={mcpLog}
+        autoOpenInspector={autoOpenInspector}
         claudeProjectSetupOpen={claudeProjectSetupOpen}
         setClaudeProjectSetupOpen={setClaudeProjectSetupOpen}
         workspaceRenameOpen={workspaceRenameOpen}

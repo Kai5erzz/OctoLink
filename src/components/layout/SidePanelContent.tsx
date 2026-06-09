@@ -90,6 +90,8 @@ export interface AgentPanelProps {
   onCopyJson: () => void;
   onCopyAgentPrompt: () => void;
   mcpLog: McpDebugLogApi;
+  autoOpenInspector: boolean;
+  onAutoOpenInspectorChange: (v: boolean) => void;
 }
 
 export interface SidePanelContentProps {
@@ -130,6 +132,8 @@ export function SidePanelContent({ activeLeftTab, language, t, device, watch, va
           onCopyJson={agent.onCopyJson}
           onCopyAgentPrompt={agent.onCopyAgentPrompt}
           mcpLog={agent.mcpLog}
+          autoOpenInspector={agent.autoOpenInspector}
+          onAutoOpenInspectorChange={agent.onAutoOpenInspectorChange}
         />
       )}
       {activeLeftTab === "watch" && (

@@ -3,7 +3,229 @@ use std::process::{Child, ChildStdin};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
+use serde::Serialize;
+
 use crate::types::OfflineSymbolIndexerStatus;
+
+// ── Debug Inspector State ─────────────────────────────────────────────────
+
+const MAX_TIMELINE_EVENTS: usize = 200;
+const MAX_VARIABLES: usize = 100;
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectorTargetSummary {
+    pub gdb_running: bool,
+    pub target_state: String,
+    pub connected: bool,
+    pub pc: Option<String>,
+    pub current_function: Option<String>,
+    pub current_file: Option<String>,
+    pub current_line: Option<u32>,
+    pub stop_reason: Option<String>,
+    pub elf_path: Option<String>,
+}
+
+impl Default for InspectorTargetSummary {
+    fn default() -> Self {
+        Self {
+            gdb_running: false,
+            target_state: "unknown".to_string(),
+            connected: false,
+            pc: None,
+            current_function: None,
+            current_file: None,
+            current_line: None,
+            stop_reason: None,
+            elf_path: None,
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectorBreakpointInfo {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub bp_type: String,
+    pub enabled: bool,
+    pub address: Option<String>,
+    pub function: Option<String>,
+    pub file: Option<String>,
+    pub line: Option<u32>,
+    pub condition: Option<String>,
+    pub hit_count: u32,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectorVariableInfo {
+    pub expression: String,
+    pub value: Option<String>,
+    pub error: Option<String>,
+    pub last_update_ms: u128,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectorTimelineEntry {
+    pub id: u64,
+    pub timestamp_ms: u128,
+    pub event_type: String,
+    pub tool_name: String,
+    pub summary: String,
+    pub detail: Option<String>,
+    pub success: bool,
+    pub file: Option<String>,
+    pub line: Option<u32>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectorSourceLocation {
+    pub file: String,
+    pub line: u32,
+    pub function: Option<String>,
+    pub pc: Option<String>,
+    pub updated_at_ms: u128,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DebugInspectorStateSnapshot {
+    pub target: InspectorTargetSummary,
+    pub breakpoints: Vec<InspectorBreakpointInfo>,
+    pub variables: Vec<InspectorVariableInfo>,
+    pub timeline: Vec<InspectorTimelineEntry>,
+    pub current_source_location: Option<InspectorSourceLocation>,
+    pub generated_at_ms: u128,
+}
+
+pub struct DebugInspectorState {
+    pub timeline: Mutex<Vec<InspectorTimelineEntry>>,
+    pub breakpoints: Mutex<Vec<InspectorBreakpointInfo>>,
+    pub variables: Mutex<Vec<InspectorVariableInfo>>,
+    pub target_summary: Mutex<InspectorTargetSummary>,
+    pub current_source_location: Mutex<Option<InspectorSourceLocation>>,
+    pub next_event_id: Mutex<u64>,
+}
+
+impl DebugInspectorState {
+    pub fn record_event(
+        &self,
+        event_type: &str,
+        tool_name: &str,
+        summary: &str,
+        detail: Option<String>,
+        success: bool,
+        file: Option<String>,
+        line: Option<u32>,
+    ) {
+        let id = {
+            let mut nid = self.next_event_id.lock().unwrap_or_else(|e| e.into_inner());
+            let id = *nid;
+            *nid += 1;
+            id
+        };
+        let entry = InspectorTimelineEntry {
+            id,
+            timestamp_ms: crate::utils::time::timestamp_ms(),
+            event_type: event_type.to_string(),
+            tool_name: tool_name.to_string(),
+            summary: summary.to_string(),
+            detail,
+            success,
+            file,
+            line,
+        };
+        let mut timeline = self.timeline.lock().unwrap_or_else(|e| e.into_inner());
+        timeline.push(entry);
+        // Enforce cap: drop oldest events
+        if timeline.len() > MAX_TIMELINE_EVENTS {
+            let drain_count = timeline.len() - MAX_TIMELINE_EVENTS;
+            timeline.drain(0..drain_count);
+        }
+    }
+
+    pub fn update_breakpoints(&self, bps: Vec<InspectorBreakpointInfo>) {
+        let mut bp = self.breakpoints.lock().unwrap_or_else(|e| e.into_inner());
+        *bp = bps;
+    }
+
+    pub fn upsert_variable(&self, expression: &str, value: Option<String>, error: Option<String>) {
+        let mut vars = self.variables.lock().unwrap_or_else(|e| e.into_inner());
+        let now = crate::utils::time::timestamp_ms();
+        if let Some(existing) = vars.iter_mut().find(|v| v.expression == expression) {
+            existing.value = value;
+            existing.error = error;
+            existing.last_update_ms = now;
+        } else {
+            if vars.len() >= MAX_VARIABLES {
+                vars.remove(0);
+            }
+            vars.push(InspectorVariableInfo {
+                expression: expression.to_string(),
+                value,
+                error,
+                last_update_ms: now,
+            });
+        }
+    }
+
+    pub fn update_target_summary(&self, summary: InspectorTargetSummary) {
+        let mut ts = self.target_summary.lock().unwrap_or_else(|e| e.into_inner());
+        *ts = summary;
+    }
+
+    pub fn update_source_location(
+        &self,
+        file: &str,
+        line: u32,
+        function: Option<String>,
+        pc: Option<String>,
+    ) {
+        let mut loc = self.current_source_location.lock().unwrap_or_else(|e| e.into_inner());
+        *loc = Some(InspectorSourceLocation {
+            file: file.to_string(),
+            line,
+            function,
+            pc,
+            updated_at_ms: crate::utils::time::timestamp_ms(),
+        });
+    }
+
+    pub fn snapshot(&self) -> DebugInspectorStateSnapshot {
+        let target = self.target_summary.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let breakpoints = self.breakpoints.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let variables = self.variables.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let timeline = self.timeline.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let current_source_location = self.current_source_location.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        DebugInspectorStateSnapshot {
+            target,
+            breakpoints,
+            variables,
+            timeline,
+            current_source_location,
+            generated_at_ms: crate::utils::time::timestamp_ms(),
+        }
+    }
+
+    pub fn clear_timeline(&self) {
+        let mut timeline = self.timeline.lock().unwrap_or_else(|e| e.into_inner());
+        timeline.clear();
+    }
+}
+
+pub fn init_debug_inspector_state() -> DebugInspectorState {
+    DebugInspectorState {
+        timeline: Mutex::new(Vec::new()),
+        breakpoints: Mutex::new(Vec::new()),
+        variables: Mutex::new(Vec::new()),
+        target_summary: Mutex::new(InspectorTargetSummary::default()),
+        current_source_location: Mutex::new(None),
+        next_event_id: Mutex::new(1),
+    }
+}
 
 pub struct OpenOcdProcessState {
     pub child: Mutex<Option<Child>>,

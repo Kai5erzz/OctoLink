@@ -9,3 +9,4 @@ pub mod symbols;
 pub mod offline_symbols;
 pub mod serial;
 pub mod setup;
+pub mod inspector;

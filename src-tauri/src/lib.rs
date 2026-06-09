@@ -21,6 +21,7 @@ pub fn run() {
         .manage(state::init_gdb_state())
         .manage(state::init_offline_symbol_indexer_state())
         .manage(state::init_serial_port_state())
+        .manage(state::init_debug_inspector_state())
         .invoke_handler(tauri::generate_handler![
             commands::backend::get_backend_status,
             commands::toolchain::check_toolchain,
@@ -78,6 +79,13 @@ pub fn run() {
             commands::window::octolink_window_minimize,
             commands::window::octolink_window_toggle_maximize,
             commands::window::octolink_window_close,
+            commands::window::window_minimize,
+            commands::window::window_toggle_maximize,
+            commands::window::window_close,
+            commands::window::open_agent_debug_inspector,
+            commands::inspector::get_agent_debug_inspector_state,
+            commands::inspector::clear_agent_debug_inspector_timeline,
+            commands::inspector::get_agent_debug_source,
             mcp::start_mcp_server,
             mcp::stop_mcp_server,
             mcp::get_mcp_status,

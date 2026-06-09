@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import type { I18nDict } from "../../app/i18n";
 import type { McpServerStatus } from "../../types/gdb";
-import { getDefaultMcpProxyPath, getMcpStatus, startMcpServer, stopMcpServer } from "../../app/tauriApi";
+import { getDefaultMcpProxyPath, getMcpStatus, startMcpServer, stopMcpServer, openAgentDebugInspector } from "../../app/tauriApi";
 import type { McpDebugLogApi } from "../../app/useMcpDebugLog";
 
 interface AgentBridgeSidePanelProps {
@@ -20,6 +20,8 @@ interface AgentBridgeSidePanelProps {
   onCopyJson: () => void;
   onCopyAgentPrompt: () => void;
   mcpLog: McpDebugLogApi;
+  autoOpenInspector: boolean;
+  onAutoOpenInspectorChange: (v: boolean) => void;
 }
 
 export function AgentBridgeSidePanel({
@@ -37,6 +39,8 @@ export function AgentBridgeSidePanel({
   onCopyJson,
   onCopyAgentPrompt,
   mcpLog,
+  autoOpenInspector,
+  onAutoOpenInspectorChange,
 }: AgentBridgeSidePanelProps) {
   const [mcpStatus, setMcpStatus] = useState<McpServerStatus | null>(null);
   const [mcpPort, setMcpPort] = useState(48731);
@@ -74,10 +78,19 @@ export function AgentBridgeSidePanel({
       const s = await startMcpServer(mcpPort);
       setMcpStatus(s);
       mcpLog.logOk("MCP started", `port ${s.port ?? mcpPort}`);
+      // MCP 启动成功后，根据设置自动打开 Inspector
+      if (autoOpenInspector) {
+        try {
+          await openAgentDebugInspector();
+          mcpLog.logOk("Inspector opened", "auto-open on MCP start");
+        } catch (inspErr) {
+          mcpLog.logErr("Inspector auto-open failed", String(inspErr));
+        }
+      }
     } catch (err) {
       mcpLog.logErr("MCP start failed", String(err));
     }
-  }, [mcpPort, mcpLog]);
+  }, [mcpPort, mcpLog, autoOpenInspector]);
 
   const handleMcpStop = useCallback(async () => {
     mcpLog.logInfo("MCP stop");
@@ -184,6 +197,25 @@ export function AgentBridgeSidePanel({
           <code>{smokeCommand}</code>
           <button className="btn-sm btn-secondary" onClick={() => { navigator.clipboard.writeText(smokeCommand); mcpLog.logOk("Copied smoke command", smokeCommand); }}>Copy</button>
         </div>
+      </section>
+
+      <section className="agent-side-section">
+        <div className="agent-side-section-title">{t.agentDebugInspector || "Agent Debug Inspector"}</div>
+        <button
+          className="btn-sm btn-accent agent-side-inspector-btn"
+          onClick={() => { void openAgentDebugInspector(); }}
+          style={{ width: "100%", marginBottom: 8 }}
+        >
+          {t.openInspectorWindow || "打开调试窗口"}
+        </button>
+        <label className="agent-side-toggle">
+          <input
+            type="checkbox"
+            checked={autoOpenInspector}
+            onChange={(e) => onAutoOpenInspectorChange(e.target.checked)}
+          />
+          <span>{t.autoOpenInspector || "启动 MCP 时自动打开调试窗口"}</span>
+        </label>
       </section>
 
       <button className="btn-sm btn-secondary agent-side-open-modal" onClick={onOpenModal}>

@@ -94,6 +94,28 @@ The JSON-RPC method `ping` is also supported directly and returns `{}`. It is no
 
 Tools with a `confirm` required param require `"confirm": true`. `target_interrupt` is intentionally ungated because it halts execution instead of starting or modifying target state.
 
+### Debug Inspector tools
+
+These high-level tools interact with the Agent Debug Inspector window. All are read-only (no `confirm` required) and do not affect target execution.
+
+| Tool | Description | Required params |
+|------|-------------|-----------------|
+| `debug_get_session_state` | Returns Inspector session snapshot: target status, breakpoints, recent variables, timeline summary (last 20 events), current source location | - |
+| `debug_get_source_context` | Returns a source code snippet around a given file:line. If file/line omitted, uses the Inspector's current execution position. Supports `contextLines` (default 20, max 100) and `sourceRoot` for path resolution. | - (optional: `file`, `line`, `sourceRoot`, `contextLines`) |
+| `debug_open_source_location` | Sets the Inspector's current source location. The Inspector window will jump to this position on next refresh and record a timeline event. | `file`, `line` |
+| `debug_clear_session_timeline` | Clears the Inspector timeline log. Does not affect breakpoints or variable cache. | - |
+
+### Agent Debug Inspector Window
+
+The Inspector is a separate read-only window that shows real-time debug state. It does **not** auto-open when the MCP server starts. To open it:
+
+- **Manual:** Click **Open Inspector** in the Agent Bridge side panel.
+- **Auto-open:** Enable **Auto-open Inspector on MCP start** in the Agent Bridge side panel.
+
+The Inspector provides: target status panel, breakpoint list, variable watch, source code viewer with current-line highlight and search, and an agent timeline with event filtering. Closing or crashing the Inspector has no effect on the main OctoLink window or the MCP server.
+
+If source files are not found, set the **source root** in the Inspector's code panel header to the firmware project's root directory for path resolution.
+
 ### Safety Gates
 
 **Confirm gate:** Tools that modify state (`target_continue`, `target_reset_halt`, `target_reset_run`, `target_step`, `target_next`, `gdb_set_breakpoint`, `gdb_delete_breakpoint`, `write_gdb_variable`, `serial_open`, `serial_close`, `serial_write`, `serial_clear_counters`) require `"confirm": true` in the arguments. Without it, the server returns an error explaining that confirmation is needed.

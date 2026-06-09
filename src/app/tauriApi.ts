@@ -287,3 +287,108 @@ export async function windowToggleMaximize(): Promise<void> {
 export async function windowClose(): Promise<void> {
   return invoke("octolink_window_close");
 }
+
+// ── Generic window commands (any label) ──────────────────────────────────
+
+export async function windowMinimizeLabel(label: string): Promise<void> {
+  return invoke("window_minimize", { label });
+}
+
+export async function windowToggleMaximizeLabel(label: string): Promise<void> {
+  return invoke("window_toggle_maximize", { label });
+}
+
+export async function windowCloseLabel(label: string): Promise<void> {
+  return invoke("window_close", { label });
+}
+
+// ── Agent Debug Inspector ─────────────────────────────────────────────────
+
+export async function openAgentDebugInspector(): Promise<void> {
+  return invoke("open_agent_debug_inspector");
+}
+
+export interface InspectorTargetSummary {
+  gdbRunning: boolean;
+  targetState: string;
+  connected: boolean;
+  pc: string | null;
+  currentFunction: string | null;
+  currentFile: string | null;
+  currentLine: number | null;
+  stopReason: string | null;
+  elfPath: string | null;
+}
+
+export interface InspectorBreakpointInfo {
+  id: string;
+  type: string;
+  enabled: boolean;
+  address: string | null;
+  function: string | null;
+  file: string | null;
+  line: number | null;
+  condition: string | null;
+  hitCount: number;
+}
+
+export interface InspectorVariableInfo {
+  expression: string;
+  value: string | null;
+  error: string | null;
+  lastUpdateMs: number;
+}
+
+export interface InspectorTimelineEntry {
+  id: number;
+  timestampMs: number;
+  eventType: string;
+  toolName: string;
+  summary: string;
+  detail: string | null;
+  success: boolean;
+  file: string | null;
+  line: number | null;
+}
+
+export interface InspectorSourceLocationInfo {
+  file: string;
+  line: number;
+  function: string | null;
+  pc: string | null;
+  updatedAtMs: number;
+}
+
+export interface DebugInspectorStateSnapshot {
+  target: InspectorTargetSummary;
+  breakpoints: InspectorBreakpointInfo[];
+  variables: InspectorVariableInfo[];
+  timeline: InspectorTimelineEntry[];
+  currentSourceLocation: InspectorSourceLocationInfo | null;
+  generatedAtMs: number;
+}
+
+export async function getAgentDebugInspectorState(): Promise<DebugInspectorStateSnapshot> {
+  return invoke<DebugInspectorStateSnapshot>("get_agent_debug_inspector_state");
+}
+
+export async function clearAgentDebugInspectorTimeline(): Promise<void> {
+  return invoke("clear_agent_debug_inspector_timeline");
+}
+
+export interface InspectorSourceReadResult {
+  normalizedPath: string;
+  exists: boolean;
+  content: string | null;
+  error: string | null;
+}
+
+export async function getAgentDebugSource(
+  file: string,
+  sourceRoot?: string | null,
+): Promise<InspectorSourceReadResult> {
+  return invoke<InspectorSourceReadResult>("get_agent_debug_source", {
+    file,
+    sourceRoot: sourceRoot ?? null,
+  });
+}

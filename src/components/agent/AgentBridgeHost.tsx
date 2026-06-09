@@ -3,7 +3,7 @@ import type { I18nDict } from "../../app/i18n";
 import type { AgentSnapshot } from "../../app/agentSnapshot";
 import { buildAgentPromptFromSnapshot } from "../../app/agentSnapshot";
 import type { McpServerStatus } from "../../types/gdb";
-import { startMcpServer, stopMcpServer, getMcpStatus } from "../../app/tauriApi";
+import { startMcpServer, stopMcpServer, getMcpStatus, openAgentDebugInspector } from "../../app/tauriApi";
 import type { McpDebugLogApi } from "../../app/useMcpDebugLog";
 import { AgentBridgeModal } from "./AgentBridgeModal";
 
@@ -23,6 +23,7 @@ export function AgentBridgeHost({
   setProfileMessage,
   mcpLog,
   onClose,
+  autoOpenInspector,
 }: {
   agentBridgeOpen: boolean;
   agentBridgeEnabled: boolean;
@@ -39,6 +40,7 @@ export function AgentBridgeHost({
   setProfileMessage: (msg: { type: "error" | "info" | "success"; text: string } | null) => void;
   mcpLog: McpDebugLogApi;
   onClose: () => void;
+  autoOpenInspector?: boolean;
 }) {
   const [mcpStatus, setMcpStatus] = useState<McpServerStatus | null>(null);
   const [mcpPort, setMcpPort] = useState(48731);
@@ -67,10 +69,19 @@ export function AgentBridgeHost({
       const s = await startMcpServer(mcpPort);
       setMcpStatus(s);
       mcpLog.logOk("MCP started", `port ${s.port ?? mcpPort}`);
+      // MCP 启动成功后，根据设置自动打开 Inspector
+      if (autoOpenInspector) {
+        try {
+          await openAgentDebugInspector();
+          mcpLog.logOk("Inspector opened", "auto-open on MCP start");
+        } catch (inspErr) {
+          mcpLog.logErr("Inspector auto-open failed", String(inspErr));
+        }
+      }
     } catch (err) {
       mcpLog.logErr("MCP start failed", String(err));
     }
-  }, [mcpPort, mcpLog]);
+  }, [mcpPort, mcpLog, autoOpenInspector]);
 
   const handleMcpStop = useCallback(async () => {
     mcpLog.logInfo("MCP stop");

@@ -51,6 +51,7 @@ interface TopBarProps {
   onOpenCommandPalette: () => void;
   onOpenDebugSnapshot: () => void;
   onOpenAgentBridge: () => void;
+  onOpenAgentDebugInspector: () => void;
   onOpenDevTools: () => void;
   onOpenClaudeProjectSetup: () => void;
   onOpenSettings: () => void;
@@ -102,6 +103,7 @@ export function TopBar({
   onOpenCommandPalette,
   onOpenDebugSnapshot,
   onOpenAgentBridge,
+  onOpenAgentDebugInspector,
   onOpenDevTools,
   onOpenClaudeProjectSetup,
   onOpenSettings,
@@ -125,7 +127,7 @@ export function TopBar({
         <div className="menu-root">
           <button className={`menu-button${activeMenu === "file" ? " active" : ""}`} onClick={(e) => onToggleMenu("file", e)}>{t.file}</button>
           {activeMenu === "file" && (
-            <div className="menu-dropdown" onClick={(e) => e.stopPropagation()}>
+            <div className="menu-dropdown" onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()}>
               <div className="menu-dropdown-label">{t.workspaceLabel||"Workspace"}</div>
               <button className="menu-dropdown-item" onClick={() => { onNewWorkspace(); onSetActiveMenu(null); }}>{t.newWorkspace||"New Workspace"}</button>
               <button className="menu-dropdown-item" onClick={() => { onOpenWorkspace(); onSetActiveMenu(null); }}>{t.openWorkspace||"Open Workspace..."}</button>
@@ -151,7 +153,7 @@ export function TopBar({
         <div className="menu-root">
           <button className={`menu-button${activeMenu === "view" ? " active" : ""}`} onClick={(e) => onToggleMenu("view", e)}>{t.view}</button>
           {activeMenu === "view" && (
-            <div className="menu-dropdown" onClick={(e) => e.stopPropagation()}>
+            <div className="menu-dropdown" onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()}>
               <button className="menu-dropdown-item" onClick={() => { onSetDashboardMode("classic"); onSetActiveMenu(null); }}>{language === "zh" ? "经典工作台" : "Classic Workspace"}</button>
               <button className="menu-dropdown-item" onClick={() => { onSetDashboardMode("dashboard"); onSetActiveMenu(null); }}>{t.dashboardCanvas}</button>
               <button className="menu-dropdown-item" onClick={() => { onSetActiveLeftTab("widgets"); onSetActiveMenu(null); }}>{t.widgetPalette}<span className="menu-shortcut">Ctrl+4</span></button>
@@ -173,9 +175,9 @@ export function TopBar({
           )}
         </div>
         <div className="menu-root">
-          <button className={`menu-button${activeMenu === "variables" ? " active" : ""}`} onClick={(e) => onToggleMenu("variables", e)}>{language === "zh" ? "选择变量" : "Variables"}</button>
+          <button className={`menu-button${activeMenu === "variables" ? " active" : ""}`} onClick={(e) => onToggleMenu("variables", e)}>{t.variableMenu}</button>
           {activeMenu === "variables" && (
-            <div className="menu-dropdown" onClick={(e) => e.stopPropagation()}>
+            <div className="menu-dropdown" onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()}>
               <button className="menu-dropdown-item" onClick={() => { onOpenVariablePicker(); onSetActiveMenu(null); }}>{t.variablePicker}</button>
               <button className="menu-dropdown-item" onClick={() => { onOpenSymbolBrowser(); onSetActiveMenu(null); }}>{t.symbolBrowser}</button>
               <div className="menu-dropdown-divider" />
@@ -186,13 +188,14 @@ export function TopBar({
           )}
         </div>
         <div className="menu-root">
-          <button className={`menu-button${activeMenu === "tools" ? " active" : ""}`} onClick={(e) => onToggleMenu("tools", e)}>{language === "zh" ? "工具" : "Tools"}</button>
+          <button className={`menu-button${activeMenu === "tools" ? " active" : ""}`} onClick={(e) => onToggleMenu("tools", e)}>{t.tools}</button>
           {activeMenu === "tools" && (
-            <div className="menu-dropdown" onClick={(e) => e.stopPropagation()}>
+            <div className="menu-dropdown" onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()}>
               <button className="menu-dropdown-item" onClick={() => { onOpenCommandPalette(); onSetActiveMenu(null); }}>{t.commandPalette}<span className="menu-shortcut">Ctrl+K</span></button>
               <div className="menu-dropdown-divider" />
               <button className="menu-dropdown-item" onClick={() => { onOpenDebugSnapshot(); onSetActiveMenu(null); }}>{t.debugSnapshot}</button>
               <button className="menu-dropdown-item" onClick={() => { onOpenAgentBridge(); onSetActiveMenu(null); }}>{t.agentBridge}</button>
+              <button className="menu-dropdown-item" onClick={() => { onOpenAgentDebugInspector(); onSetActiveMenu(null); }}>{t.agentDebugInspector || "Agent Debug Inspector"}</button>
               <button className="menu-dropdown-item" onClick={() => { onOpenClaudeProjectSetup(); onSetActiveMenu(null); }}>{t.claudeProjectSetup||"Claude Project Setup"}</button>
               <button className="menu-dropdown-item" onClick={() => { onOpenDevTools(); onSetActiveMenu(null); }}>{t.toggleDevTools}</button>
               <div className="menu-dropdown-divider" />
@@ -237,20 +240,17 @@ export function TopBar({
         <button
           className="window-control-button" type="button" title="Minimize" aria-label="Minimize"
           onPointerDown={onStopWindowButtonEvent} onMouseDown={onStopWindowButtonEvent} onDoubleClick={onStopWindowButtonEvent}
-          onClick={onStopWindowButtonEvent}
-          onPointerUp={(e) => { onStopWindowButtonEvent(e); void onWindowMinimize(); }}
+          onClick={(e) => { onStopWindowButtonEvent(e); void onWindowMinimize(); }}
         >─</button>
         <button
           className="window-control-button" type="button" title="Maximize / Restore" aria-label="Maximize / Restore"
           onPointerDown={onStopWindowButtonEvent} onMouseDown={onStopWindowButtonEvent} onDoubleClick={onStopWindowButtonEvent}
-          onClick={onStopWindowButtonEvent}
-          onPointerUp={(e) => { onStopWindowButtonEvent(e); void onWindowMaximize(); }}
+          onClick={(e) => { onStopWindowButtonEvent(e); void onWindowMaximize(); }}
         >□</button>
         <button
           className="window-control-button window-control-close" type="button" title="Close" aria-label="Close"
           onPointerDown={onStopWindowButtonEvent} onMouseDown={onStopWindowButtonEvent} onDoubleClick={onStopWindowButtonEvent}
-          onClick={onStopWindowButtonEvent}
-          onPointerUp={(e) => { onStopWindowButtonEvent(e); void onWindowClose(); }}
+          onClick={(e) => { onStopWindowButtonEvent(e); void onWindowClose(); }}
         >×</button>
       </div>
     </header>

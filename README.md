@@ -274,10 +274,33 @@ Write motorSpeed = 1500 and verify it by reading the value back.
 | 目标控制 / Target control | continue、interrupt、step、next、reset halt |
 | 串口 / Serial | 枚举端口、打开、关闭、写入、清理计数器 |
 | 离线符号 / Offline symbols | 查询离线符号加载状态和符号数据 |
+| Inspector 调试 / Inspector debug | 获取会话状态、读取源码上下文、设置源码位置、清空 timeline |
 
 会改变目标状态的工具通常要求传入 `confirm: true`。这是为了避免 Agent 无意中复位、继续运行或写坏变量。
 
 Tools that change target state usually require `confirm: true`. This prevents an agent from accidentally resetting, continuing, or writing to the target.
+
+### Agent Debug Inspector
+
+OctoLink 包含一个独立的 **Agent Debug Inspector** 窗口，用于实时查看调试会话：目标状态、断点、监视变量、源码（带当前行高亮）和 Agent 时间线（记录每次 MCP 工具调用）。
+
+OctoLink includes a separate **Agent Debug Inspector** window for real-time observation of the debug session: target state, breakpoints, watched variables, source code with current-line highlight, and an agent timeline logging every MCP tool call.
+
+- **手动打开 / Manual:** 在 Agent Bridge 侧边栏点击 **Open Inspector**。
+- **自动打开 / Auto-open:** 在 Agent Bridge 侧边栏勾选 **Auto-open Inspector on MCP start**，MCP 启动时 Inspector 会自动弹出。
+- **MCP 默认不弹 / MCP default:** MCP Server 不会自动打开 Inspector，除非你启用自动打开或手动打开。
+- **不影响主窗口 / No main window impact:** Inspector 是只读观察窗口，关闭或崩溃不影响主窗口和 MCP Server。
+
+MCP 还提供 4 个高层调试工具供 Agent 使用：
+
+Four high-level debug tools are available for agents:
+
+| 工具 / Tool | 说明 / Description |
+|---|---|
+| `debug_get_session_state` | 获取 Inspector 会话快照：目标状态、断点、变量、timeline 摘要 |
+| `debug_get_source_context` | 获取源码上下文片段，支持指定 file:line 和上下文行数 |
+| `debug_open_source_location` | 设置 Inspector 源码位置，窗口下次刷新跳到该位置 |
+| `debug_clear_session_timeline` | 清空 Inspector timeline 记录 |
 
 ## 常见问题 / Troubleshooting
 

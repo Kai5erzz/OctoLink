@@ -1,0 +1,1060 @@
+/* ── Agent Debug Inspector ───────────────────────────────────────────────── */
+
+.inspector-shell {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+/* ── Title Bar ─────────────────────────────────────────────────────────── */
+
+.inspector-titlebar {
+  height: 36px;
+  display: flex;
+  align-items: center;
+  padding: 0 6px 0 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.inspector-titlebar-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.inspector-titlebar-icon {
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  pointer-events: none;
+}
+
+.inspector-titlebar-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+.inspector-titlebar-spacer {
+  flex: 1;
+}
+
+.inspector-titlebar-controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.inspector-lang-btn,
+.inspector-theme-btn {
+  width: 28px;
+  height: 26px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.inspector-lang-btn:hover,
+.inspector-theme-btn:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.inspector-win-btn {
+  width: 32px;
+  height: 26px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.inspector-win-btn:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.inspector-win-close:hover {
+  background: var(--danger);
+  color: #fff;
+}
+
+/* ── Info Banner ──────────────────────────────────────────────────────── */
+
+.inspector-info-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  background: linear-gradient(90deg, var(--surface) 0%, var(--surface-2) 100%);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  flex-shrink: 0;
+  user-select: none;
+  min-width: 0;
+}
+
+.inspector-info-banner-title {
+  font-weight: 600;
+  color: var(--accent);
+  font-size: 12px;
+}
+
+.inspector-info-banner-sep {
+  color: var(--muted);
+  opacity: 0.4;
+}
+
+.inspector-info-banner-desc {
+  color: var(--muted);
+  font-size: 11px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inspector-info-banner-chip {
+  margin-left: auto;
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.inspector-info-banner-chip.warn {
+  background: var(--warning-bg);
+  color: var(--warning);
+}
+.inspector-info-banner-chip.error {
+  background: rgba(220, 50, 47, 0.12);
+  color: var(--danger);
+}
+
+/* ── Status Bar ────────────────────────────────────────────────────────── */
+
+.inspector-status-bar {
+  min-height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  font-size: 12px;
+  overflow-x: auto;
+  scrollbar-gutter: stable;
+}
+
+.inspector-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.inspector-status-chip.ok {
+  background: var(--success-bg);
+  color: var(--success);
+}
+.inspector-status-chip.warn {
+  background: var(--warning-bg);
+  color: var(--warning);
+}
+.inspector-status-chip.neutral {
+  background: var(--surface-2);
+  color: var(--muted);
+}
+
+.inspector-status-chip.stopped-summary {
+  background: var(--warning-bg);
+  color: var(--warning);
+  font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
+  font-size: 11px;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inspector-status-spacer {
+  flex: 1;
+  min-width: 8px;
+}
+
+.inspector-auto-refresh {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.inspector-auto-refresh input {
+  accent-color: var(--accent);
+}
+
+.inspector-interval-select {
+  font-size: 11px;
+  padding: 2px 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.inspector-last-refresh {
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* ── Body (3-column) ───────────────────────────────────────────────────── */
+
+.inspector-body {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 260px 1fr 300px;
+  gap: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* ── Left Panel ────────────────────────────────────────────────────────── */
+
+.inspector-left {
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.inspector-left-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.inspector-left-tab {
+  flex: 1;
+  height: 32px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  transition: color 0.15s, border-color 0.15s;
+}
+.inspector-left-tab:hover {
+  color: var(--text);
+  background: var(--surface-2);
+}
+.inspector-left-tab.active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+
+.inspector-left-content {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px;
+}
+
+/* ── Target Status Panel ───────────────────────────────────────────────── */
+
+.inspector-target-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* ── Stopped Banner (Target Status Panel) ──────────────────────────────── */
+
+.inspector-target-stopped-banner {
+  padding: 8px 10px;
+  margin-bottom: 6px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, var(--warning-bg), var(--surface-2));
+  border: 1px solid var(--warning);
+  border-opacity: 0.3;
+}
+
+.inspector-target-stopped-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.inspector-target-stopped-icon {
+  font-size: 14px;
+  flex-shrink: 0;
+}
+
+.inspector-target-stopped-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--warning);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.inspector-target-stopped-pos {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inspector-target-stopped-reason {
+  font-size: 10px;
+  color: var(--muted);
+  margin-top: 4px;
+  font-family: monospace;
+}
+
+.inspector-target-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 5px 6px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.inspector-target-row:hover {
+  background: var(--surface-2);
+}
+
+.inspector-target-label {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.inspector-target-value {
+  color: var(--text);
+  font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
+  font-size: 11px;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 150px;
+}
+.inspector-target-value.ok { color: var(--success); }
+.inspector-target-value.warn { color: var(--warning); }
+
+/* ── Breakpoint Panel ──────────────────────────────────────────────────── */
+
+.inspector-breakpoint-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.inspector-breakpoint-row {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 11px;
+  transition: border-color 0.15s;
+}
+.inspector-breakpoint-row:hover {
+  border-color: var(--accent);
+}
+.inspector-breakpoint-row.disabled {
+  opacity: 0.5;
+}
+
+.inspector-breakpoint-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+
+.inspector-breakpoint-id {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.inspector-breakpoint-type {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.inspector-breakpoint-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-left: auto;
+}
+.inspector-breakpoint-dot.on { background: var(--danger); }
+.inspector-breakpoint-dot.off { background: var(--muted); }
+
+.inspector-breakpoint-detail {
+  color: var(--text-soft);
+  font-family: monospace;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inspector-breakpoint-condition {
+  color: var(--warning);
+  font-size: 10px;
+  margin-top: 2px;
+}
+
+.inspector-breakpoint-meta {
+  color: var(--muted);
+  font-size: 10px;
+  margin-top: 2px;
+}
+
+/* ── Variable Watch Panel ──────────────────────────────────────────────── */
+
+.inspector-variable-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.inspector-variable-header {
+  display: flex;
+  justify-content: space-between;
+  padding: 4px 6px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.inspector-variable-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 4px 6px;
+  border-radius: 4px;
+  font-size: 12px;
+  gap: 8px;
+}
+.inspector-variable-row:hover {
+  background: var(--surface-2);
+}
+.inspector-variable-row.error {
+  color: var(--danger);
+}
+
+.inspector-variable-expr {
+  font-family: monospace;
+  font-size: 11px;
+  color: var(--text-soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.inspector-variable-value {
+  font-family: monospace;
+  font-size: 11px;
+  color: var(--text);
+  text-align: right;
+  flex-shrink: 0;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── Center: Code Panel ────────────────────────────────────────────────── */
+
+.inspector-center {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.inspector-code-panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.inspector-code-header {
+  height: 32px;
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.inspector-code-file {
+  color: var(--text);
+  font-family: monospace;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inspector-code-line {
+  color: var(--accent);
+  font-family: monospace;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.inspector-code-body {
+  flex: 1;
+  overflow: auto;
+  padding: 12px;
+}
+
+.inspector-code-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.inspector-code-placeholder-icon {
+  font-size: 48px;
+  opacity: 0.3;
+  line-height: 1;
+}
+
+.inspector-code-placeholder-hint {
+  font-size: 11px;
+  color: var(--muted);
+  opacity: 0.7;
+}
+
+.inspector-code-pre {
+  margin: 0;
+  font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--text-soft);
+  tab-size: 4;
+}
+
+/* ── Source Root Input Bar ─────────────────────────────────────────────── */
+
+.inspector-source-root-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.inspector-source-root-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.inspector-source-root-input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 6px;
+  font-size: 11px;
+  font-family: monospace;
+  background: var(--bg);
+  color: var(--text);
+  outline: none;
+  transition: border-color 0.15s;
+}
+.inspector-source-root-input:focus {
+  border-color: var(--accent);
+}
+.inspector-source-root-input::placeholder {
+  color: var(--muted);
+  opacity: 0.6;
+}
+
+.inspector-source-root-clear {
+  flex-shrink: 0;
+  height: 24px;
+  padding: 0 8px;
+  font-size: 10px;
+  opacity: 0.7;
+  transition: opacity 0.15s;
+}
+.inspector-source-root-clear:hover {
+  opacity: 1;
+}
+
+/* ── Code Content (line numbers + source) ─────────────────────────────── */
+
+.inspector-code-content {
+  font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
+  font-size: 12px;
+  line-height: 1.7;
+  tab-size: 4;
+}
+
+.inspector-code-row {
+  display: flex;
+  min-height: 1.7em;
+  transition: background 0.1s;
+}
+.inspector-code-row:hover {
+  background: var(--surface-2);
+}
+
+.inspector-code-row.current-line {
+  background: var(--accent-bg);
+  border-left: 3px solid var(--accent);
+}
+.inspector-code-row.current-line:hover {
+  background: var(--accent-bg);
+}
+
+.inspector-code-row.breakpoint-line {
+  background: rgba(220, 50, 47, 0.08);
+}
+
+/* Current-line takes visual priority when a line is both current and breakpoint */
+.inspector-code-row.current-line.breakpoint-line {
+  background: var(--accent-bg);
+  border-left: 3px solid var(--accent);
+}
+
+.inspector-code-gutter {
+  display: flex;
+  align-items: center;
+  width: 56px;
+  min-width: 56px;
+  padding: 0 8px 0 4px;
+  text-align: right;
+  user-select: none;
+  flex-shrink: 0;
+  position: relative;
+}
+
+.inspector-code-line-num {
+  width: 100%;
+  text-align: right;
+  color: var(--muted);
+  opacity: 0.6;
+  font-size: 11px;
+}
+.inspector-code-row.current-line .inspector-code-line-num {
+  color: var(--accent);
+  opacity: 1;
+  font-weight: 600;
+}
+
+.inspector-code-bp-dot {
+  position: absolute;
+  left: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--danger);
+  flex-shrink: 0;
+}
+
+.inspector-code-text {
+  flex: 1;
+  min-width: 0;
+  white-space: pre;
+  color: var(--text-soft);
+  padding-right: 16px;
+  overflow-x: auto;
+}
+
+.inspector-code-loading {
+  font-size: 10px;
+  color: var(--muted);
+  margin-left: 8px;
+}
+
+/* ── Right: Timeline Panel ─────────────────────────────────────────────── */
+
+.inspector-right {
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--border);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.inspector-timeline-panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.inspector-timeline-header {
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.inspector-timeline-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.inspector-timeline-filter {
+  font-size: 11px;
+  padding: 2px 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.inspector-timeline-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.inspector-timeline-clear-btn {
+  font-size: 13px;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--text-muted);
+  cursor: pointer;
+  line-height: 1;
+  transition: background 0.15s, color 0.15s;
+}
+
+.inspector-timeline-clear-btn:hover {
+  background: var(--danger);
+  color: #fff;
+}
+
+.inspector-timeline-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 6px 8px;
+}
+
+.inspector-timeline-event {
+  display: flex;
+  gap: 8px;
+  padding: 6px 0;
+  font-size: 12px;
+}
+
+.inspector-timeline-event-left {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 20px;
+  flex-shrink: 0;
+}
+
+.inspector-timeline-event-icon {
+  font-size: 14px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.inspector-timeline-event-line {
+  flex: 1;
+  width: 1px;
+  background: var(--border);
+  margin-top: 4px;
+}
+
+.inspector-timeline-event-content {
+  flex: 1;
+  min-width: 0;
+}
+
+.inspector-timeline-event-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.inspector-timeline-event-title {
+  font-weight: 500;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.inspector-timeline-event-tool {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-family: monospace;
+}
+
+.inspector-timeline-event-status {
+  font-size: 11px;
+  font-weight: 600;
+}
+.inspector-timeline-event-status.ok { color: var(--success); }
+.inspector-timeline-event-status.fail { color: var(--danger); }
+
+.inspector-timeline-event-detail {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 2px;
+  word-break: break-all;
+}
+
+.inspector-timeline-event-time {
+  font-size: 10px;
+  color: var(--muted);
+  opacity: 0.7;
+  margin-top: 2px;
+}
+
+/* ── Empty Panel ───────────────────────────────────────────────────────── */
+
+.inspector-empty-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 120px;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.inspector-empty-icon {
+  font-size: 24px;
+  opacity: 0.4;
+}
+
+/* ── Shared btn-sm (if not loaded from main app) ───────────────────────── */
+
+.btn-sm {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+.btn-accent {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+}
+.btn-accent:hover { background: var(--accent-hover); }
+.btn-secondary {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.btn-secondary:hover {
+  background: var(--surface-3);
+  border-color: var(--border-strong);
+}
+
+/* ── Search Bar (Code Panel Header) ──────────────────────────────────── */
+
+.inspector-code-header-spacer {
+  flex: 1;
+}
+
+.inspector-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.inspector-search-input {
+  width: 140px;
+  height: 22px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 6px;
+  font-size: 11px;
+  font-family: monospace;
+  background: var(--bg);
+  color: var(--text);
+  outline: none;
+  transition: border-color 0.15s, width 0.15s;
+}
+.inspector-search-input:focus {
+  border-color: var(--accent);
+  width: 180px;
+}
+.inspector-search-input::placeholder {
+  color: var(--muted);
+  opacity: 0.6;
+}
+
+.inspector-search-count {
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+  min-width: 32px;
+  text-align: center;
+}
+
+/* ── Search Match Highlights ─────────────────────────────────────────── */
+
+.inspector-search-match {
+  background: rgba(255, 200, 0, 0.3);
+  border-radius: 2px;
+  padding: 0 1px;
+}
+.inspector-search-match.current {
+  background: rgba(255, 150, 0, 0.5);
+  outline: 1px solid rgba(255, 150, 0, 0.7);
+}
+
+.inspector-code-row.search-match-line {
+  background: rgba(255, 200, 0, 0.06);
+}
+.inspector-code-row.search-current-line {
+  background: rgba(255, 150, 0, 0.12);
+  border-left: 3px solid rgba(255, 150, 0, 0.6);
+}
+.inspector-code-row.search-current-line:hover {
+  background: rgba(255, 150, 0, 0.12);
+}
+
+/* ── Variable Copy Buttons ───────────────────────────────────────────── */
+
+.inspector-variable-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.inspector-variable-row:hover .inspector-variable-actions {
+  opacity: 1;
+}
+
+.inspector-copy-btn {
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  transition: background 0.15s, color 0.15s;
+}
+.inspector-copy-btn:hover {
+  background: var(--surface-2);
+  color: var(--accent);
+}
+
+/* ── Timeline Event Clickable + Location ─────────────────────────────── */
+
+.inspector-timeline-event.clickable {
+  cursor: pointer;
+  border-radius: 6px;
+  padding: 6px 4px;
+  margin: 0 -4px;
+  transition: background 0.15s;
+}
+.inspector-timeline-event.clickable:hover {
+  background: var(--accent-bg);
+}
+
+.inspector-timeline-event-location {
+  font-size: 10px;
+  color: var(--accent);
+  font-family: monospace;
+  margin-top: 2px;
+  opacity: 0.8;
+}
+
+/* ── Breakpoint Hit Event (distinct but not overwhelming) ──────────────── */
+
+.inspector-timeline-event.breakpoint-hit {
+  padding: 8px 6px;
+  margin: 2px -4px;
+  border-radius: 8px;
+  background: rgba(220, 50, 47, 0.06);
+  border-left: 3px solid var(--danger);
+}
+
+.inspector-timeline-event.breakpoint-hit:hover {
+  background: rgba(220, 50, 47, 0.12);
+}
+
+.inspector-timeline-event.breakpoint-hit .inspector-timeline-event-title {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.inspector-timeline-event.breakpoint-hit .inspector-timeline-event-icon {
+  font-size: 16px;
+}

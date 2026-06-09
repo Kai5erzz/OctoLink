@@ -66,6 +66,7 @@ State-changing operations require `"confirm": true` in the arguments. Without it
 | `target_step`, `target_next` | **Yes** |
 | `target_reset_halt`, `target_reset_run` | **Yes** |
 | `serial_open`, `serial_close`, `serial_write`, `serial_clear_counters` | **Yes** |
+| `debug_get_session_state`, `debug_get_source_context`, `debug_open_source_location`, `debug_clear_session_timeline` | No |
 
 Always inform the user what will happen before calling a confirm-required tool.
 
@@ -329,6 +330,183 @@ Args: { "expression": "motorSpeed", "value": "2000", "confirm": true }
 Tool: target_continue
 Args: { "confirm": true }
 ```
+
+---
+
+## Agent Debug Inspector
+
+OctoLink includes a separate **Agent Debug Inspector** window that provides a real-time view of the debug session: target state, breakpoints, watched variables, source code with current-line highlight, and an agent timeline showing every MCP tool call.
+
+### Opening the Inspector
+
+- **Manual:** In the Agent Bridge side panel, click **Open Inspector**.
+- **Auto-open:** Toggle **Auto-open Inspector on MCP start** in the Agent Bridge side panel. When enabled, the Inspector window opens automatically whenever the MCP server starts.
+- **MCP default:** The MCP server does **not** auto-open the Inspector. It runs headless unless you enable the toggle or open it manually.
+
+### Inspector Panels
+
+| Panel | Shows |
+|-------|-------|
+| **Target Status** | GDB connection, target running/stopped, PC, current function, file:line, stop reason |
+| **Breakpoints** | All breakpoints with ID, type, enabled/disabled, location, condition, hit count |
+| **Variables** | Watched variable expressions, last read values, errors |
+| **Source Code** | Read-only source viewer with line numbers, current-line highlight, breakpoint markers, and search |
+| **Agent Timeline** | Chronological log of every MCP tool call, target event, and breakpoint hit with success/fail indicators |
+
+### Inspector Does NOT Affect the Main Window
+
+The Inspector is a **read-only observation window**. It does not interfere with the main OctoLink workspace, TopBar, file operations, or window controls. If the Inspector window becomes unresponsive or shows an error, simply close it — the main window and MCP server continue working normally.
+
+### Source Root for Path Mapping
+
+The Inspector resolves source file paths relative to a **source root** directory. If source files are not found, set the source root in the Inspector's code panel header to the root of your firmware project's source tree (e.g., `C:\Projects\my-firmware`).
+
+### Debug Inspector MCP Tools
+
+Four high-level MCP tools are available for agent-driven debugging with the Inspector:
+
+| Tool | Confirm | Description |
+|------|:-------:|-------------|
+| `debug_get_session_state` | No | Returns a snapshot of the Inspector state: target status, breakpoints, recent variables, timeline summary (last 20 events), current source location, and **recommendations** for next action. |
+| `debug_get_source_context` | No | Returns a source code snippet around a given file:line. If file/line are omitted, uses the Inspector's current execution position. Supports `contextLines` (default 20, max 100) and `sourceRoot` for path resolution. |
+| `debug_open_source_location` | No | Sets the Inspector's current source location (file + line). The Inspector window will jump to this position on next refresh. Records a timeline event. |
+| `debug_clear_session_timeline` | No | Clears the Inspector timeline log. Does not affect breakpoints or variable cache. |
+
+### Recommended Agent Debug Flow
+
+When debugging with the Inspector, follow this sequence:
+
+```
+# 1. Get overall session state
+Tool: debug_get_session_state
+
+# 2. Set breakpoints or control execution
+Tool: gdb_set_breakpoint    (confirm: true)
+Tool: target_continue        (confirm: true)
+
+# 3. After breakpoint hit, read source context
+Tool: debug_get_source_context
+Args: { "file": "main.c", "line": 42 }
+
+# 4. Read variables at the breakpoint
+Tool: gdb_evaluate_expressions
+Args: { "expressions": ["localVar", "ptr->field"] }
+
+# 5. Optionally navigate the Inspector to a different location
+Tool: debug_open_source_location
+Args: { "file": "drivers/sensor.c", "line": 128 }
+
+# 6. Summarize findings and continue or resume
+Tool: target_continue        (confirm: true)
+```
+
+**Key points:**
+- `debug_get_session_state` is the recommended first call — it gives you target state, breakpoints, recent timeline, and **recommendations** in one shot.
+- To read variables at runtime, the target must be halted. Use `target_interrupt` or let a breakpoint hit first. If the target is running, `gdb_read_expressions_safe` will auto-halt for you.
+- `debug_get_source_context` uses the same path resolution as the Inspector's source root setting.
+- `debug_open_source_location` only changes the Inspector's view — it does not affect target execution.
+
+---
+
+## Response Field Reference
+
+### `debug_get_session_state` → `recommendations`
+
+The `recommendations` field is a compact object designed for agents to quickly decide the next action without parsing the full snapshot:
+
+```json
+{
+  "recommendations": {
+    "mcpReady": true,
+    "gdbRunning": true,
+    "targetState": "stopped",
+    "currentLocation": "stopped · main:42",
+    "recentErrors": [
+      { "toolName": "gdb_evaluate_expression", "summary": "FAIL gdb_evaluate_expression foo: ..." }
+    ],
+    "recommendedAction": "Target is stopped. Read variables at current location or step through code.",
+    "recommendedTool": "gdb_evaluate_expressions",
+    "recommendedArgs": { "expressions": ["<your_variable>"] }
+  }
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `mcpReady` | bool | `true` if GDB is running AND connected to target |
+| `gdbRunning` | bool | Whether GDB process is alive |
+| `targetState` | string | `"stopped"`, `"running"`, or `"unknown"` |
+| `currentLocation` | string | Human-readable position summary |
+| `recentErrors` | array | Last 5 failed timeline events (toolName + summary) |
+| `recommendedAction` | string | Human-readable suggestion for the next step |
+| `recommendedTool` | string | The tool name to call next |
+| `recommendedArgs` | object | Suggested arguments for the recommended tool |
+
+**Agent workflow:** Call `debug_get_session_state`, read `recommendations.recommendedTool` and `recommendations.recommendedAction` to decide what to do next. If `mcpReady` is `false`, check subsystem status first.
+
+### `debug_get_source_context` metadata fields
+
+In addition to the legacy fields (`file`, `line`, `startLine`, `endLine`, `totalLines`, `contextLines`, `truncated`, `snippet`), the response includes:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `requestedFile` | string? | The `file` argument you passed (null if omitted) |
+| `requestedLine` | int? | The `line` argument you passed (null if omitted) |
+| `resolvedPath` | string | The resolved absolute path after normalization and source-root lookup |
+| `lineCount` | int | Number of lines in the returned snippet |
+
+Use `requestedFile`/`requestedLine` to confirm which query was served, and `resolvedPath` to reference the file in subsequent calls (e.g., `debug_open_source_location`).
+
+### Timeline event format
+
+Timeline events in `recentTimeline` have a consistent format:
+
+```json
+{
+  "id": 42,
+  "eventType": "expression_eval",
+  "toolName": "gdb_evaluate_expression",
+  "summary": "FAIL gdb_evaluate_expression myVar: target not halted",
+  "success": false
+}
+```
+
+**Error events** always include the tool name and a brief error in the `summary` field:
+- `"FAIL gdb_set_breakpoint @ main.c:42: location not found"`
+- `"FAIL gdb_evaluate_expression foo: GDB is not running"`
+- `"FAIL write_gdb_variable x: target not halted"`
+- `"FAIL memory_read @ 0x4000: ..."`
+- `"FAIL gdb_send_mi_command: ..."`
+- `"FAIL gdb_delete_breakpoint #3: ..."`
+
+**Success events** have short descriptive summaries:
+- `"Set breakpoint @ main.c:42"`
+- `"Eval: myVar"` (with detail `"= 42"`)
+- `"Write: x = 10"`
+- `"Memory read @ 0x4000"`
+- `"MI: -data-evaluate-expression ..."`
+
+---
+
+## FAQ: Inspector and Debug Tools
+
+**Q: Does the Inspector window affect the main OctoLink window?**
+A: No. The Inspector is a separate, read-only window. Closing or resizing it has no effect on the main workspace, TopBar, file operations, or window controls.
+
+**Q: The Inspector window is blank or unresponsive. What do I do?**
+A: Close it and reopen from the Agent Bridge side panel. The MCP server and main window are unaffected.
+
+**Q: Source files show "not found" in the Inspector.**
+A: Set the **source root** in the Inspector's code panel header to your firmware project's root directory. The Inspector resolves relative paths from the ELF's compilation directory against this root.
+
+**Q: I can't read variables — the target is running.**
+A: Use `target_interrupt` (no confirm needed) to halt the target first. Or use `gdb_read_expressions_safe` with `haltIfRunning: true` — it will halt, read, and optionally resume automatically.
+
+**Q: `debug_get_session_state` shows no breakpoints or variables.**
+A: The Inspector only tracks breakpoints and variables set through MCP tools during the current session. Breakpoints set from the main OctoLink GUI are shown if they appear in GDB's breakpoint list (`gdb_list_breakpoints`).
+
+**Q: How do I clear the timeline?**
+A: Call `debug_clear_session_timeline`. This only clears the Inspector's event log — breakpoints and variable cache are preserved.
 
 ---
 

@@ -164,5 +164,12 @@ fn handle_tools_call(request: &super::protocol::JsonRpcRequest, app: &AppHandle)
 
     let arguments = params.get("arguments");
     let result = tools::call_tool(name, app, arguments);
+
+    // Record the tool call in the Debug Inspector timeline (best-effort, never fails)
+    let result_json = serde_json::to_string(&result).unwrap_or_default();
+    let success = !result_json.contains("\"isError\":true");
+    let args_value = arguments.cloned().unwrap_or_else(|| json!({}));
+    crate::commands::inspector::record_mcp_tool_event(app, name, &args_value, &result_json, success);
+
     JsonRpcResponse::success(request.id.clone(), json!(result))
 }

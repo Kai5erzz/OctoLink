@@ -15,7 +15,8 @@ use crate::gdb::process::get_gdb_status_from_state;
 use crate::gdb::target::{continue_target_inner, interrupt_target_inner};
 use crate::serial::port::make_serial_status;
 use crate::state::{
-    GdbProcessState, OfflineSymbolIndexerState, OpenOcdProcessState, SerialPortState,
+    DebugInspectorState, GdbProcessState, OfflineSymbolIndexerState, OpenOcdProcessState,
+    SerialPortState,
 };
 use crate::types::{
     EvaluateExpressionResult, GdbCommandResult, GdbReadSafeResult, ReadMemoryBytesResult,
@@ -561,6 +562,73 @@ pub fn tool_definitions() -> Vec<Tool> {
                     }
                 },
                 "required": ["confirm"]
+            }),
+        },
+        // ── Debug Inspector high-level tools ─────────────────────────────
+        Tool {
+            name: "debug_get_session_state".to_string(),
+            description: "Returns a snapshot of the Debug Inspector session: target running/stopped status, breakpoint list, recent watched variables, timeline summary (last 20 events), and current source location. Recommended as the first call to understand the current debug context. Read-only, no confirm required. / 返回 Debug Inspector 当前会话状态快照：目标运行状态、断点列表、最近变量、timeline 摘要（最近 20 条）、当前源码位置。推荐作为调试的第一个调用。只读，不需要 confirm。"
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "required": []
+            }),
+        },
+        Tool {
+            name: "debug_clear_session_timeline".to_string(),
+            description: "Clears the Debug Inspector timeline log. Does not affect breakpoints or watched variable cache. Read-only, no confirm required. / 清空 Debug Inspector 的 timeline 记录，不影响断点和变量缓存。只读，不需要 confirm。"
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "required": []
+            }),
+        },
+        Tool {
+            name: "debug_get_source_context".to_string(),
+            description: "Returns a source code snippet around a given file:line. If file/line are omitted, uses the Inspector's current execution position. Supports contextLines (default 20, max 100) and sourceRoot for path resolution. Content is capped at 64KB. Read-only, no confirm required. / 获取源码上下文片段。file/line 可选，不传则使用 Inspector 当前执行位置。支持 contextLines（默认 20，最大 100）和 sourceRoot 路径解析。内容上限 64KB。只读，不需要 confirm。"
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "file": {
+                        "type": "string",
+                        "description": "Source file path. If omitted, uses the Inspector's current execution position file. / 源码文件路径（可选），不传则使用 Inspector 当前执行位置的 file。"
+                    },
+                    "line": {
+                        "type": "integer",
+                        "description": "Target line number. If omitted, uses the Inspector's current execution position line. / 目标行号（可选），不传则使用 Inspector 当前执行位置的 line。"
+                    },
+                    "sourceRoot": {
+                        "type": "string",
+                        "description": "Source root directory for path resolution. If omitted, uses the Inspector's configured source root. / 源码根目录，用于路径解析。不传则使用 Inspector 已配置的 source root。"
+                    },
+                    "contextLines": {
+                        "type": "integer",
+                        "description": "Number of context lines above and below the target line. Default 20, max 100. / 目标行上下的上下文行数，默认 20，最大 100。"
+                    }
+                },
+                "required": []
+            }),
+        },
+        Tool {
+            name: "debug_open_source_location".to_string(),
+            description: "Sets the Inspector's current source location (file + line). The Inspector window will jump to this position on next refresh and a timeline event is recorded. Does not affect target execution. Read-only, no confirm required. / 设置 Inspector 当前源码位置（file + line），Inspector 窗口下次刷新跳到该位置并记录 timeline 事件。不影响目标执行。只读，不需要 confirm。"
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "file": {
+                        "type": "string",
+                        "description": "Source file path. / 源码文件路径。"
+                    },
+                    "line": {
+                        "type": "integer",
+                        "description": "Line number. / 行号。"
+                    }
+                },
+                "required": ["file", "line"]
             }),
         },
     ]
@@ -1950,8 +2018,351 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }
         }
 
+        // ── debug_get_session_state ────────────────────────────────────
+        "debug_get_session_state" => {
+            let inspector = app.state::<DebugInspectorState>();
+            // Sync target summary first (best-effort)
+            crate::commands::inspector::sync_frame_after_control(app);
+            let snapshot = inspector.snapshot();
+            // Build a compact summary for the agent
+            let timeline_summary: Vec<Value> = snapshot
+                .timeline
+                .iter()
+                .rev()
+                .take(20)
+                .map(|e| {
+                    json!({
+                        "id": e.id,
+                        "eventType": e.event_type,
+                        "toolName": e.tool_name,
+                        "summary": e.summary,
+                        "success": e.success,
+                        "file": e.file,
+                        "line": e.line,
+                    })
+                })
+                .collect();
+
+            // Build a human-readable position summary for the agent
+            let position_summary = if !snapshot.target.gdb_running {
+                "GDB 未连接".to_string()
+            } else if snapshot.target.target_state == "running" {
+                "目标运行中".to_string()
+            } else {
+                let func_part = snapshot.target.current_function.as_deref().unwrap_or("");
+                let file_part = snapshot.target.current_file.as_deref()
+                    .and_then(|f| f.rsplit('/').next())
+                    .unwrap_or("");
+                let line_part = snapshot.target.current_line
+                    .map(|l| format!(":{}", l))
+                    .unwrap_or_default();
+                let pc_part = snapshot.target.pc.as_deref()
+                    .map(|p| format!(" ({})", p))
+                    .unwrap_or_default();
+                if !func_part.is_empty() {
+                    format!("stopped · {}{}", func_part, line_part)
+                } else if !file_part.is_empty() {
+                    format!("stopped · {}{}", file_part, line_part)
+                } else {
+                    format!("stopped{}", pc_part)
+                }
+            };
+
+            // Build recommendations for agent quick-decision
+            let recommendations = build_recommendations(&snapshot, &position_summary);
+
+            let result = json!({
+                "target": {
+                    "gdbRunning": snapshot.target.gdb_running,
+                    "targetState": snapshot.target.target_state,
+                    "connected": snapshot.target.connected,
+                    "pc": snapshot.target.pc,
+                    "currentFunction": snapshot.target.current_function,
+                    "currentFile": snapshot.target.current_file,
+                    "currentLine": snapshot.target.current_line,
+                    "stopReason": snapshot.target.stop_reason,
+                    "elfPath": snapshot.target.elf_path,
+                    "positionSummary": position_summary,
+                },
+                "breakpointCount": snapshot.breakpoints.len(),
+                "breakpoints": snapshot.breakpoints,
+                "variableCount": snapshot.variables.len(),
+                "variables": snapshot.variables,
+                "timelineEventCount": snapshot.timeline.len(),
+                "recentTimeline": timeline_summary,
+                "currentSourceLocation": snapshot.current_source_location,
+                "generatedAtMs": snapshot.generated_at_ms,
+                "recommendations": recommendations,
+            });
+            match serde_json::to_string_pretty(&result) {
+                Ok(json) => ToolResult::text(json),
+                Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+            }
+        }
+
+        // ── debug_clear_session_timeline ───────────────────────────────
+        "debug_clear_session_timeline" => {
+            // Actual clear happens in update_side_state via record_mcp_tool_event.
+            // Here we just confirm success.
+            let result = json!({
+                "success": true,
+                "message": "Inspector timeline cleared"
+            });
+            match serde_json::to_string_pretty(&result) {
+                Ok(json) => ToolResult::text(json),
+                Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+            }
+        }
+
+        // ── debug_get_source_context ──────────────────────────────────
+        "debug_get_source_context" => {
+            const MAX_CONTEXT_LINES: usize = 100;
+            const DEFAULT_CONTEXT_LINES: usize = 20;
+            const MAX_CONTENT_BYTES: usize = 64 * 1024; // 64KB limit
+
+            let inspector = app.state::<DebugInspectorState>();
+            let context_lines = args
+                .get("contextLines")
+                .and_then(|v| v.as_u64())
+                .map(|n| n.min(MAX_CONTEXT_LINES as u64) as usize)
+                .unwrap_or(DEFAULT_CONTEXT_LINES);
+
+            // Resolve file and line: from args or from current source location
+            let file_arg = args.get("file").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let line_arg = args.get("line").and_then(|v| v.as_u64()).map(|n| n as u32);
+
+            // Save original arg values for metadata (before they are consumed by the match)
+            let file_arg_value: Option<String> = file_arg.clone();
+            let line_arg_value: Option<u64> = args.get("line").and_then(|v| v.as_u64());
+            let source_root = args.get("sourceRoot").and_then(|v| v.as_str()).map(|s| s.to_string());
+
+            let (file, line) = match (file_arg, line_arg) {
+                (Some(f), Some(l)) => (f, l),
+                (Some(f), None) => {
+                    // Use current line if available
+                    let loc = inspector.current_source_location.lock().unwrap_or_else(|e| e.into_inner());
+                    let l = loc.as_ref().filter(|l| l.file == f).map(|l| l.line).unwrap_or(1);
+                    (f, l)
+                }
+                (None, Some(l)) => {
+                    let loc = inspector.current_source_location.lock().unwrap_or_else(|e| e.into_inner());
+                    match loc.as_ref() {
+                        Some(loc) => (loc.file.clone(), l),
+                        None => return ToolResult::error("No file specified and no current source location set".to_string()),
+                    }
+                }
+                (None, None) => {
+                    let loc = inspector.current_source_location.lock().unwrap_or_else(|e| e.into_inner());
+                    match loc.as_ref() {
+                        Some(loc) => (loc.file.clone(), loc.line),
+                        None => {
+                            // Fall back to target summary
+                            let ts = inspector.target_summary.lock().unwrap_or_else(|e| e.into_inner());
+                            match (&ts.current_file, ts.current_line) {
+                                (Some(f), Some(l)) => (f.clone(), l),
+                                _ => return ToolResult::error("No file/line specified and no current execution position available".to_string()),
+                            }
+                        }
+                    }
+                }
+            };
+
+            if file.is_empty() {
+                return ToolResult::error("File path is empty".to_string());
+            }
+
+            // Reuse the existing path resolution from get_agent_debug_source
+            let source_result = crate::commands::inspector::get_agent_debug_source(
+                file.clone(),
+                source_root,
+            );
+
+            if !source_result.exists || source_result.content.is_none() {
+                let err_msg = source_result.error.unwrap_or_else(|| "File not found".to_string());
+                let result = json!({
+                    "file": file,
+                    "line": line,
+                    "exists": false,
+                    "error": err_msg,
+                });
+                return match serde_json::to_string_pretty(&result) {
+                    Ok(json) => ToolResult::text(json),
+                    Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+                };
+            }
+
+            let content = source_result.content.unwrap();
+            let all_lines: Vec<&str> = content.lines().collect();
+            let total_lines = all_lines.len();
+
+            // Calculate line range (1-based line numbers)
+            let target_line = (line as usize).max(1).min(total_lines.max(1));
+            let half_ctx = context_lines / 2;
+            let start_line = if target_line > half_ctx { target_line - half_ctx } else { 1 };
+            let end_line = (start_line + context_lines - 1).min(total_lines);
+
+            // Extract the snippet
+            let snippet: String = all_lines
+                .get((start_line - 1)..end_line)
+                .map(|lines| lines.join("\n"))
+                .unwrap_or_default();
+
+            // Truncate if too large
+            let (truncated, snippet) = if snippet.len() > MAX_CONTENT_BYTES {
+                let truncated_bytes: Vec<u8> = snippet.bytes().take(MAX_CONTENT_BYTES).collect();
+                let truncated_str = String::from_utf8_lossy(&truncated_bytes).to_string();
+                (true, format!("{}...\n[truncated, {} bytes total]", truncated_str, snippet.len()))
+            } else {
+                (false, snippet)
+            };
+
+            // Calculate snippet line count
+            let snippet_line_count = snippet.lines().count();
+
+            let result = json!({
+                // Legacy fields (backward compatible)
+                "file": source_result.normalized_path,
+                "line": line,
+                "startLine": start_line,
+                "endLine": end_line,
+                "totalLines": total_lines,
+                "contextLines": context_lines,
+                "truncated": truncated,
+                "snippet": snippet,
+                // New metadata fields for agent clarity
+                "requestedFile": file_arg_value,
+                "requestedLine": line_arg_value,
+                "resolvedPath": source_result.normalized_path,
+                "lineCount": snippet_line_count,
+            });
+            match serde_json::to_string_pretty(&result) {
+                Ok(json) => ToolResult::text(json),
+                Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+            }
+        }
+
+        // ── debug_open_source_location ─────────────────────────────────
+        "debug_open_source_location" => {
+            let file = match extract_string_arg(args, "file") {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            let line = match args.get("line").and_then(|v| v.as_u64()) {
+                Some(l) if l > 0 => l as u32,
+                _ => return ToolResult::error("Missing or invalid 'line' (must be > 0)".to_string()),
+            };
+            if file.is_empty() {
+                return ToolResult::error("'file' is empty".to_string());
+            }
+
+            // Update source location (actual update happens in update_side_state after this returns)
+            let inspector = app.state::<DebugInspectorState>();
+            inspector.update_source_location(&file, line, None, None);
+
+            // Best-effort: focus the inspector window if it is already open.
+            // Does NOT auto-create the window — user must open it manually from the menu.
+            {
+                use tauri::Manager;
+                if let Some(win) = app.get_webview_window("inspector") {
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+            }
+
+            let result = json!({
+                "success": true,
+                "file": file,
+                "line": line,
+                "message": format!("Source location updated to {}:{}", file, line),
+            });
+            match serde_json::to_string_pretty(&result) {
+                Ok(json) => ToolResult::text(json),
+                Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+            }
+        }
+
         _ => ToolResult::error(format!("Unknown tool: {}", name)),
     }
+}
+
+// ── Recommendations builder ───────────────────────────────────────────────
+
+/// Build a compact recommendations object for the agent to quickly decide the next action.
+fn build_recommendations(
+    snapshot: &crate::state::DebugInspectorStateSnapshot,
+    position_summary: &str,
+) -> Value {
+    let gdb_running = snapshot.target.gdb_running;
+    let target_state = snapshot.target.target_state.as_str();
+    let connected = snapshot.target.connected;
+
+    // Collect recent errors (last 5 failed timeline events)
+    let recent_errors: Vec<Value> = snapshot
+        .timeline
+        .iter()
+        .rev()
+        .filter(|e| !e.success)
+        .take(5)
+        .map(|e| {
+            json!({
+                "toolName": e.tool_name,
+                "summary": e.summary,
+            })
+        })
+        .collect();
+
+    // Build recommended next action based on state
+    let (recommended_action, recommended_tool, recommended_args) = if !gdb_running {
+        (
+            "GDB is not running. Start GDB from OctoLink before using debug tools.",
+            "get_gdb_status",
+            json!({}),
+        )
+    } else if !connected {
+        (
+            "GDB is running but not connected to target. Check OpenOCD and GDB connection.",
+            "get_openocd_status",
+            json!({}),
+        )
+    } else if target_state == "running" {
+        (
+            "Target is running. Use target_interrupt to halt, then inspect variables or source.",
+            "target_interrupt",
+            json!({}),
+        )
+    } else if target_state == "stopped" {
+        // Target is halted — suggest inspection
+        if snapshot.current_source_location.is_some() {
+            (
+                "Target is stopped. Read variables at current location or step through code.",
+                "gdb_evaluate_expressions",
+                json!({ "expressions": ["<your_variable>"] }),
+            )
+        } else {
+            (
+                "Target is stopped. Get source context or read variables.",
+                "debug_get_source_context",
+                json!({}),
+            )
+        }
+    } else {
+        (
+            "Check GDB and OpenOCD status to understand the current state.",
+            "get_debug_context",
+            json!({}),
+        )
+    };
+
+    json!({
+        "mcpReady": gdb_running && connected,
+        "gdbRunning": gdb_running,
+        "targetState": target_state,
+        "currentLocation": position_summary,
+        "recentErrors": recent_errors,
+        "recommendedAction": recommended_action,
+        "recommendedTool": recommended_tool,
+        "recommendedArgs": recommended_args,
+    })
 }
 
 // ── Private helpers (copied from commands/memory.rs) ───────────────────────
@@ -2076,5 +2487,138 @@ mod tests {
     #[test]
     fn is_valid_breakpoint_id_rejects_alpha() {
         assert!(!is_valid_breakpoint_id("abc"));
+    }
+
+    // ── build_recommendations ──────────────────────────────────────────
+
+    use crate::state::{
+        DebugInspectorStateSnapshot, InspectorSourceLocation,
+        InspectorTargetSummary, InspectorTimelineEntry,
+    };
+
+    fn make_snapshot(
+        gdb_running: bool,
+        target_state: &str,
+        connected: bool,
+        has_source_location: bool,
+        recent_errors: Vec<(String, String)>,
+    ) -> DebugInspectorStateSnapshot {
+        let timeline: Vec<InspectorTimelineEntry> = recent_errors
+            .into_iter()
+            .enumerate()
+            .map(|(i, (tool, summary))| InspectorTimelineEntry {
+                id: i as u64,
+                timestamp_ms: 1000 + i as u128,
+                event_type: "mcp_tool_call".to_string(),
+                tool_name: tool,
+                summary,
+                detail: None,
+                success: false,
+                file: None,
+                line: None,
+            })
+            .collect();
+
+        DebugInspectorStateSnapshot {
+            target: InspectorTargetSummary {
+                gdb_running,
+                target_state: target_state.to_string(),
+                connected,
+                pc: Some("0x08001000".to_string()),
+                current_function: Some("main".to_string()),
+                current_file: Some("main.c".to_string()),
+                current_line: Some(42),
+                stop_reason: Some("breakpoint-hit".to_string()),
+                elf_path: Some("/path/to/elf".to_string()),
+            },
+            breakpoints: Vec::new(),
+            variables: Vec::new(),
+            timeline,
+            current_source_location: if has_source_location {
+                Some(InspectorSourceLocation {
+                    file: "main.c".to_string(),
+                    line: 42,
+                    function: Some("main".to_string()),
+                    pc: Some("0x08001000".to_string()),
+                    updated_at_ms: 1000,
+                })
+            } else {
+                None
+            },
+            generated_at_ms: 2000,
+        }
+    }
+
+    #[test]
+    fn recommendations_gdb_not_running() {
+        let snapshot = make_snapshot(false, "unknown", false, false, vec![]);
+        let rec = build_recommendations(&snapshot, "GDB 未连接");
+        assert_eq!(rec["mcpReady"], false);
+        assert_eq!(rec["gdbRunning"], false);
+        assert_eq!(rec["recommendedTool"], "get_gdb_status");
+        assert!(rec["recommendedAction"].as_str().unwrap().contains("not running"));
+    }
+
+    #[test]
+    fn recommendations_not_connected() {
+        let snapshot = make_snapshot(true, "unknown", false, false, vec![]);
+        let rec = build_recommendations(&snapshot, "stopped");
+        assert_eq!(rec["mcpReady"], false);
+        assert_eq!(rec["gdbRunning"], true);
+        assert_eq!(rec["recommendedTool"], "get_openocd_status");
+        assert!(rec["recommendedAction"].as_str().unwrap().contains("not connected"));
+    }
+
+    #[test]
+    fn recommendations_target_running() {
+        let snapshot = make_snapshot(true, "running", true, false, vec![]);
+        let rec = build_recommendations(&snapshot, "目标运行中");
+        assert_eq!(rec["mcpReady"], true);
+        assert_eq!(rec["targetState"], "running");
+        assert_eq!(rec["recommendedTool"], "target_interrupt");
+        assert!(rec["recommendedAction"].as_str().unwrap().contains("interrupt"));
+    }
+
+    #[test]
+    fn recommendations_target_stopped_with_source() {
+        let snapshot = make_snapshot(true, "stopped", true, true, vec![]);
+        let rec = build_recommendations(&snapshot, "stopped · main:42");
+        assert_eq!(rec["mcpReady"], true);
+        assert_eq!(rec["targetState"], "stopped");
+        assert_eq!(rec["recommendedTool"], "gdb_evaluate_expressions");
+        assert!(rec["recommendedAction"].as_str().unwrap().contains("stopped"));
+    }
+
+    #[test]
+    fn recommendations_target_stopped_no_source() {
+        let snapshot = make_snapshot(true, "stopped", true, false, vec![]);
+        let rec = build_recommendations(&snapshot, "stopped · 0x08001000");
+        assert_eq!(rec["recommendedTool"], "debug_get_source_context");
+    }
+
+    #[test]
+    fn recommendations_with_recent_errors() {
+        let errors = vec![
+            ("gdb_evaluate_expression".to_string(), "FAIL gdb_evaluate_expression foo: timeout".to_string()),
+            ("target_interrupt".to_string(), "FAIL target_interrupt: no response".to_string()),
+        ];
+        let snapshot = make_snapshot(true, "stopped", true, true, errors);
+        let rec = build_recommendations(&snapshot, "stopped · main:42");
+        let recent_errors = rec["recentErrors"].as_array().unwrap();
+        assert_eq!(recent_errors.len(), 2);
+        // Timeline is iterated in reverse (most recent first)
+        assert_eq!(recent_errors[0]["toolName"], "target_interrupt");
+        assert_eq!(recent_errors[1]["toolName"], "gdb_evaluate_expression");
+    }
+
+    #[test]
+    fn recommendations_errors_limited_to_five() {
+        let errors: Vec<(String, String)> = (0..10)
+            .map(|i| (format!("tool_{}", i), format!("error {}", i)))
+            .collect();
+        let snapshot = make_snapshot(true, "stopped", true, true, errors);
+        let rec = build_recommendations(&snapshot, "stopped · main:42");
+        let recent_errors = rec["recentErrors"].as_array().unwrap();
+        assert_eq!(recent_errors.len(), 5);
     }
 }

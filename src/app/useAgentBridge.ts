@@ -1,10 +1,7 @@
-import { useState, useEffect } from "react";
+import { useEffect, useState } from "react";
 
 /**
  * Agent Bridge modal state + localStorage persistence.
- * Safe extraction: self-contained UI state with no refs, no Tauri API calls,
- * and no coupling to startup restore, profile/workspace apply, GDB/OpenOCD
- * connection, watch polling, serial batching, or variable tree loading.
  */
 export function useAgentBridge() {
   const [agentBridgeOpen, setAgentBridgeOpen] = useState(false);
@@ -19,10 +16,14 @@ export function useAgentBridge() {
   });
   const [agentLastWriteMs, setAgentLastWriteMs] = useState<number | null>(null);
   const [agentBridgeError, setAgentBridgeError] = useState("");
+  const [autoOpenInspector, setAutoOpenInspector] = useState(() => {
+    return localStorage.getItem("octolink.autoOpenInspector.v2") === "true";
+  });
 
   useEffect(() => { localStorage.setItem("octolink.agentBridgeEnabled", String(agentBridgeEnabled)); }, [agentBridgeEnabled]);
   useEffect(() => { localStorage.setItem("octolink.agentSnapshotPath", agentSnapshotPath); }, [agentSnapshotPath]);
   useEffect(() => { localStorage.setItem("octolink.agentSnapshotIntervalMs", String(agentSnapshotIntervalMs)); }, [agentSnapshotIntervalMs]);
+  useEffect(() => { localStorage.setItem("octolink.autoOpenInspector.v2", String(autoOpenInspector)); }, [autoOpenInspector]);
 
   return {
     agentBridgeOpen, setAgentBridgeOpen,
@@ -31,5 +32,6 @@ export function useAgentBridge() {
     agentSnapshotIntervalMs, setAgentSnapshotIntervalMs,
     agentLastWriteMs, setAgentLastWriteMs,
     agentBridgeError, setAgentBridgeError,
+    autoOpenInspector, setAutoOpenInspector,
   };
 }

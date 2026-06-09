@@ -159,6 +159,7 @@ interface AppModalsProps {
   setAgentSnapshotPath: (v: string) => void;
   setAgentSnapshotIntervalMs: (v: number) => void;
   mcpLog: McpDebugLogApi;
+  autoOpenInspector?: boolean;
 
   // Claude Project Setup
   claudeProjectSetupOpen: boolean;
@@ -363,6 +364,7 @@ export function AppModals(p: AppModalsProps) {
         setProfileMessage={p.setProfileMessage}
         mcpLog={p.mcpLog}
         onClose={() => p.setAgentBridgeOpen(false)}
+        autoOpenInspector={p.autoOpenInspector}
       />
 
       {p.claudeProjectSetupOpen && (

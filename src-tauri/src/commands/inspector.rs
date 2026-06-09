@@ -1,0 +1,1973 @@
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+use serde_json::Value;
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::gdb::process::get_gdb_status_from_state;
+use crate::state::{
+    DebugInspectorState, GdbProcessState, InspectorBreakpointInfo, InspectorTargetSummary,
+};
+
+// ── Event Emission ──────────────────────────────────────────────────────
+
+/// Payload for the state-changed event emitted to the inspector window.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectorStateChangedPayload {
+    /// Which parts changed: "timeline", "breakpoints", "variables", "source_location", "target"
+    pub changes: Vec<String>,
+}
+
+/// Emit a state-changed event to the inspector window (best-effort, never fails).
+pub fn emit_state_changed(app: &AppHandle, changes: Vec<String>) {
+    let payload = InspectorStateChangedPayload { changes };
+    // Emit to all windows; the inspector window listens for this event.
+    // Using emit (not emit_to) is simpler and the inspector window filters by event name.
+    let _ = app.emit("agent_debug_inspector_state_changed", payload);
+}
+
+// ── Source Read Result ───────────────────────────────────────────────────
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectorSourceReadResult {
+    pub normalized_path: String,
+    pub exists: bool,
+    pub content: Option<String>,
+    pub error: Option<String>,
+}
+
+// ── Tauri Commands ────────────────────────────────────────────────────────
+
+#[tauri::command]
+pub fn get_agent_debug_inspector_state(
+    app: AppHandle,
+) -> crate::state::DebugInspectorStateSnapshot {
+    // Sync target summary from live GDB state before returning snapshot
+    sync_target_summary(&app);
+    let inspector = app.state::<DebugInspectorState>();
+    inspector.snapshot()
+}
+
+#[tauri::command]
+pub fn clear_agent_debug_inspector_timeline(app: AppHandle) {
+    let inspector = app.state::<DebugInspectorState>();
+    inspector.clear_timeline();
+}
+
+// ── Target Summary Sync ───────────────────────────────────────────────────
+
+/// Read live GDB state and update the inspector's target summary.
+fn sync_target_summary(app: &AppHandle) {
+    let inspector = app.state::<DebugInspectorState>();
+    let gdb_state = app.state::<GdbProcessState>();
+    let gdb_status = get_gdb_status_from_state(&gdb_state);
+
+    // Try to parse frame info from last_stop_reason for file/line/function/PC
+    let stop_reason_str = gdb_status.last_stop_reason.clone().unwrap_or_default();
+    let (pc, func, file, line) = parse_frame_from_stop_reason(&stop_reason_str);
+
+    // Extract a clean stop reason (e.g. "breakpoint-hit" instead of the full raw MI string)
+    let stop_reason_clean = if stop_reason_str.is_empty() {
+        None
+    } else {
+        parse_stop_reason_summary(&stop_reason_str)
+            .or_else(|| Some(truncate(&stop_reason_str, 80)))
+    };
+
+    let summary = InspectorTargetSummary {
+        gdb_running: gdb_status.running,
+        target_state: gdb_status.target_state.clone(),
+        connected: gdb_status.connected_to_target,
+        pc,
+        current_function: func,
+        current_file: file,
+        current_line: line,
+        stop_reason: stop_reason_clean,
+        elf_path: gdb_status.elf_path.clone(),
+    };
+    inspector.update_target_summary(summary);
+}
+
+/// Parse GDB/MI *stopped frame fields from a stop reason string.
+/// Looks for patterns like:
+///   frame={addr="0x08001234",func="main",file="main.c",line="42"}
+fn parse_frame_from_stop_reason(
+    raw: &str,
+) -> (Option<String>, Option<String>, Option<String>, Option<u32>) {
+    let pc = extract_mi_value(raw, "addr");
+    let func = extract_mi_value(raw, "func");
+    let file = extract_mi_value(raw, "file");
+    let line = extract_mi_value(raw, "line").and_then(|s| s.parse::<u32>().ok());
+    (pc, func, file, line)
+}
+
+/// Extract a quoted value for a key from a GDB/MI response string.
+/// e.g. from `frame={addr="0x08001234",func="main"}` extract "main" for key "func".
+fn extract_mi_value(raw: &str, key: &str) -> Option<String> {
+    // Look for key="value" pattern
+    let pattern = format!("{}=\"", key);
+    if let Some(start) = raw.find(&pattern) {
+        let value_start = start + pattern.len();
+        if let Some(end) = raw[value_start..].find('"') {
+            return Some(raw[value_start..value_start + end].to_string());
+        }
+    }
+    None
+}
+
+// ── MCP Tool Event Recording Helpers ──────────────────────────────────────
+
+/// Record an MCP tool call event in the inspector timeline.
+/// Also updates breakpoints/variables when applicable.
+/// This function MUST NOT fail — errors are silently ignored to avoid breaking tool execution.
+pub fn record_mcp_tool_event(
+    app: &AppHandle,
+    tool_name: &str,
+    args: &Value,
+    result_json: &str,
+    success: bool,
+) {
+    let inspector = match app.try_state::<DebugInspectorState>() {
+        Some(s) => s,
+        None => return,
+    };
+
+    let (event_type, summary, detail, file, line) =
+        classify_tool_event(tool_name, args, result_json, success);
+
+    inspector.record_event(
+        &event_type,
+        tool_name,
+        &summary,
+        detail,
+        success,
+        file,
+        line,
+    );
+
+    // Update side-state based on tool type
+    update_side_state(app, &inspector, tool_name, args, result_json, success);
+
+    // Emit state-changed event to the inspector window
+    let mut changes = vec!["timeline".to_string()];
+    match tool_name {
+        "gdb_set_breakpoint" | "gdb_delete_breakpoint" | "gdb_list_breakpoints" => {
+            changes.push("breakpoints".to_string());
+        }
+        "gdb_evaluate_expression" | "write_gdb_variable" => {
+            changes.push("variables".to_string());
+        }
+        "target_step" | "target_next" | "target_interrupt" | "target_continue" | "target_reset_halt" => {
+            changes.push("target".to_string());
+            changes.push("source_location".to_string());
+        }
+        "debug_open_source_location" => {
+            changes.push("source_location".to_string());
+        }
+        "debug_clear_session_timeline" => {
+            changes.clear();
+            changes.push("timeline".to_string());
+        }
+        _ => {}
+    }
+    emit_state_changed(app, changes);
+}
+
+/// Classify the event type and build summary/detail from tool name, args, and result.
+fn classify_tool_event(
+    tool_name: &str,
+    args: &Value,
+    result_json: &str,
+    success: bool,
+) -> (String, String, Option<String>, Option<String>, Option<u32>) {
+    match tool_name {
+        // ── Breakpoint tools ──────────────────────────────────────────
+        "gdb_set_breakpoint" => {
+            let loc = args
+                .get("location")
+                .and_then(|v| v.as_str())
+                .unwrap_or("?");
+            let (file, line) = parse_file_line(loc);
+            if success {
+                (
+                    "breakpoint_set".to_string(),
+                    format!("Set breakpoint @ {}", loc),
+                    None,
+                    file,
+                    line,
+                )
+            } else {
+                let err = extract_error_brief(result_json);
+                (
+                    "breakpoint_set".to_string(),
+                    format!("FAIL gdb_set_breakpoint @ {}: {}", loc, truncate(&err, 60)),
+                    Some(err),
+                    file,
+                    line,
+                )
+            }
+        }
+        "gdb_delete_breakpoint" => {
+            let bp_id = args
+                .get("breakpointId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("?");
+            if success {
+                (
+                    "breakpoint_delete".to_string(),
+                    format!("Delete breakpoint #{}", bp_id),
+                    None,
+                    None,
+                    None,
+                )
+            } else {
+                let err = extract_error_brief(result_json);
+                (
+                    "breakpoint_delete".to_string(),
+                    format!("FAIL gdb_delete_breakpoint #{}: {}", bp_id, truncate(&err, 60)),
+                    Some(err),
+                    None,
+                    None,
+                )
+            }
+        }
+        "gdb_list_breakpoints" => {
+            let summary = "List breakpoints".to_string();
+            (
+                "breakpoint_list".to_string(),
+                summary,
+                None,
+                None,
+                None,
+            )
+        }
+
+        // ── Target control tools ──────────────────────────────────────
+        "target_continue" => (
+            "target_continue".to_string(),
+            "Continue".to_string(),
+            None,
+            None,
+            None,
+        ),
+        "target_interrupt" => (
+            "target_interrupt".to_string(),
+            "Interrupt target".to_string(),
+            None,
+            None,
+            None,
+        ),
+        "target_reset_halt" => (
+            "target_reset".to_string(),
+            "Reset and halt".to_string(),
+            None,
+            None,
+            None,
+        ),
+        "target_reset_run" => (
+            "target_reset".to_string(),
+            "Reset and run".to_string(),
+            None,
+            None,
+            None,
+        ),
+
+        // ── Stepping tools ────────────────────────────────────────────
+        "target_step" => {
+            let (file, line) = extract_frame_from_result(result_json);
+            if success {
+                if let Some((bp_num, func, bp_file, bp_line)) =
+                    detect_breakpoint_from_result(result_json)
+                {
+                    let location = match (&bp_file, bp_line) {
+                        (Some(f), Some(l)) => format!("{}:{}", f, l),
+                        (Some(f), None) => f.clone(),
+                        _ => "unknown".to_string(),
+                    };
+                    let summary = format!("Breakpoint hit #{} @ {}", bp_num, location);
+                    let detail = func.map(|f| format!("Function: {}", f));
+                    return (
+                        "breakpoint_hit".to_string(),
+                        summary,
+                        detail,
+                        bp_file.or(file),
+                        bp_line.or(line),
+                    );
+                }
+            }
+            (
+                "target_step".to_string(),
+                "Step into".to_string(),
+                None,
+                file,
+                line,
+            )
+        }
+        "target_next" => {
+            let (file, line) = extract_frame_from_result(result_json);
+            if success {
+                if let Some((bp_num, func, bp_file, bp_line)) =
+                    detect_breakpoint_from_result(result_json)
+                {
+                    let location = match (&bp_file, bp_line) {
+                        (Some(f), Some(l)) => format!("{}:{}", f, l),
+                        (Some(f), None) => f.clone(),
+                        _ => "unknown".to_string(),
+                    };
+                    let summary = format!("Breakpoint hit #{} @ {}", bp_num, location);
+                    let detail = func.map(|f| format!("Function: {}", f));
+                    return (
+                        "breakpoint_hit".to_string(),
+                        summary,
+                        detail,
+                        bp_file.or(file),
+                        bp_line.or(line),
+                    );
+                }
+            }
+            (
+                "target_step".to_string(),
+                "Step over".to_string(),
+                None,
+                file,
+                line,
+            )
+        }
+
+        // ── Expression evaluation tools ───────────────────────────────
+        "gdb_evaluate_expression" => {
+            let expr = args
+                .get("expression")
+                .and_then(|v| v.as_str())
+                .unwrap_or("?");
+            if success {
+                let val = extract_result_field(result_json, "value");
+                (
+                    "expression_eval".to_string(),
+                    format!("Eval: {}", truncate(expr, 60)),
+                    val.map(|v| format!("= {}", v)),
+                    None,
+                    None,
+                )
+            } else {
+                let err = extract_error_brief(result_json);
+                (
+                    "expression_eval".to_string(),
+                    format!("FAIL gdb_evaluate_expression {}: {}", truncate(expr, 40), truncate(&err, 50)),
+                    Some(err),
+                    None,
+                    None,
+                )
+            }
+        }
+        "gdb_evaluate_expressions" => {
+            let count = args
+                .get("expressions")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len())
+                .unwrap_or(0);
+            let summary = format!("Batch evaluate ({} expressions)", count);
+            (
+                "expression_eval".to_string(),
+                summary,
+                None,
+                None,
+                None,
+            )
+        }
+        "gdb_read_expressions_safe" => {
+            let count = args
+                .get("expressions")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len())
+                .unwrap_or(0);
+            let summary = format!("Safe batch read ({} expressions)", count);
+            (
+                "expression_eval".to_string(),
+                summary,
+                None,
+                None,
+                None,
+            )
+        }
+
+        // ── Variable write ────────────────────────────────────────────
+        "write_gdb_variable" => {
+            let expr = args
+                .get("expression")
+                .and_then(|v| v.as_str())
+                .unwrap_or("?");
+            let val = args
+                .get("value")
+                .and_then(|v| v.as_str())
+                .unwrap_or("?");
+            if success {
+                (
+                    "variable_write".to_string(),
+                    format!("Write: {} = {}", truncate(expr, 40), truncate(val, 40)),
+                    None,
+                    None,
+                    None,
+                )
+            } else {
+                let err = extract_error_brief(result_json);
+                (
+                    "variable_write".to_string(),
+                    format!("FAIL write_gdb_variable {}: {}", truncate(expr, 30), truncate(&err, 50)),
+                    Some(err),
+                    None,
+                    None,
+                )
+            }
+        }
+
+        // ── Memory read ───────────────────────────────────────────────
+        "read_memory_u32" | "read_memory_bytes" => {
+            let addr = args
+                .get("address")
+                .and_then(|v| v.as_str())
+                .unwrap_or("?");
+            if success {
+                (
+                    "memory_read".to_string(),
+                    format!("Memory read @ {}", addr),
+                    None,
+                    None,
+                    None,
+                )
+            } else {
+                let err = extract_error_brief(result_json);
+                (
+                    "memory_read".to_string(),
+                    format!("FAIL memory_read @ {}: {}", addr, truncate(&err, 50)),
+                    Some(err),
+                    None,
+                    None,
+                )
+            }
+        }
+
+        // ── Raw MI command ────────────────────────────────────────────
+        "gdb_send_mi_command" => {
+            let cmd = args
+                .get("command")
+                .and_then(|v| v.as_str())
+                .unwrap_or("?");
+            if success {
+                (
+                    "mcp_tool_call".to_string(),
+                    format!("MI: {}", truncate(cmd, 80)),
+                    None,
+                    None,
+                    None,
+                )
+            } else {
+                let err = extract_error_brief(result_json);
+                (
+                    "mcp_tool_call".to_string(),
+                    format!("FAIL gdb_send_mi_command: {}", truncate(&err, 60)),
+                    Some(err),
+                    None,
+                    None,
+                )
+            }
+        }
+
+        // ── Status / read-only tools ──────────────────────────────────
+        "get_backend_status"
+        | "get_openocd_status"
+        | "get_gdb_status"
+        | "get_serial_status"
+        | "list_serial_ports"
+        | "get_offline_symbol_status"
+        | "get_debug_context" => {
+            let summary = format!("{}", tool_name);
+            ("info".to_string(), summary, None, None, None)
+        }
+
+        // ── Serial tools ──────────────────────────────────────────────
+        "serial_write" | "serial_open" | "serial_close" | "serial_clear_counters" => {
+            let summary = format!("Serial: {}", tool_name);
+            ("info".to_string(), summary, None, None, None)
+        }
+
+        // ── Debug Inspector high-level tools ─────────────────────────
+        "debug_get_session_state" => (
+            "info".to_string(),
+            "Get Inspector session state".to_string(),
+            None,
+            None,
+            None,
+        ),
+        "debug_clear_session_timeline" => (
+            "info".to_string(),
+            "Clear Inspector timeline".to_string(),
+            None,
+            None,
+            None,
+        ),
+        "debug_get_source_context" => {
+            let file = args.get("file").and_then(|v| v.as_str()).unwrap_or("");
+            let line = args.get("line").and_then(|v| v.as_u64()).unwrap_or(0);
+            let summary = if file.is_empty() {
+                "Get source context (current location)".to_string()
+            } else {
+                format!("Get source context: {}:{}", file, line)
+            };
+            ("info".to_string(), summary, None, None, None)
+        }
+        "debug_open_source_location" => {
+            let file = args.get("file").and_then(|v| v.as_str()).unwrap_or("?");
+            let line = args.get("line").and_then(|v| v.as_u64()).unwrap_or(0);
+            let (f, l) = parse_file_line(file);
+            let display_file = f.as_deref().unwrap_or(file);
+            let summary = format!("Open source: {}:{}", display_file, line);
+            (
+                "info".to_string(),
+                summary,
+                None,
+                f,
+                l.or(Some(line as u32)),
+            )
+        }
+
+        // ── Fallback ──────────────────────────────────────────────────
+        _ => {
+            let summary = format!("Tool call: {}", tool_name);
+            ("mcp_tool_call".to_string(), summary, None, None, None)
+        }
+    }
+}
+
+/// Update breakpoints / variables based on tool execution.
+fn update_side_state(
+    app: &AppHandle,
+    inspector: &DebugInspectorState,
+    tool_name: &str,
+    args: &Value,
+    result_json: &str,
+    success: bool,
+) {
+    match tool_name {
+        "gdb_set_breakpoint" | "gdb_delete_breakpoint" | "gdb_list_breakpoints" => {
+            // After any breakpoint change, refresh the breakpoint list
+            refresh_breakpoints_from_gdb(app, inspector);
+        }
+        "gdb_evaluate_expression" => {
+            if success {
+                if let Some(expr) = args.get("expression").and_then(|v| v.as_str()) {
+                    let val = extract_result_field(result_json, "value");
+                    let err = extract_result_field(result_json, "error");
+                    inspector.upsert_variable(expr, val, err);
+                }
+            }
+        }
+        "write_gdb_variable" => {
+            if let Some(expr) = args.get("expression").and_then(|v| v.as_str()) {
+                if success {
+                    // Read back value is in the result
+                    let read_back = extract_result_field(result_json, "readBackValue");
+                    inspector.upsert_variable(expr, read_back, None);
+                }
+            }
+        }
+        // After stepping/interrupt/continue/reset_halt, try to sync frame info from GDB
+        "target_step" | "target_next" | "target_interrupt" | "target_continue" | "target_reset_halt" => {
+            sync_frame_after_control(app);
+        }
+        "debug_open_source_location" => {
+            // Update current source location from args
+            let file = args.get("file").and_then(|v| v.as_str()).unwrap_or("");
+            let line = args.get("line").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+            if !file.is_empty() && line > 0 {
+                inspector.update_source_location(file, line, None, None);
+            }
+        }
+        "debug_clear_session_timeline" => {
+            inspector.clear_timeline();
+        }
+        _ => {}
+    }
+}
+
+/// Attempt to refresh breakpoints by querying GDB's `-break-list` MI command.
+/// This is a best-effort operation; failure is silently ignored.
+fn refresh_breakpoints_from_gdb(app: &AppHandle, inspector: &DebugInspectorState) {
+    let gdb_state = match app.try_state::<GdbProcessState>() {
+        Some(s) => s,
+        None => return,
+    };
+
+    // Quick check: is GDB running?
+    {
+        let mut guard = match gdb_state.child.lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        if let Some(child) = guard.as_mut() {
+            if !crate::utils::process::check_child_alive(child) {
+                return;
+            }
+        } else {
+            return;
+        }
+    }
+
+    // Try to get the command lock (non-blocking attempt; skip if busy)
+    let _lock = match gdb_state.command_lock.try_lock() {
+        Ok(g) => g,
+        Err(_) => return, // GDB is busy; skip refresh
+    };
+
+    match crate::gdb::mi::send_gdb_mi_command_wait(
+        "-break-list",
+        2000,
+        &gdb_state,
+        Some(app),
+        false,
+    ) {
+        Ok((_token, raw)) => {
+            let bps = parse_breakpoints_from_mi(&raw);
+            inspector.update_breakpoints(bps);
+        }
+        Err(_) => {
+            // Silently ignore — breakpoint list is best-effort
+        }
+    }
+}
+
+/// Parse breakpoint entries from a GDB/MI `-break-list` response.
+/// The response contains `bkpt={...}` entries.
+fn parse_breakpoints_from_mi(raw: &str) -> Vec<InspectorBreakpointInfo> {
+    let mut bps = Vec::new();
+
+    // Find all `bkpt={` blocks
+    let mut search_start = 0;
+    while let Some(bkpt_start) = raw[search_start..].find("bkpt={") {
+        let absolute_start = search_start + bkpt_start;
+        // Find matching closing brace
+        let mut depth = 0;
+        let mut end = absolute_start;
+        for (i, ch) in raw[absolute_start..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = absolute_start + i + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if depth != 0 {
+            break; // malformed
+        }
+
+        let block = &raw[absolute_start..end];
+        let bp = parse_single_breakpoint(block);
+        bps.push(bp);
+        search_start = end;
+    }
+
+    bps
+}
+
+/// Parse a single `bkpt={...}` block into an InspectorBreakpointInfo.
+fn parse_single_breakpoint(block: &str) -> InspectorBreakpointInfo {
+    let id = extract_mi_value(block, "number").unwrap_or_else(|| "?".to_string());
+    let bp_type = extract_mi_value(block, "type").unwrap_or_else(|| "breakpoint".to_string());
+    let enabled = extract_mi_value(block, "enabled")
+        .map(|v| v == "y")
+        .unwrap_or(true);
+    let address = extract_mi_value(block, "addr");
+    let function = extract_mi_value(block, "func");
+    let file = extract_mi_value(block, "file");
+    let line = extract_mi_value(block, "line").and_then(|s| s.parse::<u32>().ok());
+    let condition = extract_mi_value(block, "cond");
+    let hit_count = extract_mi_value(block, "times")
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0);
+
+    InspectorBreakpointInfo {
+        id,
+        bp_type,
+        enabled,
+        address,
+        function,
+        file,
+        line,
+        condition,
+        hit_count,
+    }
+}
+
+// ── Utility helpers ───────────────────────────────────────────────────────
+
+/// Parse `file:line` from a location string like "main.c:42" or "main".
+fn parse_file_line(location: &str) -> (Option<String>, Option<u32>) {
+    if let Some(colon_pos) = location.rfind(':') {
+        let file_part = &location[..colon_pos];
+        let line_part = &location[colon_pos + 1..];
+        if let Ok(line_num) = line_part.parse::<u32>() {
+            return (Some(file_part.to_string()), Some(line_num));
+        }
+    }
+    (None, None)
+}
+
+/// Try to extract a file/line from a GDB/MI result JSON string.
+fn extract_frame_from_result(result_json: &str) -> (Option<String>, Option<u32>) {
+    // Look for frame info in the result
+    let file = extract_result_field(result_json, "file")
+        .or_else(|| extract_mi_value(result_json, "file"));
+    let line = extract_result_field(result_json, "line")
+        .or_else(|| extract_mi_value(result_json, "line"))
+        .and_then(|s| s.parse::<u32>().ok());
+    (file, line)
+}
+
+/// Detect a breakpoint-hit from a tool result JSON that contains `rawResponse`.
+/// Parses the raw GDB/MI response for `reason="breakpoint-hit"` and extracts the
+/// breakpoint number plus frame info. Returns (bp_number, function, file, line).
+fn detect_breakpoint_from_result(
+    result_json: &str,
+) -> Option<(String, Option<String>, Option<String>, Option<u32>)> {
+    let v: Value = serde_json::from_str(result_json).ok()?;
+    let raw = v.get("rawResponse")?.as_str()?;
+    if !raw.contains("reason=\"breakpoint-hit\"") {
+        return None;
+    }
+    let bp_num = extract_mi_value(raw, "bkptno").unwrap_or_else(|| "?".to_string());
+    let (_, func, file, line) = parse_frame_from_stop_reason(raw);
+    Some((bp_num, func, file, line))
+}
+
+/// Parse a human-readable stop reason from a raw GDB/MI `*stopped` record.
+/// e.g. `*stopped,reason="breakpoint-hit",...` → "breakpoint-hit"
+fn parse_stop_reason_summary(raw: &str) -> Option<String> {
+    extract_mi_value(raw, "reason")
+}
+
+/// Extract a brief error message from a tool result JSON.
+/// Tries "error" field first, then "message", then "warning".
+/// Returns "unknown error" if nothing found.
+fn extract_error_brief(json_str: &str) -> String {
+    extract_result_field(json_str, "error")
+        .or_else(|| extract_result_field(json_str, "message"))
+        .or_else(|| extract_result_field(json_str, "warning"))
+        .unwrap_or_else(|| "unknown error".to_string())
+}
+
+/// Extract a field value from a JSON string (best-effort, won't panic).
+fn extract_result_field(json_str: &str, key: &str) -> Option<String> {
+    let pattern = format!("\"{}\":", key);
+    if let Some(start) = json_str.find(&pattern) {
+        let after_key = &json_str[start + pattern.len()..];
+        let trimmed = after_key.trim_start();
+        if trimmed.starts_with('"') {
+            // String value
+            let value_start = 1;
+            if let Some(end) = trimmed[value_start..].find('"') {
+                return Some(trimmed[value_start..value_start + end].to_string());
+            }
+        } else if trimmed.starts_with("null") {
+            return None;
+        } else {
+            // Non-string value (number, bool)
+            let end = trimmed
+                .find(|c: char| c == ',' || c == '}' || c == '\n' || c == ' ')
+                .unwrap_or(trimmed.len());
+            return Some(trimmed[..end].to_string());
+        }
+    }
+    None
+}
+
+fn truncate(s: &str, max_len: usize) -> String {
+    if s.len() <= max_len {
+        s.to_string()
+    } else {
+        // Find a valid UTF-8 char boundary at or before max_len
+        let mut end = max_len;
+        while end > 0 && !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}…", &s[..end])
+    }
+}
+
+// ── Frame Sync (best-effort after step/interrupt) ────────────────────────
+
+/// After a stepping or interrupt command, try to query GDB for the current frame
+/// and update the inspector's target summary and current source location.
+/// This is best-effort; failure is silently ignored so it never blocks the tool response.
+pub fn sync_frame_after_control(app: &AppHandle) {
+    let inspector = match app.try_state::<DebugInspectorState>() {
+        Some(s) => s,
+        None => return,
+    };
+    let gdb_state = match app.try_state::<GdbProcessState>() {
+        Some(s) => s,
+        None => return,
+    };
+
+    // Quick check: is GDB running and target stopped?
+    {
+        let mut guard = match gdb_state.child.lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        if let Some(child) = guard.as_mut() {
+            if !crate::utils::process::check_child_alive(child) {
+                return;
+            }
+        } else {
+            return;
+        }
+    }
+    {
+        let ts = gdb_state.target_state.lock().map(|g| g.clone()).unwrap_or_default();
+        if ts != "stopped" {
+            return;
+        }
+    }
+
+    // Try to get the command lock (non-blocking; skip if busy)
+    let _lock = match gdb_state.command_lock.try_lock() {
+        Ok(g) => g,
+        Err(_) => return,
+    };
+
+    // Send -stack-info-frame to get current frame
+    match crate::gdb::mi::send_gdb_mi_command_wait(
+        "-stack-info-frame",
+        1500,
+        &gdb_state,
+        Some(app),
+        false,
+    ) {
+        Ok((_token, raw)) => {
+            if raw.contains("^done") {
+                let frame_block = extract_mi_value(&raw, "frame").unwrap_or_default();
+                let pc = extract_mi_value(&frame_block, "addr");
+                let func = extract_mi_value(&frame_block, "func");
+                let file = extract_mi_value(&frame_block, "file");
+                let line = extract_mi_value(&frame_block, "line").and_then(|s| s.parse::<u32>().ok());
+
+                // Update target summary with fresh frame info
+                let mut summary = inspector.target_summary.lock().unwrap_or_else(|e| e.into_inner());
+                if pc.is_some() { summary.pc = pc.clone(); }
+                if func.is_some() { summary.current_function = func.clone(); }
+                if file.is_some() { summary.current_file = file.clone(); }
+                if line.is_some() { summary.current_line = line; }
+
+                // Update current source location
+                if let (Some(f), Some(l)) = (file, line) {
+                    drop(summary); // release lock before calling update_source_location
+                    inspector.update_source_location(&f, l, func, pc);
+                }
+
+                // Emit state-changed event for target + source_location updates
+                emit_state_changed(app, vec!["target".to_string(), "source_location".to_string()]);
+            }
+        }
+        Err(_) => {
+            // Silently ignore — frame sync is best-effort
+        }
+    }
+}
+
+// ── Source File Reading ──────────────────────────────────────────────────
+
+/// Read a source file with intelligent path resolution against a source root.
+/// Strategy:
+///   1. Normalize separators and try the path directly
+///   2. If relative, join with source_root
+///   3. If absolute but missing, extract suffix after common prefixes and join with source_root
+///   4. Fallback: search by basename under source_root (depth ≤ 6, max 50 results)
+#[tauri::command]
+pub fn get_agent_debug_source(
+    file: String,
+    source_root: Option<String>,
+) -> InspectorSourceReadResult {
+    let normalized = normalize_path(&file);
+
+    // Try direct path first
+    if let Some(result) = try_read_path(&normalized) {
+        return result;
+    }
+
+    // Try source_root strategies
+    if let Some(ref root) = source_root {
+        let root_path = Path::new(root);
+        if !root_path.is_dir() {
+            return InspectorSourceReadResult {
+                normalized_path: normalized.clone(),
+                exists: false,
+                content: None,
+                error: Some(format!("Source root does not exist: {}", root)),
+            };
+        }
+
+        // Strategy 1: relative path — join root/file
+        if !is_absolute_path(&normalized) {
+            let candidate = root_path.join(&normalized);
+            if let Some(result) = try_read_path(&candidate.to_string_lossy()) {
+                return result;
+            }
+        }
+
+        // Strategy 2: absolute path — extract suffix after common prefix segments
+        if let Some(suffix) = extract_suffix_after_common_prefix(&normalized) {
+            let candidate = root_path.join(&suffix);
+            if let Some(result) = try_read_path(&candidate.to_string_lossy()) {
+                return result;
+            }
+        }
+
+        // Strategy 3: basename search (limited depth)
+        let basename = Path::new(&normalized)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string());
+        if let Some(ref name) = basename {
+            if !name.is_empty() {
+                if let Some(found) = search_by_basename(root_path, name, 6) {
+                    if let Some(result) = try_read_path(&found.to_string_lossy()) {
+                        return result;
+                    }
+                }
+            }
+        }
+
+        return InspectorSourceReadResult {
+            normalized_path: normalized,
+            exists: false,
+            content: None,
+            error: Some(format!("File not found under source root: {}", root)),
+        };
+    }
+
+    InspectorSourceReadResult {
+        normalized_path: normalized,
+        exists: false,
+        content: None,
+        error: Some("File not found and no source root configured".to_string()),
+    }
+}
+
+/// Normalize path separators to forward slashes.
+fn normalize_path(path: &str) -> String {
+    path.replace('\\', "/")
+}
+
+/// Check if a normalized path looks absolute (starts with / or has a drive letter like C:/).
+fn is_absolute_path(path: &str) -> bool {
+    path.starts_with('/')
+        || (path.len() >= 3
+            && path.as_bytes()[0].is_ascii_alphabetic()
+            && path.as_bytes()[1] == b':'
+            && (path.as_bytes()[2] == b'/' || path.as_bytes()[2] == b'\\'))
+}
+
+/// Maximum file size to read into memory (10 MB).
+const MAX_SOURCE_FILE_BYTES: u64 = 10 * 1024 * 1024;
+
+/// Try to read a file at the given path. Returns Some(result) if the file exists and is readable.
+fn try_read_path(path_str: &str) -> Option<InspectorSourceReadResult> {
+    let path = Path::new(path_str);
+    if path.is_file() {
+        // Guard: refuse to read excessively large files to avoid OOM
+        if let Ok(meta) = std::fs::metadata(path) {
+            if meta.len() > MAX_SOURCE_FILE_BYTES {
+                return Some(InspectorSourceReadResult {
+                    normalized_path: path.to_string_lossy().to_string(),
+                    exists: true,
+                    content: None,
+                    error: Some(format!(
+                        "File too large ({} bytes, limit {} bytes)",
+                        meta.len(),
+                        MAX_SOURCE_FILE_BYTES
+                    )),
+                });
+            }
+        }
+        match std::fs::read_to_string(path) {
+            Ok(content) => Some(InspectorSourceReadResult {
+                normalized_path: path.to_string_lossy().to_string(),
+                exists: true,
+                content: Some(content),
+                error: None,
+            }),
+            Err(e) => Some(InspectorSourceReadResult {
+                normalized_path: path.to_string_lossy().to_string(),
+                exists: true,
+                content: None,
+                error: Some(format!("Read error: {}", e)),
+            }),
+        }
+    } else {
+        None
+    }
+}
+
+/// Common directory prefixes that compilers / build systems embed in debug info.
+const COMMON_PREFIXES: &[&str] = &[
+    "User/",
+    "Users/",
+    "Core/",
+    "Drivers/",
+    "Src/",
+    "src/",
+    "Inc/",
+    "inc/",
+    "Source/",
+    "source/",
+    "app/",
+    "App/",
+    "task/",
+    "Task/",
+    "lib/",
+    "Lib/",
+    "components/",
+    "middleware/",
+    "platform/",
+    "HAL/",
+    "hal/",
+    "CMSIS/",
+    "Middlewares/",
+    "Projects/",
+    "MDK-ARM/",
+    "arm/",
+    "startup/",
+];
+
+/// Given an absolute path that doesn't exist locally, try to find a suffix starting
+/// after one of the COMMON_PREFIXES. E.g.:
+///   /home/builder/project/Core/Src/main.c  →  Core/Src/main.c
+fn extract_suffix_after_common_prefix(path: &str) -> Option<String> {
+    for prefix in COMMON_PREFIXES {
+        // Find "/Core/" or "Core/" pattern
+        let with_slash = format!("/{}", prefix);
+        if let Some(pos) = path.find(&with_slash) {
+            let suffix = &path[pos + 1..]; // skip the leading '/'
+            if !suffix.is_empty() {
+                return Some(suffix.to_string());
+            }
+        }
+        // Also try at the very beginning (relative-ish paths)
+        if path.starts_with(prefix) {
+            return Some(path.to_string());
+        }
+    }
+    None
+}
+
+/// Recursively search for a file by basename under `root`, up to `max_depth`.
+/// Returns the first match. Limits total entries scanned to avoid hanging.
+fn search_by_basename(root: &Path, basename: &str, max_depth: u32) -> Option<PathBuf> {
+    let mut visited = 0usize;
+    search_by_basename_inner(root, basename, max_depth, 0, &mut visited)
+}
+
+fn search_by_basename_inner(
+    dir: &Path,
+    basename: &str,
+    max_depth: u32,
+    depth: u32,
+    visited: &mut usize,
+) -> Option<PathBuf> {
+    if depth > max_depth || *visited > 5000 {
+        return None;
+    }
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(_) => return None,
+    };
+    for entry in entries {
+        if *visited > 5000 {
+            return None;
+        }
+        let entry = match entry {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        *visited += 1;
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        let path = entry.path();
+
+        // Skip hidden dirs and common build/output dirs
+        if name_str.starts_with('.') || name_str == "node_modules" || name_str == "target" {
+            continue;
+        }
+
+        if path.is_file() && name_str == basename {
+            return Some(path);
+        }
+        if path.is_dir() {
+            if let Some(found) = search_by_basename_inner(&path, basename, max_depth, depth + 1, visited)
+            {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+// ── Tests ─────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::fs;
+    use std::io::Write;
+
+    /// Create a temporary directory with a unique name under std::env::temp_dir().
+    fn make_temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("octolink_test_{}_{}", name, std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    // ── parse_file_line ──────────────────────────────────────────────────
+
+    #[test]
+    fn parse_file_line_simple() {
+        let (file, line) = parse_file_line("main.c:42");
+        assert_eq!(file.as_deref(), Some("main.c"));
+        assert_eq!(line, Some(42));
+    }
+
+    #[test]
+    fn parse_file_line_no_line() {
+        let (file, line) = parse_file_line("main");
+        assert!(file.is_none());
+        assert!(line.is_none());
+    }
+
+    #[test]
+    fn parse_file_line_invalid_line_number() {
+        let (file, line) = parse_file_line("main.c:abc");
+        assert!(file.is_none());
+        assert!(line.is_none());
+    }
+
+    #[test]
+    fn parse_file_line_path_with_colons() {
+        // "C:/Users/test/main.c:10" — rfind(':') should find the last colon
+        let (file, line) = parse_file_line("C:/Users/test/main.c:10");
+        assert_eq!(file.as_deref(), Some("C:/Users/test/main.c"));
+        assert_eq!(line, Some(10));
+    }
+
+    #[test]
+    fn parse_file_line_zero_line() {
+        let (file, line) = parse_file_line("test.rs:0");
+        assert_eq!(file.as_deref(), Some("test.rs"));
+        assert_eq!(line, Some(0));
+    }
+
+    // ── truncate ─────────────────────────────────────────────────────────
+
+    #[test]
+    fn truncate_short_string_unchanged() {
+        assert_eq!(truncate("hello", 10), "hello");
+    }
+
+    #[test]
+    fn truncate_exact_boundary() {
+        assert_eq!(truncate("hello", 5), "hello");
+    }
+
+    #[test]
+    fn truncate_ascii_adds_ellipsis() {
+        let result = truncate("hello world", 5);
+        assert_eq!(result, "hello…");
+    }
+
+    #[test]
+    fn truncate_chinese_utf8_boundary() {
+        // 中 = 3 bytes in UTF-8
+        let s = "中文测试内容";
+        // Each Chinese char is 3 bytes. truncate at 7 bytes should cut at 6 (2 chars).
+        let result = truncate(s, 7);
+        assert!(result.ends_with('…'));
+        assert!(result.len() <= 10); // 6 bytes + 3 bytes for '…'
+    }
+
+    #[test]
+    fn truncate_chinese_exact_char_boundary() {
+        // 3 Chinese chars = 9 bytes. Truncate at 9 should keep all 3.
+        let s = "中文字";
+        assert_eq!(truncate(s, 9), "中文字");
+    }
+
+    #[test]
+    fn truncate_empty_string() {
+        assert_eq!(truncate("", 5), "");
+    }
+
+    #[test]
+    fn truncate_zero_max_len() {
+        // max_len=0: end=0, s[..0] is valid, so we get "…"
+        assert_eq!(truncate("abc", 0), "…");
+    }
+
+    // ── extract_mi_value ─────────────────────────────────────────────────
+
+    #[test]
+    fn extract_mi_value_simple() {
+        let raw = r#"frame={addr="0x08001234",func="main"}"#;
+        assert_eq!(extract_mi_value(raw, "func").as_deref(), Some("main"));
+        assert_eq!(
+            extract_mi_value(raw, "addr").as_deref(),
+            Some("0x08001234")
+        );
+    }
+
+    #[test]
+    fn extract_mi_value_missing_key() {
+        let raw = r#"frame={addr="0x08001234"}"#;
+        assert!(extract_mi_value(raw, "func").is_none());
+    }
+
+    #[test]
+    fn extract_mi_value_empty_value() {
+        let raw = r#"func="""#;
+        assert_eq!(extract_mi_value(raw, "func").as_deref(), Some(""));
+    }
+
+    #[test]
+    fn extract_mi_value_no_closing_quote() {
+        let raw = r#"func="main"#;
+        assert!(extract_mi_value(raw, "func").is_none());
+    }
+
+    #[test]
+    fn extract_mi_value_line_number() {
+        let raw = r#"line="42""#;
+        assert_eq!(extract_mi_value(raw, "line").as_deref(), Some("42"));
+    }
+
+    // ── parse_frame_from_stop_reason ─────────────────────────────────────
+
+    #[test]
+    fn parse_frame_full() {
+        let raw = r#"*stopped,reason="breakpoint-hit",frame={addr="0x08001234",func="main",file="main.c",line="42"}"#;
+        let (pc, func, file, line) = parse_frame_from_stop_reason(raw);
+        assert_eq!(pc.as_deref(), Some("0x08001234"));
+        assert_eq!(func.as_deref(), Some("main"));
+        assert_eq!(file.as_deref(), Some("main.c"));
+        assert_eq!(line, Some(42));
+    }
+
+    #[test]
+    fn parse_frame_partial() {
+        let raw = r#"frame={func="handler",addr="0x08000000"}"#;
+        let (pc, func, file, line) = parse_frame_from_stop_reason(raw);
+        assert_eq!(pc.as_deref(), Some("0x08000000"));
+        assert_eq!(func.as_deref(), Some("handler"));
+        assert!(file.is_none());
+        assert!(line.is_none());
+    }
+
+    #[test]
+    fn parse_frame_empty() {
+        let (pc, func, file, line) = parse_frame_from_stop_reason("");
+        assert!(pc.is_none());
+        assert!(func.is_none());
+        assert!(file.is_none());
+        assert!(line.is_none());
+    }
+
+    // ── parse_stop_reason_summary ────────────────────────────────────────
+
+    #[test]
+    fn parse_stop_reason_summary_hit() {
+        let raw = r#"*stopped,reason="breakpoint-hit",frame={...}"#;
+        assert_eq!(
+            parse_stop_reason_summary(raw).as_deref(),
+            Some("breakpoint-hit")
+        );
+    }
+
+    #[test]
+    fn parse_stop_reason_summary_none() {
+        assert!(parse_stop_reason_summary("no reason here").is_none());
+    }
+
+    // ── extract_result_field ─────────────────────────────────────────────
+
+    #[test]
+    fn extract_result_field_string_value() {
+        let json = r#"{"value":"42","type":"int"}"#;
+        assert_eq!(
+            extract_result_field(json, "value").as_deref(),
+            Some("42")
+        );
+    }
+
+    #[test]
+    fn extract_result_field_number_value() {
+        let json = r#"{"count": 123, "ok": true}"#;
+        assert_eq!(
+            extract_result_field(json, "count").as_deref(),
+            Some("123")
+        );
+    }
+
+    #[test]
+    fn extract_result_field_null_value() {
+        let json = r#"{"value": null}"#;
+        assert!(extract_result_field(json, "value").is_none());
+    }
+
+    #[test]
+    fn extract_result_field_missing_key() {
+        let json = r#"{"other": 1}"#;
+        assert!(extract_result_field(json, "value").is_none());
+    }
+
+    #[test]
+    fn extract_result_field_bool_value() {
+        let json = r#"{"ok": true}"#;
+        assert_eq!(extract_result_field(json, "ok").as_deref(), Some("true"));
+    }
+
+    // ── normalize_path ───────────────────────────────────────────────────
+
+    #[test]
+    fn normalize_path_backslashes() {
+        assert_eq!(normalize_path("C:\\Users\\test"), "C:/Users/test");
+    }
+
+    #[test]
+    fn normalize_path_already_forward() {
+        assert_eq!(normalize_path("/home/user"), "/home/user");
+    }
+
+    #[test]
+    fn normalize_path_mixed() {
+        assert_eq!(normalize_path("C:\\Users/test\\file"), "C:/Users/test/file");
+    }
+
+    // ── is_absolute_path ─────────────────────────────────────────────────
+
+    #[test]
+    fn is_absolute_unix() {
+        assert!(is_absolute_path("/home/user/main.c"));
+    }
+
+    #[test]
+    fn is_absolute_windows_drive() {
+        assert!(is_absolute_path("C:/Users/test"));
+    }
+
+    #[test]
+    fn is_absolute_windows_drive_backslash() {
+        assert!(is_absolute_path("C:\\Users\\test"));
+    }
+
+    #[test]
+    fn is_absolute_relative() {
+        assert!(!is_absolute_path("src/main.c"));
+    }
+
+    #[test]
+    fn is_absolute_empty() {
+        assert!(!is_absolute_path(""));
+    }
+
+    #[test]
+    fn is_absolute_single_char() {
+        assert!(!is_absolute_path("a"));
+    }
+
+    // ── extract_suffix_after_common_prefix ───────────────────────────────
+
+    #[test]
+    fn extract_suffix_core_src() {
+        let path = "/home/builder/project/Core/Src/main.c";
+        assert_eq!(
+            extract_suffix_after_common_prefix(path).as_deref(),
+            Some("Core/Src/main.c")
+        );
+    }
+
+    #[test]
+    fn extract_suffix_users() {
+        let path = "C:/Users/dev/project/main.c";
+        assert_eq!(
+            extract_suffix_after_common_prefix(path).as_deref(),
+            Some("Users/dev/project/main.c")
+        );
+    }
+
+    #[test]
+    fn extract_suffix_no_match() {
+        assert!(extract_suffix_after_common_prefix("/random/path/file.c").is_none());
+    }
+
+    #[test]
+    fn extract_suffix_starts_with_prefix() {
+        // "src/main.c" starts with "src/"
+        assert_eq!(
+            extract_suffix_after_common_prefix("src/main.c").as_deref(),
+            Some("src/main.c")
+        );
+    }
+
+    // ── parse_single_breakpoint ──────────────────────────────────────────
+
+    #[test]
+    fn parse_single_breakpoint_full() {
+        let block = r#"bkpt={number="1",type="breakpoint",enabled="y",addr="0x08001000",func="main",file="main.c",line="10",cond="",times="0"}"#;
+        let bp = parse_single_breakpoint(block);
+        assert_eq!(bp.id, "1");
+        assert_eq!(bp.bp_type, "breakpoint");
+        assert!(bp.enabled);
+        assert_eq!(bp.address.as_deref(), Some("0x08001000"));
+        assert_eq!(bp.function.as_deref(), Some("main"));
+        assert_eq!(bp.file.as_deref(), Some("main.c"));
+        assert_eq!(bp.line, Some(10));
+        assert_eq!(bp.hit_count, 0);
+    }
+
+    #[test]
+    fn parse_single_breakpoint_disabled() {
+        let block = r#"bkpt={number="2",type="breakpoint",enabled="n"}"#;
+        let bp = parse_single_breakpoint(block);
+        assert_eq!(bp.id, "2");
+        assert!(!bp.enabled);
+    }
+
+    #[test]
+    fn parse_single_breakpoint_hit_count() {
+        let block = r#"bkpt={number="3",type="breakpoint",enabled="y",times="7"}"#;
+        let bp = parse_single_breakpoint(block);
+        assert_eq!(bp.hit_count, 7);
+    }
+
+    #[test]
+    fn parse_single_breakpoint_with_condition() {
+        let block = r#"bkpt={number="4",type="breakpoint",enabled="y",cond="x > 5"}"#;
+        let bp = parse_single_breakpoint(block);
+        assert_eq!(bp.condition.as_deref(), Some("x > 5"));
+    }
+
+    // ── parse_breakpoints_from_mi ────────────────────────────────────────
+
+    #[test]
+    fn parse_breakpoints_multiple() {
+        let raw = r#"^done,BreakpointTable={nr_rows="2",nr_cols="6",hdr=[...],body=[bkpt={number="1",type="breakpoint",enabled="y",addr="0x08001000",func="main",file="main.c",line="10",times="0"},bkpt={number="2",type="breakpoint",enabled="y",addr="0x08002000",func="handler",file="handler.c",line="5",times="3"}]}"#;
+        let bps = parse_breakpoints_from_mi(raw);
+        assert_eq!(bps.len(), 2);
+        assert_eq!(bps[0].id, "1");
+        assert_eq!(bps[0].function.as_deref(), Some("main"));
+        assert_eq!(bps[1].id, "2");
+        assert_eq!(bps[1].function.as_deref(), Some("handler"));
+        assert_eq!(bps[1].hit_count, 3);
+    }
+
+    #[test]
+    fn parse_breakpoints_empty() {
+        let bps = parse_breakpoints_from_mi("^done,BreakpointTable={nr_rows=\"0\"}");
+        assert!(bps.is_empty());
+    }
+
+    // ── extract_frame_from_result ────────────────────────────────────────
+
+    #[test]
+    fn extract_frame_from_result_json_format() {
+        let json = r#"{"file":"main.c","line":42}"#;
+        let (file, line) = extract_frame_from_result(json);
+        assert_eq!(file.as_deref(), Some("main.c"));
+        assert_eq!(line, Some(42));
+    }
+
+    #[test]
+    fn extract_frame_from_result_mi_format() {
+        let raw = r#"file="test.rs",line="100""#;
+        let (file, line) = extract_frame_from_result(raw);
+        assert_eq!(file.as_deref(), Some("test.rs"));
+        assert_eq!(line, Some(100));
+    }
+
+    #[test]
+    fn extract_frame_from_result_empty() {
+        let (file, line) = extract_frame_from_result("{}");
+        assert!(file.is_none());
+        assert!(line.is_none());
+    }
+
+    // ── detect_breakpoint_from_result ────────────────────────────────────
+
+    #[test]
+    fn detect_breakpoint_hit() {
+        let json = r#"{"rawResponse":"*stopped,reason=\"breakpoint-hit\",bkptno=\"1\",frame={addr=\"0x08001000\",func=\"main\",file=\"main.c\",line=\"10\"}}"}"#;
+        let result = detect_breakpoint_from_result(json);
+        assert!(result.is_some());
+        let (bp_num, func, file, line) = result.unwrap();
+        assert_eq!(bp_num, "1");
+        assert_eq!(func.as_deref(), Some("main"));
+        assert_eq!(file.as_deref(), Some("main.c"));
+        assert_eq!(line, Some(10));
+    }
+
+    #[test]
+    fn detect_breakpoint_not_hit() {
+        let json = r#"{"rawResponse":"*stopped,reason=\"signal-received\""}"#;
+        assert!(detect_breakpoint_from_result(json).is_none());
+    }
+
+    #[test]
+    fn detect_breakpoint_no_raw_response() {
+        let json = r#"{"value": 42}"#;
+        assert!(detect_breakpoint_from_result(json).is_none());
+    }
+
+    // ── try_read_path ────────────────────────────────────────────────────
+
+    #[test]
+    fn try_read_path_existing_file() {
+        let dir = make_temp_dir("try_read");
+        let file = dir.join("test.txt");
+        fs::write(&file, "hello world").unwrap();
+
+        let result = try_read_path(&file.to_string_lossy());
+        assert!(result.is_some());
+        let r = result.unwrap();
+        assert!(r.exists);
+        assert_eq!(r.content.as_deref(), Some("hello world"));
+        assert!(r.error.is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn try_read_path_nonexistent_file() {
+        let result = try_read_path("/nonexistent/path/file.txt");
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn try_read_path_directory() {
+        let dir = make_temp_dir("try_read_dir");
+        let result = try_read_path(&dir.to_string_lossy());
+        // A directory is not a file, so should return None
+        assert!(result.is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ── get_agent_debug_source ───────────────────────────────────────────
+
+    #[test]
+    fn get_agent_debug_source_direct_path() {
+        let dir = make_temp_dir("direct_path");
+        let file = dir.join("main.c");
+        fs::write(&file, "int main() {}").unwrap();
+
+        let result = get_agent_debug_source(file.to_string_lossy().to_string(), None);
+        assert!(result.exists);
+        assert_eq!(result.content.as_deref(), Some("int main() {}"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn get_agent_debug_source_with_source_root_relative() {
+        let dir = make_temp_dir("source_root");
+        let sub = dir.join("src");
+        fs::create_dir_all(&sub).unwrap();
+        let file = sub.join("main.c");
+        fs::write(&file, "void init() {}").unwrap();
+
+        let result = get_agent_debug_source(
+            "src/main.c".to_string(),
+            Some(dir.to_string_lossy().to_string()),
+        );
+        assert!(result.exists);
+        assert_eq!(result.content.as_deref(), Some("void init() {}"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn get_agent_debug_source_with_source_root_not_found() {
+        let dir = make_temp_dir("not_found");
+        let result = get_agent_debug_source(
+            "missing.c".to_string(),
+            Some(dir.to_string_lossy().to_string()),
+        );
+        assert!(!result.exists);
+        assert!(result.error.is_some());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn get_agent_debug_source_invalid_root() {
+        let result = get_agent_debug_source(
+            "main.c".to_string(),
+            Some("/nonexistent_root_dir_12345".to_string()),
+        );
+        assert!(!result.exists);
+        assert!(result.error.as_deref().unwrap().contains("does not exist"));
+    }
+
+    #[test]
+    fn get_agent_debug_source_no_root_no_file() {
+        let result = get_agent_debug_source(
+            "/absolutely/nonexistent/path/main.c".to_string(),
+            None,
+        );
+        assert!(!result.exists);
+        assert!(result.error.is_some());
+    }
+
+    // ── get_agent_debug_source: common prefix extraction ─────────────────
+
+    #[test]
+    fn get_agent_debug_source_common_prefix_core_src() {
+        // Simulate a path with /Core/Src/ prefix that should be found via suffix extraction
+        let dir = make_temp_dir("common_prefix");
+        let sub = dir.join("Core").join("Src");
+        fs::create_dir_all(&sub).unwrap();
+        let file = sub.join("main.c");
+        fs::write(&file, "int main() { return 0; }").unwrap();
+
+        // Use an absolute path with a fake prefix but with /Core/Src/ in it
+        let fake_path = "/fake/home/builder/project/Core/Src/main.c".to_string();
+        let result = get_agent_debug_source(
+            fake_path,
+            Some(dir.to_string_lossy().to_string()),
+        );
+        assert!(result.exists, "should find file via common prefix suffix extraction");
+        assert_eq!(result.content.as_deref(), Some("int main() { return 0; }"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ── get_agent_debug_source: basename search ──────────────────────────
+
+    #[test]
+    fn get_agent_debug_source_basename_search() {
+        let dir = make_temp_dir("basename_search");
+        let sub = dir.join("deep").join("nested").join("path");
+        fs::create_dir_all(&sub).unwrap();
+        let file = sub.join("rare_file.c");
+        fs::write(&file, "/* found */").unwrap();
+
+        // The file won't be found by direct path or suffix extraction,
+        // but basename search should find it.
+        let result = get_agent_debug_source(
+            "/some/other/path/rare_file.c".to_string(),
+            Some(dir.to_string_lossy().to_string()),
+        );
+        assert!(result.exists, "should find file via basename search");
+        assert_eq!(result.content.as_deref(), Some("/* found */"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ── get_agent_debug_source: Chinese path / content ───────────────────
+
+    #[test]
+    fn get_agent_debug_source_chinese_content() {
+        let dir = make_temp_dir("chinese_content");
+        let file = dir.join("test.c");
+        let content = "// 中文注释\nint main() { return 0; }\n// 结束";
+        fs::write(&file, content).unwrap();
+
+        let result = get_agent_debug_source(file.to_string_lossy().to_string(), None);
+        assert!(result.exists);
+        assert_eq!(result.content.as_deref(), Some(content));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn get_agent_debug_source_chinese_filename() {
+        let dir = make_temp_dir("chinese_name");
+        let file = dir.join("测试文件.c");
+        fs::write(&file, "int x = 1;").unwrap();
+
+        let result = get_agent_debug_source(file.to_string_lossy().to_string(), None);
+        assert!(result.exists);
+        assert_eq!(result.content.as_deref(), Some("int x = 1;"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ── search_by_basename ───────────────────────────────────────────────
+
+    #[test]
+    fn search_by_basename_finds_nested() {
+        let dir = make_temp_dir("search_nested");
+        let sub = dir.join("a").join("b").join("c");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("target.c"), "").unwrap();
+
+        let found = search_by_basename(&dir, "target.c", 6);
+        assert!(found.is_some());
+        assert!(found.unwrap().ends_with("target.c"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_by_basename_respects_depth() {
+        let dir = make_temp_dir("search_depth");
+        let sub = dir.join("a").join("b").join("c").join("d").join("e").join("f").join("g");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("deep.c"), "").unwrap();
+
+        // depth=6 should not find a file 7 levels deep
+        let found = search_by_basename(&dir, "deep.c", 6);
+        assert!(found.is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_by_basename_skips_hidden() {
+        let dir = make_temp_dir("search_hidden");
+        let hidden = dir.join(".hidden");
+        fs::create_dir_all(&hidden).unwrap();
+        fs::write(hidden.join("secret.c"), "").unwrap();
+        // Also add a visible file
+        fs::write(dir.join("secret.c"), "").unwrap();
+
+        let found = search_by_basename(&dir, "secret.c", 2);
+        assert!(found.is_some());
+        // Should find the non-hidden one
+        assert!(!found.unwrap().to_string_lossy().contains(".hidden"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ── try_read_path: file too large guard ──────────────────────────────
+
+    #[test]
+    fn try_read_path_rejects_oversized_file() {
+        let dir = make_temp_dir("oversized");
+        let file = dir.join("huge.c");
+        // Create a file just over the limit
+        let size = (MAX_SOURCE_FILE_BYTES + 1) as usize;
+        let data = vec![b'x'; size];
+        let mut f = fs::File::create(&file).unwrap();
+        f.write_all(&data).unwrap();
+        drop(f);
+
+        let result = try_read_path(&file.to_string_lossy());
+        assert!(result.is_some());
+        let r = result.unwrap();
+        assert!(r.exists);
+        assert!(r.content.is_none());
+        assert!(r.error.as_deref().unwrap().contains("File too large"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ── classify_tool_event: breakpoint tools ────────────────────────────
+
+    #[test]
+    fn classify_tool_event_set_breakpoint() {
+        let args = json!({"location": "main.c:42"});
+        let result_json = r#"{"breakpointNumber": 1}"#;
+        let (event_type, summary, _detail, file, line) =
+            classify_tool_event("gdb_set_breakpoint", &args, result_json, true);
+        assert_eq!(event_type, "breakpoint_set");
+        assert!(summary.contains("main.c:42"));
+        assert_eq!(file.as_deref(), Some("main.c"));
+        assert_eq!(line, Some(42));
+    }
+
+    #[test]
+    fn classify_tool_event_delete_breakpoint() {
+        let args = json!({"breakpointId": "3"});
+        let (event_type, summary, _, _, _) =
+            classify_tool_event("gdb_delete_breakpoint", &args, "", true);
+        assert_eq!(event_type, "breakpoint_delete");
+        assert!(summary.contains("#3"));
+    }
+
+    #[test]
+    fn classify_tool_event_list_breakpoints() {
+        let args = json!({});
+        let (event_type, summary, _, _, _) =
+            classify_tool_event("gdb_list_breakpoints", &args, "", true);
+        assert_eq!(event_type, "breakpoint_list");
+        assert!(summary.contains("List breakpoints"));
+    }
+
+    // ── classify_tool_event: target control ──────────────────────────────
+
+    #[test]
+    fn classify_tool_event_target_continue() {
+        let args = json!({});
+        let (event_type, _, _, _, _) =
+            classify_tool_event("target_continue", &args, "", true);
+        assert_eq!(event_type, "target_continue");
+    }
+
+    #[test]
+    fn classify_tool_event_target_step() {
+        let args = json!({});
+        let (event_type, summary, _, _, _) =
+            classify_tool_event("target_step", &args, "{}", true);
+        assert_eq!(event_type, "target_step");
+        assert!(summary.contains("Step"));
+    }
+
+    // ── classify_tool_event: expression evaluation ───────────────────────
+
+    #[test]
+    fn classify_tool_event_evaluate_expression() {
+        let args = json!({"expression": "myVar"});
+        let result_json = r#"{"value": "42"}"#;
+        let (event_type, summary, detail, _, _) =
+            classify_tool_event("gdb_evaluate_expression", &args, result_json, true);
+        assert_eq!(event_type, "expression_eval");
+        assert!(summary.contains("myVar"));
+        assert!(detail.unwrap().contains("42"));
+    }
+
+    // ── classify_tool_event: debug_get_source_context ────────────────────
+
+    #[test]
+    fn classify_tool_event_source_context_with_file() {
+        let args = json!({"file": "main.c", "line": 10});
+        let (event_type, summary, _, _, _) =
+            classify_tool_event("debug_get_source_context", &args, "", true);
+        assert_eq!(event_type, "info");
+        assert!(summary.contains("main.c:10"));
+    }
+
+    #[test]
+    fn classify_tool_event_source_context_no_file() {
+        let args = json!({});
+        let (event_type, summary, _, _, _) =
+            classify_tool_event("debug_get_source_context", &args, "", true);
+        assert_eq!(event_type, "info");
+        assert!(summary.contains("current location"));
+    }
+
+    // ── classify_tool_event: unknown tool fallback ───────────────────────
+
+    #[test]
+    fn classify_tool_event_unknown_tool() {
+        let args = json!({});
+        let (event_type, summary, _, _, _) =
+            classify_tool_event("some_new_tool", &args, "", true);
+        assert_eq!(event_type, "mcp_tool_call");
+        assert!(summary.contains("some_new_tool"));
+    }
+
+    // ── classify_tool_event: failure detail ──────────────────────────────
+
+    #[test]
+    fn classify_tool_event_set_breakpoint_failure() {
+        let args = json!({"location": "main.c:10"});
+        let result_json = r#"{"error": "not found"}"#;
+        let (_, summary, detail, _, _) =
+            classify_tool_event("gdb_set_breakpoint", &args, result_json, false);
+        // Summary now includes tool name and brief error
+        assert!(summary.contains("FAIL gdb_set_breakpoint"));
+        assert!(summary.contains("not found"));
+        // Detail contains the error message
+        assert_eq!(detail.unwrap(), "not found");
+    }
+
+    #[test]
+    fn classify_tool_event_evaluate_expression_failure() {
+        let args = json!({"expression": "myVar"});
+        let result_json = r#"{"error": "target not halted"}"#;
+        let (_, summary, detail, _, _) =
+            classify_tool_event("gdb_evaluate_expression", &args, result_json, false);
+        assert!(summary.contains("FAIL gdb_evaluate_expression"));
+        assert!(summary.contains("target not halted"));
+        assert_eq!(detail.unwrap(), "target not halted");
+    }
+
+    #[test]
+    fn classify_tool_event_write_variable_failure() {
+        let args = json!({"expression": "x", "value": "10"});
+        let result_json = r#"{"error": "target is running"}"#;
+        let (_, summary, detail, _, _) =
+            classify_tool_event("write_gdb_variable", &args, result_json, false);
+        assert!(summary.contains("FAIL write_gdb_variable"));
+        assert!(summary.contains("target is running"));
+        assert_eq!(detail.unwrap(), "target is running");
+    }
+
+    #[test]
+    fn classify_tool_event_mi_command_failure() {
+        let args = json!({"command": "-data-evaluate-expression foo"});
+        let result_json = r#"{"error": "GDB timeout"}"#;
+        let (_, summary, detail, _, _) =
+            classify_tool_event("gdb_send_mi_command", &args, result_json, false);
+        assert!(summary.contains("FAIL gdb_send_mi_command"));
+        assert!(summary.contains("GDB timeout"));
+        assert_eq!(detail.unwrap(), "GDB timeout");
+    }
+
+    #[test]
+    fn classify_tool_event_memory_read_failure() {
+        let args = json!({"address": "0x4000", "length": 64});
+        let result_json = r#"{"error": "invalid address"}"#;
+        let (_, summary, detail, _, _) =
+            classify_tool_event("read_memory_bytes", &args, result_json, false);
+        assert!(summary.contains("FAIL memory_read"));
+        assert!(summary.contains("invalid address"));
+        assert_eq!(detail.unwrap(), "invalid address");
+    }
+
+    #[test]
+    fn classify_tool_event_delete_breakpoint_failure() {
+        let args = json!({"breakpointId": "3"});
+        let result_json = r#"{"error": "breakpoint not found"}"#;
+        let (_, summary, detail, _, _) =
+            classify_tool_event("gdb_delete_breakpoint", &args, result_json, false);
+        assert!(summary.contains("FAIL gdb_delete_breakpoint #3"));
+        assert!(summary.contains("breakpoint not found"));
+        assert_eq!(detail.unwrap(), "breakpoint not found");
+    }
+
+    // ── extract_error_brief ─────────────────────────────────────────────
+
+    #[test]
+    fn extract_error_brief_from_error_field() {
+        let json = r#"{"error": "something went wrong"}"#;
+        assert_eq!(extract_error_brief(json), "something went wrong");
+    }
+
+    #[test]
+    fn extract_error_brief_from_message_field() {
+        let json = r#"{"message": "GDB timeout"}"#;
+        assert_eq!(extract_error_brief(json), "GDB timeout");
+    }
+
+    #[test]
+    fn extract_error_brief_from_warning_field() {
+        let json = r#"{"warning": "partial result"}"#;
+        assert_eq!(extract_error_brief(json), "partial result");
+    }
+
+    #[test]
+    fn extract_error_brief_fallback() {
+        let json = r#"{"other": "data"}"#;
+        assert_eq!(extract_error_brief(json), "unknown error");
+    }
+
+    #[test]
+    fn extract_error_brief_empty() {
+        assert_eq!(extract_error_brief("{}"), "unknown error");
+    }
+}

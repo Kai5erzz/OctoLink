@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>OctoLink Agent Debug Inspector</title>
+    <style>
+      /* Inline fallback — visible until React mounts */
+      body {
+        margin: 0;
+        background: #15110d;
+        color: #a8947e;
+        font-family: system-ui, -apple-system, sans-serif;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        height: 100vh;
+        overflow: hidden;
+      }
+      #loading-fallback {
+        text-align: center;
+        opacity: 0.8;
+      }
+      #loading-fallback .spinner {
+        width: 32px; height: 32px;
+        border: 3px solid #443526;
+        border-top-color: #f59e0b;
+        border-radius: 50%;
+        animation: spin 0.8s linear infinite;
+        margin: 0 auto 16px;
+      }
+      @keyframes spin { to { transform: rotate(360deg); } }
+      #loading-fallback p { font-size: 13px; margin: 4px 0; }
+      #loading-fallback .hint { font-size: 11px; color: #5a4632; }
+      /* Hide fallback once React renders */
+      #loading-fallback.resolved { display: none; }
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <!-- Fallback: shown until React.createRoot().render() replaces #root content -->
+      <div id="loading-fallback">
+        <div class="spinner"></div>
+        <p>Loading Inspector...</p>
+        <p class="hint">If this persists, close and reopen the window.</p>
+      </div>
+    </div>
+    <script type="module" src="/src/inspector/main.tsx"></script>
+  </body>
+</html>

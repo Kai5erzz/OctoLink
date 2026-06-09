@@ -38,8 +38,8 @@ export class AppErrorBoundary extends React.Component<
           color: "#f4eadc",
         }}
       >
-        <h1>OctoLink 前端渲染失败</h1>
-        <p>这通常是布局状态或组件渲染异常导致的。</p>
+        <h1>OctoLink Render Error</h1>
+        <p>This is usually caused by a layout state or component rendering issue.</p>
         <pre
           style={{
             whiteSpace: "pre-wrap",
@@ -54,7 +54,7 @@ export class AppErrorBoundary extends React.Component<
           {String(this.state.error?.stack || this.state.error?.message || this.state.error)}
         </pre>
         <button onClick={this.resetLayoutAndReload}>
-          清理布局缓存并重载
+          Clear Layout Cache and Reload
         </button>
       </div>
     );

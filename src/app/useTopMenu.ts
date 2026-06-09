@@ -11,10 +11,13 @@ export function useTopMenu(onOpenSettings: () => void) {
     setActiveMenu((prev) => (prev === menu ? null : menu));
   }
 
+  // Use mousedown (not click) so the menu closes before native drag handlers
+  // can interfere. Dropdown items call onMouseDown stopPropagation to prevent
+  // this listener from firing when clicking inside the dropdown.
   useEffect(() => {
     const close = () => setActiveMenu(null);
-    window.addEventListener("click", close);
-    return () => window.removeEventListener("click", close);
+    window.addEventListener("mousedown", close);
+    return () => window.removeEventListener("mousedown", close);
   }, []);
 
   return { activeMenu, setActiveMenu, toggleMenu };
