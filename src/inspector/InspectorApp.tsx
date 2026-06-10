@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -374,8 +374,13 @@ export function InspectorApp() {
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [lastActionResult, setLastActionResult] = useState<string | null>(null);
   const [breakpointFlash, setBreakpointFlash] = useState<InspectorTimelineEvent | null>(null);
-  const lastBreakpointHitIdRef = useRef<string | null>(null);
   const busyText = busyAction ? ((debugUi as Record<string, string>)[busyAction] ?? busyAction) : null;
+
+  // Derive latest breakpoint hit from timeline (replaces .find() in useEffect)
+  const latestBreakpointHit = useMemo(
+    () => state.timeline.find((evt) => evt.type === "breakpoint_hit") ?? null,
+    [state.timeline],
+  );
 
   // ── Source Root ─────────────────────────────────────────────────────
   const [sourceRoot, setSourceRoot] = useState<string>(() => {
@@ -394,21 +399,15 @@ export function InspectorApp() {
   selectedSourceRef.current = selectedSourceLocation;
 
   useEffect(() => {
-    const latestHit = state.timeline.find((evt) => evt.type === "breakpoint_hit");
-    if (!latestHit || latestHit.id === lastBreakpointHitIdRef.current) return;
-    lastBreakpointHitIdRef.current = latestHit.id;
-    setBreakpointFlash(latestHit);
-    setLastActionResult(latestHit.title);
-    if (latestHit.file && latestHit.line) {
-      setSelectedSourceLocation({ file: latestHit.file, line: latestHit.line });
+    if (!latestBreakpointHit) return;
+    setBreakpointFlash(latestBreakpointHit);
+    setLastActionResult(latestBreakpointHit.title);
+    if (latestBreakpointHit.file && latestBreakpointHit.line) {
+      setSelectedSourceLocation({ file: latestBreakpointHit.file, line: latestBreakpointHit.line });
     }
-  }, [state.timeline]);
-
-  useEffect(() => {
-    if (!breakpointFlash) return;
     const id = window.setTimeout(() => setBreakpointFlash(null), 6500);
     return () => window.clearTimeout(id);
-  }, [breakpointFlash]);
+  }, [latestBreakpointHit]);
 
   // ── Polling ─────────────────────────────────────────────────────────
   const refreshInFlight = useRef(false);
@@ -530,7 +529,7 @@ export function InspectorApp() {
       if (debounceTimer) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
         if (!cancelled) refreshAll();
-      }, 150);
+      }, 250);
     })
       .then((unlisten) => {
         if (cancelled) unlisten();
@@ -585,18 +584,17 @@ export function InspectorApp() {
     setLastActionResult(null);
     try {
       const result = await action();
-      // Extract message from result if available
       const msg = (result as Record<string, unknown>)?.message;
       if (typeof msg === "string") {
         setLastActionResult(msg);
       }
-      // Refresh state after action (backend records timeline events)
-      setTimeout(() => void refreshAll(), 300);
     } catch (err) {
       console.warn("[Inspector] debug action failed", err);
       setLastActionResult(String(err));
     } finally {
       setBusyAction(null);
+      // Single delayed refresh — gives backend time to settle
+      setTimeout(() => void refreshAll(), 600);
     }
   }, [busyAction, refreshAll]);
 

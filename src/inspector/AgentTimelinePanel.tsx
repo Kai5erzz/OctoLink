@@ -44,7 +44,7 @@ const EVENT_COLOR: Record<InspectorEventType, string> = {
   info: "var(--muted)",
 };
 
-const MAX_TIMELINE_RENDER = 100;
+const MAX_TIMELINE_RENDER = 50;
 
 export function AgentTimelinePanel({ t, events, onClear, onEventClick }: AgentTimelinePanelProps) {
   const [filter, setFilter] = useState<InspectorEventType | "all">("all");

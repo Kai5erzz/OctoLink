@@ -154,6 +154,7 @@ export function CodeReadPanel({
   const bodyRef = useRef<HTMLDivElement>(null);
   const prevFileRef = useRef<string | null>(null);
   const prevLineRef = useRef<number | null>(null);
+  const fetchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // ── Soft wrap toggle ────────────────────────────────────────────────
   const [softWrap, setSoftWrap] = useState<boolean>(() => {
@@ -203,12 +204,19 @@ export function CodeReadPanel({
     }
   }, []);
 
+  // Debounce source fetch to avoid rapid re-fetches during stepping
   useEffect(() => {
+    if (fetchDebounceRef.current) clearTimeout(fetchDebounceRef.current);
     if (effectiveFile) {
-      void fetchSource(effectiveFile, sourceRoot);
+      fetchDebounceRef.current = setTimeout(() => {
+        void fetchSource(effectiveFile, sourceRoot);
+      }, 150);
     } else {
       setSourceResult(null);
     }
+    return () => {
+      if (fetchDebounceRef.current) clearTimeout(fetchDebounceRef.current);
+    };
   }, [effectiveFile, sourceRoot, fetchSource]);
 
   // Parse content into lines

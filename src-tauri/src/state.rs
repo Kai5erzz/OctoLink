@@ -9,7 +9,7 @@ use crate::types::OfflineSymbolIndexerStatus;
 
 // ── Debug Inspector State ─────────────────────────────────────────────────
 
-const MAX_TIMELINE_EVENTS: usize = 200;
+const MAX_TIMELINE_EVENTS: usize = 100;
 const MAX_VARIABLES: usize = 100;
 
 #[derive(Clone, Serialize)]

@@ -1,5 +1,6 @@
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
@@ -97,17 +98,28 @@ fn update_inspector_from_async_stop(app: &AppHandle, raw: &str) {
         }
     };
     if should_record {
+        // Build structured detail instead of dumping raw MI
+        let detail = format!(
+            "reason={} bkpt={} pc={} func={}",
+            reason,
+            bp.as_deref().unwrap_or("-"),
+            pc.as_deref().unwrap_or("-"),
+            func.as_deref().unwrap_or("-"),
+        );
         inspector.record_event(
             event_type,
             "gdb_async_stop",
             &summary_text,
-            Some(raw.to_string()),
+            Some(detail),
             true,
             file,
             line,
         );
     }
 }
+
+static LAST_BP_MODIFIED_EMIT_MS: AtomicU64 = AtomicU64::new(0);
+const BP_MODIFIED_THROTTLE_MS: u64 = 100;
 
 fn update_inspector_breakpoint_modified(app: &AppHandle, raw: &str) {
     let Some(inspector) = app.try_state::<DebugInspectorState>() else {
@@ -297,12 +309,22 @@ pub fn start_gdb_process(
                         }
                         if line_str.starts_with("=breakpoint-modified") {
                             update_inspector_breakpoint_modified(&app_clone, line_str);
-                            let _ = app_clone.emit(
-                                "agent_debug_inspector_state_changed",
-                                InspectorChangesPayload {
-                                    changes: vec!["breakpoints".to_string()],
-                                },
-                            );
+                            // Throttle emit to avoid flooding frontend during rapid stepping
+                            let now = timestamp_ms() as u64;
+                            let last = LAST_BP_MODIFIED_EMIT_MS.load(Ordering::Relaxed);
+                            if now.saturating_sub(last) >= BP_MODIFIED_THROTTLE_MS {
+                                LAST_BP_MODIFIED_EMIT_MS.store(now, Ordering::Relaxed);
+                                let _ = app_clone.emit(
+                                    "agent_debug_inspector_state_changed",
+                                    InspectorChangesPayload {
+                                        changes: vec![
+                                            "breakpoints".to_string(),
+                                            "timeline".to_string(),
+                                            "target".to_string(),
+                                        ],
+                                    },
+                                );
+                            }
                         }
 
                         if let Some((token, result_class, _)) = parse_token_result(line_str) {
