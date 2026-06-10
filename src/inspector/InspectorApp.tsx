@@ -8,9 +8,18 @@ import {
   windowMinimizeLabel,
   windowToggleMaximizeLabel,
   windowCloseLabel,
+  resetHaltTarget,
+  evaluateExpression,
+  writeGdbVariable,
+  inspectorSetBreakpoint,
+  inspectorDeleteBreakpoint,
+  inspectorStepInto,
+  inspectorStepOver,
+  inspectorStepOut,
+  inspectorInterruptTarget,
+  inspectorContinueTarget,
   type DebugInspectorStateSnapshot,
   type InspectorTimelineEntry,
-  type InspectorSourceReadResult,
 } from "../app/tauriApi";
 import type {
   InspectorState,
@@ -27,6 +36,7 @@ import { BreakpointPanel } from "./BreakpointPanel";
 import { VariableWatchPanel } from "./VariableWatchPanel";
 import { CodeReadPanel } from "./CodeReadPanel";
 import { AgentTimelinePanel } from "./AgentTimelinePanel";
+import { FileTreePanel } from "./FileTreePanel";
 
 /** Lightweight i18n dictionary — all strings are plain ASCII/UTF-8 safe */
 const I18N = {
@@ -35,6 +45,7 @@ const I18N = {
     targetStatus: "目标状态",
     breakpoints: "断点",
     variables: "变量监视",
+    fileTree: "文件树",
     codeArea: "代码阅读",
     timeline: "Agent 调试时间线",
     connected: "已连接",
@@ -83,6 +94,9 @@ const I18N = {
     continueAction: "继续",
     interruptAction: "中断",
     stepAction: "单步",
+    nextAction: "下一步",
+    stepOutAction: "跳出",
+    resetHaltAction: "复位暂停",
     breakpointSet: "设置断点",
     breakpointDelete: "删除断点",
     breakpointHit: "命中断点",
@@ -91,12 +105,49 @@ const I18N = {
     variableWrite: "写变量",
     error: "错误",
     info: "信息",
+    // Debug controls
+    debugControls: "调试控制",
+    continueBtn: "继续",
+    interruptBtn: "中断",
+    stepBtn: "单步",
+    nextBtn: "下一步",
+    stepOutBtn: "跳出",
+    resetHaltBtn: "复位暂停",
+    refreshStateBtn: "刷新状态",
+    // Busy action labels
+    actionContinuing: "正在继续...",
+    actionInterrupting: "正在中断...",
+    actionStepping: "正在单步...",
+    actionReseting: "正在复位...",
+    actionRefreshing: "正在刷新...",
+    // File tree
+    noFiles: "未找到源文件",
+    // Code panel
+    search: "搜索 (Ctrl+F)",
+    closeSearch: "关闭搜索",
+    searchPlaceholder: "搜索...",
+    enableSoftWrap: "启用自动换行",
+    disableSoftWrap: "禁用自动换行",
+    setBreakpoint: "设置断点",
+    removeBreakpoint: "移除断点",
+    // Variable watch
+    expressionPlaceholder: "表达式 (如 myVar)",
+    valuePlaceholder: "值",
+    read: "读取",
+    write: "写入",
+    cancel: "取消",
+    writeMode: "写入模式",
+    // Breakpoint
+    deleteBreakpoint: "删除断点",
+    // Status
+    userAction: "用户操作",
   },
   en: {
     title: "OctoLink Agent Debug Inspector",
     targetStatus: "Target Status",
     breakpoints: "Breakpoints",
     variables: "Variable Watch",
+    fileTree: "File Tree",
     codeArea: "Code Reader",
     timeline: "Agent Debug Timeline",
     connected: "Connected",
@@ -143,6 +194,9 @@ const I18N = {
     continueAction: "Continue",
     interruptAction: "Interrupt",
     stepAction: "Step",
+    nextAction: "Next",
+    stepOutAction: "Step Out",
+    resetHaltAction: "Reset Halt",
     breakpointSet: "Breakpoint Set",
     breakpointDelete: "Breakpoint Delete",
     breakpointHit: "Breakpoint Hit",
@@ -151,6 +205,36 @@ const I18N = {
     variableWrite: "Variable Write",
     error: "Error",
     info: "Info",
+    debugControls: "Debug Controls",
+    continueBtn: "Continue",
+    interruptBtn: "Interrupt",
+    stepBtn: "Step",
+    nextBtn: "Next",
+    stepOutBtn: "Step Out",
+    resetHaltBtn: "Reset Halt",
+    refreshStateBtn: "Refresh",
+    // Busy action labels
+    actionContinuing: "Continuing...",
+    actionInterrupting: "Interrupting...",
+    actionStepping: "Stepping...",
+    actionReseting: "Resetting...",
+    actionRefreshing: "Refreshing...",
+    noFiles: "No source files found",
+    search: "Search (Ctrl+F)",
+    closeSearch: "Close search",
+    searchPlaceholder: "Search...",
+    enableSoftWrap: "Enable soft wrap",
+    disableSoftWrap: "Disable soft wrap",
+    setBreakpoint: "Set breakpoint",
+    removeBreakpoint: "Remove breakpoint",
+    expressionPlaceholder: "Expression (e.g. myVar)",
+    valuePlaceholder: "Value",
+    read: "Read",
+    write: "Write",
+    cancel: "Cancel",
+    writeMode: "Write mode",
+    deleteBreakpoint: "Delete breakpoint",
+    userAction: "User Action",
   },
 } as const;
 
@@ -158,39 +242,25 @@ type Lang = keyof typeof I18N;
 
 // ── Backend → Frontend type mapping ───────────────────────────────────────
 
-/** Map backend timeline event type to frontend InspectorEventType */
 function mapEventType(
   backendType: string,
 ): "mcp_tool_call" | "target_continue" | "target_interrupt" | "target_step" | "target_reset" | "breakpoint_set" | "breakpoint_hit" | "breakpoint_delete" | "expression_eval" | "memory_read" | "variable_write" | "error" | "info" {
   switch (backendType) {
-    case "breakpoint_set":
-      return "breakpoint_set";
-    case "breakpoint_delete":
-      return "breakpoint_delete";
-    case "breakpoint_hit":
-      return "breakpoint_hit";
-    case "target_continue":
-      return "target_continue";
-    case "target_interrupt":
-      return "target_interrupt";
-    case "target_step":
-      return "target_step";
-    case "target_reset":
-      return "target_reset";
-    case "expression_eval":
-      return "expression_eval";
-    case "memory_read":
-      return "memory_read";
-    case "variable_write":
-      return "variable_write";
-    case "error":
-      return "error";
-    case "info":
-      return "info";
+    case "breakpoint_set": return "breakpoint_set";
+    case "breakpoint_delete": return "breakpoint_delete";
+    case "breakpoint_hit": return "breakpoint_hit";
+    case "target_continue": return "target_continue";
+    case "target_interrupt": return "target_interrupt";
+    case "target_step": return "target_step";
+    case "target_reset": return "target_reset";
+    case "expression_eval": return "expression_eval";
+    case "memory_read": return "memory_read";
+    case "variable_write": return "variable_write";
+    case "error": return "error";
+    case "info": return "info";
     case "breakpoint_list":
     case "mcp_tool_call":
-    default:
-      return "mcp_tool_call";
+    default: return "mcp_tool_call";
   }
 }
 
@@ -209,7 +279,7 @@ function mapTimelineEntry(e: InspectorTimelineEntry): InspectorTimelineEvent {
 }
 
 export function InspectorApp() {
-  // ── Theme (shared with main window via localStorage) ──────────────────────
+  // ── Theme ──────────────────────────────────────────────────────────────
   const [theme, setTheme] = useState<"light" | "dark">(() => {
     const saved = localStorage.getItem("octolink.appTheme");
     return saved === "dark" ? "dark" : "light";
@@ -218,8 +288,6 @@ export function InspectorApp() {
     document.documentElement.dataset.theme = theme;
     document.body.dataset.theme = theme;
   }, [theme]);
-
-  // Listen for theme changes from main window via storage event
   useEffect(() => {
     const handler = (e: StorageEvent) => {
       if (e.key === "octolink.appTheme") {
@@ -230,7 +298,7 @@ export function InspectorApp() {
     return () => window.removeEventListener("storage", handler);
   }, []);
 
-  // ── Language ──────────────────────────────────────────────────────────────
+  // ── Language ──────────────────────────────────────────────────────────
   const [lang, setLang] = useState<Lang>(() => {
     const saved = localStorage.getItem("octolink.language");
     return saved === "en" ? "en" : "zh";
@@ -245,15 +313,38 @@ export function InspectorApp() {
     return () => window.removeEventListener("storage", handler);
   }, []);
   const t = I18N[lang];
+  const debugUi = {
+    runGroup: lang === "zh" ? "运行" : "Run",
+    stepGroup: lang === "zh" ? "单步" : "Step",
+    continue: lang === "zh" ? "继续" : "Continue",
+    interrupt: lang === "zh" ? "中断" : "Interrupt",
+    resetHalt: lang === "zh" ? "复位暂停" : "Reset Halt",
+    stepInto: lang === "zh" ? "步入" : "Step Into",
+    stepOver: lang === "zh" ? "步过" : "Step Over",
+    stepOut: lang === "zh" ? "步出" : "Step Out",
+    stepIntoTip: lang === "zh" ? "步入：执行当前行；如果当前行调用函数，则进入函数内部" : "Step Into: execute this line and enter function calls",
+    stepOverTip: lang === "zh" ? "步过：执行当前行；遇到函数调用也停在本函数下一行" : "Step Over: execute this line without entering function calls",
+    stepOutTip: lang === "zh" ? "步出：继续运行到当前函数返回调用者" : "Step Out: run until the current function returns",
+    interruptTip: lang === "zh" ? "请求暂停正在运行的目标；失败时会提示使用复位暂停兜底" : "Request target halt; if it cannot be confirmed, use Reset Halt",
+    refresh: lang === "zh" ? "刷新" : "Refresh",
+    breakpointHit: lang === "zh" ? "命中断点" : "Breakpoint Hit",
+    openLocation: lang === "zh" ? "已跳转到当前位置" : "Opened current location",
+    actionContinuing: lang === "zh" ? "正在继续..." : "Continuing...",
+    actionInterrupting: lang === "zh" ? "正在请求暂停..." : "Requesting halt...",
+    actionStepInto: lang === "zh" ? "正在步入..." : "Stepping into...",
+    actionStepOver: lang === "zh" ? "正在步过..." : "Stepping over...",
+    actionStepOut: lang === "zh" ? "正在步出..." : "Stepping out...",
+    actionReseting: lang === "zh" ? "正在复位暂停..." : "Reset halting...",
+    actionBreakpoint: lang === "zh" ? "正在更新断点..." : "Updating breakpoint...",
+    actionEval: lang === "zh" ? "正在读取变量..." : "Reading variable...",
+    actionWrite: lang === "zh" ? "正在写变量..." : "Writing variable...",
+  };
 
-  // ── Inspector State ──────────────────────────────────────────────────────
+  // ── Inspector State ──────────────────────────────────────────────────
   const [state, setState] = useState<InspectorState>({
     mcpRunning: false,
     mcpPort: null,
-    target: {
-      gdbRunning: false,
-      targetRunning: false,
-    },
+    target: { gdbRunning: false, targetRunning: false },
     breakpoints: [],
     variables: [],
     timeline: [],
@@ -274,10 +365,19 @@ export function InspectorApp() {
   useEffect(() => {
     localStorage.setItem("octolink.inspector.refreshInterval", String(refreshInterval));
   }, [refreshInterval]);
-  const [leftTab, setLeftTab] = useState<"target" | "breakpoints" | "variables">("target");
+
+  // ── Left panel tab: target / breakpoints / variables / files ─────────
+  const [leftTab, setLeftTab] = useState<"target" | "breakpoints" | "variables" | "files">("target");
   const [fetchError, setFetchError] = useState<string | null>(null);
 
-  // ── Source Root (persisted in localStorage) ─────────────────────────────
+  // ── Debug action busy state (declared early so polling can reference it) ──
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [lastActionResult, setLastActionResult] = useState<string | null>(null);
+  const [breakpointFlash, setBreakpointFlash] = useState<InspectorTimelineEvent | null>(null);
+  const lastBreakpointHitIdRef = useRef<string | null>(null);
+  const busyText = busyAction ? ((debugUi as Record<string, string>)[busyAction] ?? busyAction) : null;
+
+  // ── Source Root ─────────────────────────────────────────────────────
   const [sourceRoot, setSourceRoot] = useState<string>(() => {
     return localStorage.getItem("octolink.inspector.sourceRoot") ?? "";
   });
@@ -285,7 +385,7 @@ export function InspectorApp() {
     localStorage.setItem("octolink.inspector.sourceRoot", sourceRoot);
   }, [sourceRoot]);
 
-  // ── Selected source location (from timeline click) ───────────────────────
+  // ── Selected source location (from timeline click or file tree) ────
   const [selectedSourceLocation, setSelectedSourceLocation] = useState<{
     file: string;
     line: number;
@@ -293,10 +393,34 @@ export function InspectorApp() {
   const selectedSourceRef = useRef(selectedSourceLocation);
   selectedSourceRef.current = selectedSourceLocation;
 
-  // ── Polling: fetch from backend ──────────────────────────────────────────
-  const refreshAll = useCallback(async () => {
+  useEffect(() => {
+    const latestHit = state.timeline.find((evt) => evt.type === "breakpoint_hit");
+    if (!latestHit || latestHit.id === lastBreakpointHitIdRef.current) return;
+    lastBreakpointHitIdRef.current = latestHit.id;
+    setBreakpointFlash(latestHit);
+    setLastActionResult(latestHit.title);
+    if (latestHit.file && latestHit.line) {
+      setSelectedSourceLocation({ file: latestHit.file, line: latestHit.line });
+    }
+  }, [state.timeline]);
+
+  useEffect(() => {
+    if (!breakpointFlash) return;
+    const id = window.setTimeout(() => setBreakpointFlash(null), 6500);
+    return () => window.clearTimeout(id);
+  }, [breakpointFlash]);
+
+  // ── Polling ─────────────────────────────────────────────────────────
+  const refreshInFlight = useRef(false);
+  const refreshPending = useRef(false);
+
+  const doRefresh = useCallback(async () => {
+    if (refreshInFlight.current) {
+      refreshPending.current = true;
+      return;
+    }
+    refreshInFlight.current = true;
     try {
-      // Fetch MCP status (lightweight, for status bar) — may fail if MCP not running
       let mcpRunning = false;
       let mcpPort: number | null = null;
       try {
@@ -307,11 +431,8 @@ export function InspectorApp() {
         console.warn("[Inspector] getMcpStatus failed", mcpErr);
       }
 
-      // Fetch full inspector state from backend
-      const snapshot: DebugInspectorStateSnapshot =
-        await getAgentDebugInspectorState();
+      const snapshot: DebugInspectorStateSnapshot = await getAgentDebugInspectorState();
 
-      // Map target
       const target: InspectorTargetState = {
         gdbRunning: snapshot.target.gdbRunning,
         targetRunning: snapshot.target.targetState === "running",
@@ -323,22 +444,18 @@ export function InspectorApp() {
         elfPath: snapshot.target.elfPath ?? null,
       };
 
-      // Map breakpoints
-      const breakpoints: InspectorBreakpoint[] = snapshot.breakpoints.map(
-        (bp) => ({
-          id: bp.id,
-          type: bp.type,
-          enabled: bp.enabled,
-          address: bp.address ?? undefined,
-          function: bp.function ?? undefined,
-          file: bp.file ?? undefined,
-          line: bp.line ?? undefined,
-          condition: bp.condition ?? undefined,
-          hitCount: bp.hitCount,
-        }),
-      );
+      const breakpoints: InspectorBreakpoint[] = snapshot.breakpoints.map((bp) => ({
+        id: bp.id,
+        type: bp.type,
+        enabled: bp.enabled,
+        address: bp.address ?? undefined,
+        function: bp.function ?? undefined,
+        file: bp.file ?? undefined,
+        line: bp.line ?? undefined,
+        condition: bp.condition ?? undefined,
+        hitCount: bp.hitCount,
+      }));
 
-      // Map variables
       const variables: InspectorVariable[] = snapshot.variables.map((v) => ({
         expression: v.expression,
         value: v.value ?? null,
@@ -346,12 +463,9 @@ export function InspectorApp() {
         lastUpdateMs: v.lastUpdateMs,
       }));
 
-      // Map timeline (backend returns newest-first)
-      const timeline: InspectorTimelineEvent[] =
-        snapshot.timeline.map(mapTimelineEntry);
+      const timeline: InspectorTimelineEvent[] = snapshot.timeline.map(mapTimelineEntry);
 
       setState((prev) => {
-        // Clear selected location when the target file changes (step/interrupt)
         if (
           selectedSourceRef.current &&
           target.currentFile &&
@@ -382,46 +496,57 @@ export function InspectorApp() {
     } catch (err) {
       console.warn("[Inspector] refresh failed", err);
       setFetchError(String(err));
+    } finally {
+      refreshInFlight.current = false;
+      // If a refresh was requested while we were busy, run one more
+      if (refreshPending.current) {
+        refreshPending.current = false;
+        setTimeout(() => void doRefresh(), 50);
+      }
     }
   }, []);
 
-  useEffect(() => {
-    // Initial refresh: fire-and-forget, errors are caught inside refreshAll
-    void refreshAll();
-  }, [refreshAll]);
+  const refreshAll = useCallback(() => {
+    void doRefresh();
+  }, [doRefresh]);
 
+  useEffect(() => { void doRefresh(); }, [doRefresh]);
+
+  // Pause auto-refresh while an action is in progress to avoid stale overwrites
   useEffect(() => {
-    if (!autoRefresh) return;
+    if (!autoRefresh || busyAction) return;
     const id = window.setInterval(refreshAll, refreshInterval);
     return () => window.clearInterval(id);
-  }, [autoRefresh, refreshInterval, refreshAll]);
+  }, [autoRefresh, refreshInterval, refreshAll, busyAction]);
 
-  // ── Event subscription: listen for state-changed events from backend ─────
+  // ── Event subscription ──────────────────────────────────────────────
   useEffect(() => {
     let cancelled = false;
     let cleanupFn: (() => void) | null = null;
-
+    // Debounce event-driven refreshes to avoid piling up
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
     listen("agent_debug_inspector_state_changed", () => {
-      if (!cancelled) refreshAll();
+      if (cancelled) return;
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        if (!cancelled) refreshAll();
+      }, 150);
     })
       .then((unlisten) => {
-        if (cancelled) {
-          unlisten();
-        } else {
-          cleanupFn = unlisten;
-        }
+        if (cancelled) unlisten();
+        else cleanupFn = unlisten;
       })
       .catch((err) => {
         console.warn("[Inspector] Failed to subscribe to state-changed event:", err);
       });
-
     return () => {
       cancelled = true;
+      if (debounceTimer) clearTimeout(debounceTimer);
       cleanupFn?.();
     };
   }, [refreshAll]);
 
-  // ── Clear timeline ───────────────────────────────────────────────────────
+  // ── Clear timeline ──────────────────────────────────────────────────
   const handleClearTimeline = useCallback(async () => {
     try {
       await clearAgentDebugInspectorTimeline();
@@ -432,42 +557,114 @@ export function InspectorApp() {
     }
   }, []);
 
-  // ── Window controls (Rust command first, JS API fallback) ──────────────
+  // ── Window controls ─────────────────────────────────────────────────
   const INSPECTOR_LABEL = "inspector";
-
   const appWindow = (() => {
-    try {
-      return getCurrentWindow();
-    } catch {
-      return null;
-    }
+    try { return getCurrentWindow(); } catch { return null; }
   })();
-
   const handleMinimize = useCallback(async () => {
-    try {
-      await windowMinimizeLabel(INSPECTOR_LABEL);
-    } catch {
+    try { await windowMinimizeLabel(INSPECTOR_LABEL); } catch {
       try { await appWindow?.minimize(); } catch {}
     }
   }, [appWindow]);
-
   const handleMaximize = useCallback(async () => {
-    try {
-      await windowToggleMaximizeLabel(INSPECTOR_LABEL);
-    } catch {
+    try { await windowToggleMaximizeLabel(INSPECTOR_LABEL); } catch {
       try { await appWindow?.toggleMaximize(); } catch {}
     }
   }, [appWindow]);
-
   const handleClose = useCallback(async () => {
-    try {
-      await windowCloseLabel(INSPECTOR_LABEL);
-    } catch {
+    try { await windowCloseLabel(INSPECTOR_LABEL); } catch {
       try { await appWindow?.close(); } catch {}
     }
   }, [appWindow]);
 
-  // ── Render ───────────────────────────────────────────────────────────────
+  // ── Debug control handlers ──────────────────────────────────────────
+  const debugAction = useCallback(async (action: () => Promise<unknown>, actionLabel: string) => {
+    if (busyAction) return;
+    setBusyAction(actionLabel);
+    setLastActionResult(null);
+    try {
+      const result = await action();
+      // Extract message from result if available
+      const msg = (result as Record<string, unknown>)?.message;
+      if (typeof msg === "string") {
+        setLastActionResult(msg);
+      }
+      // Refresh state after action (backend records timeline events)
+      setTimeout(() => void refreshAll(), 300);
+    } catch (err) {
+      console.warn("[Inspector] debug action failed", err);
+      setLastActionResult(String(err));
+    } finally {
+      setBusyAction(null);
+    }
+  }, [busyAction, refreshAll]);
+
+  const followTargetAction = useCallback((action: () => Promise<unknown>, actionLabel: string) => {
+    setSelectedSourceLocation(null);
+    return debugAction(action, actionLabel);
+  }, [debugAction]);
+
+  const handleContinue = useCallback(() => followTargetAction(() => inspectorContinueTarget(), "actionContinuing"), [followTargetAction]);
+  const handleInterrupt = useCallback(() => followTargetAction(() => inspectorInterruptTarget(), "actionInterrupting"), [followTargetAction]);
+  const handleStep = useCallback(() => followTargetAction(() => inspectorStepInto(), "actionStepInto"), [followTargetAction]);
+  const handleNext = useCallback(() => followTargetAction(() => inspectorStepOver(), "actionStepOver"), [followTargetAction]);
+  const handleStepOut = useCallback(() => followTargetAction(() => inspectorStepOut(), "actionStepOut"), [followTargetAction]);
+  const handleResetHalt = useCallback(() => followTargetAction(() => resetHaltTarget(), "actionReseting"), [followTargetAction]);
+
+  // ── Breakpoint toggle from code gutter ──────────────────────────────
+  const handleToggleBreakpoint = useCallback(async (file: string, line: number) => {
+    // Check if breakpoint already exists at this location
+    const existing = state.breakpoints.find(
+      (bp) => bp.file && bp.line && pathsMatch(bp.file, file) && bp.line === line
+    );
+    if (existing) {
+      await debugAction(() => inspectorDeleteBreakpoint(existing.id), "actionBreakpoint");
+    } else {
+      const location = `${file}:${line}`;
+      await debugAction(() => inspectorSetBreakpoint(location), "actionBreakpoint");
+    }
+  }, [state.breakpoints, debugAction]);
+
+  // ── Breakpoint delete from panel ────────────────────────────────────
+  const handleDeleteBreakpoint = useCallback(async (id: string) => {
+    await debugAction(() => inspectorDeleteBreakpoint(id), "actionBreakpoint");
+  }, [debugAction]);
+
+  // ── Variable evaluate / write ───────────────────────────────────────
+  const handleEvaluate = useCallback(async (expression: string) => {
+    await debugAction(async () => {
+      const result = await evaluateExpression({ expression, timeout_ms: 5000 });
+      setState((prev) => upsertInspectorVariable(prev, {
+        expression,
+        value: result.success ? result.value ?? null : null,
+        error: result.success ? null : result.error ?? "evaluate failed",
+        lastUpdateMs: Date.now(),
+      }));
+      return result;
+    }, "actionEval");
+  }, [debugAction]);
+
+  const handleWrite = useCallback(async (expression: string, value: string) => {
+    await debugAction(async () => {
+      const result = await writeGdbVariable({ expression, value, timeoutMs: 5000 });
+      setState((prev) => upsertInspectorVariable(prev, {
+        expression,
+        value: result.verified ? result.readBackValue ?? null : null,
+        error: result.verified ? null : result.error ?? "write verify failed",
+        lastUpdateMs: Date.now(),
+      }));
+      return result;
+    }, "actionWrite");
+  }, [debugAction]);
+
+  // ── File tree file select ───────────────────────────────────────────
+  const handleFileSelect = useCallback((relativePath: string) => {
+    // Use sourceRoot + relativePath to construct full path for the code reader
+    setSelectedSourceLocation({ file: relativePath, line: 1 });
+  }, []);
+
+  // ── Render ──────────────────────────────────────────────────────────
   return (
     <div className="inspector-shell">
       <InspectorTitleBar
@@ -480,7 +677,6 @@ export function InspectorApp() {
         onMaximize={handleMaximize}
         onClose={handleClose}
       />
-      {/* Info banner — always visible, not intrusive */}
       <div className="inspector-info-banner">
         <span className="inspector-info-banner-title">{t.bannerTitle}</span>
         <span className="inspector-info-banner-sep">—</span>
@@ -514,6 +710,105 @@ export function InspectorApp() {
         lastRefreshMs={state.lastRefreshMs}
         fetchError={fetchError}
       />
+
+      {breakpointFlash && (
+        <button
+          type="button"
+          className="inspector-breakpoint-hit-banner"
+          onClick={() => {
+            if (breakpointFlash.file && breakpointFlash.line) {
+              setSelectedSourceLocation({ file: breakpointFlash.file, line: breakpointFlash.line });
+            }
+          }}
+          title={breakpointFlash.file && breakpointFlash.line ? `${breakpointFlash.file}:${breakpointFlash.line}` : undefined}
+        >
+          <span className="inspector-breakpoint-hit-dot" />
+          <span className="inspector-breakpoint-hit-main">{debugUi.breakpointHit}</span>
+          <span className="inspector-breakpoint-hit-title">{breakpointFlash.title}</span>
+          {breakpointFlash.file && breakpointFlash.line && (
+            <span className="inspector-breakpoint-hit-location">
+              {shortPath(breakpointFlash.file)}:{breakpointFlash.line}
+            </span>
+          )}
+          <span className="inspector-breakpoint-hit-open">{debugUi.openLocation}</span>
+        </button>
+      )}
+
+      {/* ── Debug Controls Bar ── */}
+      <div className="inspector-debug-controls">
+        <span className="inspector-debug-controls-label">{t.debugControls}:</span>
+        <span className="inspector-debug-control-section">{debugUi.runGroup}</span>
+        <button
+          className="btn-sm btn-accent"
+          onClick={handleContinue}
+          disabled={!!busyAction || !state.target.gdbRunning || state.target.targetRunning}
+          title={debugUi.continue}
+        >
+          {busyAction === "actionContinuing" ? debugUi.actionContinuing : debugUi.continue}
+        </button>
+        <button
+          className="btn-sm btn-secondary"
+          onClick={handleInterrupt}
+          disabled={!!busyAction || !state.target.gdbRunning}
+          title={debugUi.interruptTip}
+        >
+          {busyAction === "actionInterrupting" ? debugUi.actionInterrupting : debugUi.interrupt}
+        </button>
+        <button
+          className="btn-sm btn-secondary"
+          onClick={handleResetHalt}
+          disabled={!!busyAction || !state.target.gdbRunning}
+          title={debugUi.resetHalt}
+        >
+          {busyAction === "actionReseting" ? debugUi.actionReseting : debugUi.resetHalt}
+        </button>
+        <span className="inspector-debug-control-section">{debugUi.stepGroup}</span>
+        <button
+          className="btn-sm btn-secondary step-btn"
+          onClick={handleStep}
+          disabled={!!busyAction || !state.target.gdbRunning || state.target.targetRunning}
+          title={debugUi.stepIntoTip}
+        >
+          {busyAction === "actionStepInto" ? debugUi.actionStepInto : debugUi.stepInto}
+        </button>
+        <button
+          className="btn-sm btn-secondary step-btn"
+          onClick={handleNext}
+          disabled={!!busyAction || !state.target.gdbRunning || state.target.targetRunning}
+          title={debugUi.stepOverTip}
+        >
+          {busyAction === "actionStepOver" ? debugUi.actionStepOver : debugUi.stepOver}
+        </button>
+        <button
+          className="btn-sm btn-secondary step-btn"
+          onClick={handleStepOut}
+          disabled={!!busyAction || !state.target.gdbRunning || state.target.targetRunning}
+          title={debugUi.stepOutTip}
+        >
+          {busyAction === "actionStepOut" ? debugUi.actionStepOut : debugUi.stepOut}
+        </button>
+        <span className="inspector-debug-controls-spacer" />
+        {busyAction && (
+          <span className="inspector-debug-controls-busy">
+            <span className="inspector-debug-controls-spinner" />
+            {busyText}
+          </span>
+        )}
+        {!busyAction && lastActionResult && (
+          <span className="inspector-debug-controls-result" title={lastActionResult}>
+            {lastActionResult}
+          </span>
+        )}
+        <button
+          className="btn-sm btn-secondary"
+          onClick={refreshAll}
+          disabled={!!busyAction}
+          title={debugUi.refresh}
+        >
+          {debugUi.refresh}
+        </button>
+      </div>
+
       <div className="inspector-body">
         {/* ── Left Panel ── */}
         <div className="inspector-left">
@@ -536,11 +831,38 @@ export function InspectorApp() {
             >
               {t.variables}
             </button>
+            <button
+              className={`inspector-left-tab${leftTab === "files" ? " active" : ""}`}
+              onClick={() => setLeftTab("files")}
+            >
+              {t.fileTree}
+            </button>
           </div>
           <div className="inspector-left-content">
             {leftTab === "target" && <TargetStatusPanel t={t} target={state.target} />}
-            {leftTab === "breakpoints" && <BreakpointPanel t={t} breakpoints={state.breakpoints} />}
-            {leftTab === "variables" && <VariableWatchPanel t={t} variables={state.variables} />}
+            {leftTab === "breakpoints" && (
+              <BreakpointPanel
+                t={t}
+                breakpoints={state.breakpoints}
+                onDeleteBreakpoint={handleDeleteBreakpoint}
+              />
+            )}
+            {leftTab === "variables" && (
+              <VariableWatchPanel
+                t={t}
+                variables={state.variables}
+                onEvaluate={handleEvaluate}
+                onWrite={handleWrite}
+              />
+            )}
+            {leftTab === "files" && (
+              <FileTreePanel
+                t={t}
+                sourceRoot={sourceRoot}
+                onFileSelect={handleFileSelect}
+                currentFile={selectedSourceLocation?.file ?? state.target.currentFile}
+              />
+            )}
           </div>
         </div>
 
@@ -572,6 +894,7 @@ export function InspectorApp() {
             sourceRoot={sourceRoot}
             breakpoints={state.breakpoints}
             selectedLocation={selectedSourceLocation}
+            onToggleBreakpoint={handleToggleBreakpoint}
           />
         </div>
 
@@ -591,4 +914,32 @@ export function InspectorApp() {
       </div>
     </div>
   );
+}
+
+function normalizePathForMatch(path: string): string {
+  return path.replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
+}
+
+function pathsMatch(a: string, b: string): boolean {
+  const left = normalizePathForMatch(a);
+  const right = normalizePathForMatch(b);
+  return left === right || left.endsWith(`/${right}`) || right.endsWith(`/${left}`);
+}
+
+function shortPath(path: string): string {
+  const normalized = path.replace(/\\/g, "/");
+  const parts = normalized.split("/").filter(Boolean);
+  if (parts.length <= 3) return normalized;
+  return parts.slice(-3).join("/");
+}
+
+function upsertInspectorVariable(
+  state: InspectorState,
+  variable: InspectorVariable,
+): InspectorState {
+  const nextVariables = state.variables.filter((v) => v.expression !== variable.expression);
+  return {
+    ...state,
+    variables: [variable, ...nextVariables].slice(0, 50),
+  };
 }

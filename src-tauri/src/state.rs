@@ -108,6 +108,9 @@ pub struct DebugInspectorState {
     pub target_summary: Mutex<InspectorTargetSummary>,
     pub current_source_location: Mutex<Option<InspectorSourceLocation>>,
     pub next_event_id: Mutex<u64>,
+    /// Tracks the last stop reason that was already recorded as a timeline event.
+    /// Used to detect new breakpoint-hit events from async *stopped records.
+    pub last_recorded_stop_reason: Mutex<Option<String>>,
 }
 
 impl DebugInspectorState {
@@ -224,6 +227,7 @@ pub fn init_debug_inspector_state() -> DebugInspectorState {
         target_summary: Mutex::new(InspectorTargetSummary::default()),
         current_source_location: Mutex::new(None),
         next_event_id: Mutex::new(1),
+        last_recorded_stop_reason: Mutex::new(None),
     }
 }
 

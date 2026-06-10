@@ -2,13 +2,137 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
-use crate::state::GdbProcessState;
+use crate::state::{DebugInspectorState, GdbProcessState, InspectorTargetSummary};
 use crate::types::{GdbConfig, GdbLogEvent, GdbStatus};
 use crate::utils::mi::parse_token_result;
 use crate::utils::process::check_child_alive;
 use crate::utils::time::timestamp_ms;
+
+/// Minimal payload for the inspector state-changed event emitted from the stdout reader.
+#[derive(Clone, serde::Serialize)]
+struct InspectorChangesPayload {
+    changes: Vec<String>,
+}
+
+fn extract_mi_value(raw: &str, key: &str) -> Option<String> {
+    let pattern = format!("{}=\"", key);
+    let start = raw.find(&pattern)? + pattern.len();
+    let rest = &raw[start..];
+    let end = rest.find('"')?;
+    Some(rest[..end].replace("\\\\", "\\").replace("\\\"", "\""))
+}
+
+fn parse_stop_reason(raw: &str) -> Option<String> {
+    extract_mi_value(raw, "reason")
+}
+
+fn update_inspector_from_async_stop(app: &AppHandle, raw: &str) {
+    let Some(inspector) = app.try_state::<DebugInspectorState>() else {
+        return;
+    };
+
+    let pc = extract_mi_value(raw, "addr");
+    let func = extract_mi_value(raw, "func");
+    let file = extract_mi_value(raw, "fullname").or_else(|| extract_mi_value(raw, "file"));
+    let line = extract_mi_value(raw, "line").and_then(|s| s.parse::<u32>().ok());
+    let reason = parse_stop_reason(raw).unwrap_or_else(|| "stopped".to_string());
+
+    let elf_path = {
+        let summary = inspector.target_summary.lock().unwrap_or_else(|e| e.into_inner());
+        summary.elf_path.clone()
+    };
+    let summary = InspectorTargetSummary {
+        gdb_running: true,
+        target_state: "stopped".to_string(),
+        connected: true,
+        pc: pc.clone(),
+        current_function: func.clone(),
+        current_file: file.clone(),
+        current_line: line,
+        stop_reason: Some(reason.clone()),
+        elf_path,
+    };
+    inspector.update_target_summary(summary);
+
+    if let (Some(f), Some(l)) = (file.clone(), line) {
+        inspector.update_source_location(&f, l, func.clone(), pc.clone());
+    }
+
+    let event_type = match reason.as_str() {
+        "breakpoint-hit" => "breakpoint_hit",
+        "end-stepping-range" | "function-finished" => "target_step",
+        "signal-received" => "target_interrupt",
+        _ => "target_interrupt",
+    };
+    let bp = extract_mi_value(raw, "bkptno");
+    let location = match (&file, line) {
+        (Some(f), Some(l)) => format!("{}:{}", f, l),
+        (Some(f), None) => f.clone(),
+        _ => "unknown".to_string(),
+    };
+    let summary_text = match reason.as_str() {
+        "breakpoint-hit" => format!("Breakpoint #{} hit @ {}", bp.as_deref().unwrap_or("?"), location),
+        "end-stepping-range" => format!("Step stopped @ {}", location),
+        "function-finished" => format!("Step out stopped @ {}", location),
+        "signal-received" => format!("Interrupted @ {}", location),
+        _ => format!("Target stopped ({}) @ {}", reason, location),
+    };
+    let dedupe_key = format!(
+        "{}:{}:{}:{}:{}",
+        reason,
+        bp.as_deref().unwrap_or(""),
+        pc.as_deref().unwrap_or(""),
+        file.as_deref().unwrap_or(""),
+        line.map(|v| v.to_string()).unwrap_or_default()
+    );
+    let should_record = {
+        let mut last = inspector.last_recorded_stop_reason.lock().unwrap_or_else(|e| e.into_inner());
+        if last.as_deref() == Some(dedupe_key.as_str()) {
+            false
+        } else {
+            *last = Some(dedupe_key);
+            true
+        }
+    };
+    if should_record {
+        inspector.record_event(
+            event_type,
+            "gdb_async_stop",
+            &summary_text,
+            Some(raw.to_string()),
+            true,
+            file,
+            line,
+        );
+    }
+}
+
+fn update_inspector_breakpoint_modified(app: &AppHandle, raw: &str) {
+    let Some(inspector) = app.try_state::<DebugInspectorState>() else {
+        return;
+    };
+    let Some(number) = extract_mi_value(raw, "number") else {
+        return;
+    };
+    let hit_count = extract_mi_value(raw, "times").and_then(|s| s.parse::<u32>().ok());
+    let file = extract_mi_value(raw, "fullname").or_else(|| extract_mi_value(raw, "file"));
+    let line = extract_mi_value(raw, "line").and_then(|s| s.parse::<u32>().ok());
+    let func = extract_mi_value(raw, "func");
+    let addr = extract_mi_value(raw, "addr");
+    let enabled = extract_mi_value(raw, "enabled").map(|v| v != "n");
+
+    let mut bps = inspector.breakpoints.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(bp) = bps.iter_mut().find(|bp| bp.id == number) {
+        if let Some(v) = hit_count { bp.hit_count = v; }
+        if file.is_some() { bp.file = file; }
+        if line.is_some() { bp.line = line; }
+        if func.is_some() { bp.function = func; }
+        if addr.is_some() { bp.address = addr; }
+        if let Some(v) = enabled { bp.enabled = v; }
+    }
+}
 
 pub fn start_gdb_process(
     config: &GdbConfig,
@@ -123,6 +247,16 @@ pub fn start_gdb_process(
                             if let Ok(mut ts) = target_state_for_thread.lock() {
                                 *ts = "running".to_string();
                             }
+                            if let Some(inspector) = app_clone.try_state::<DebugInspectorState>() {
+                                {
+                                    let mut summary = inspector.target_summary.lock().unwrap_or_else(|e| e.into_inner());
+                                    summary.gdb_running = true;
+                                    summary.target_state = "running".to_string();
+                                    summary.stop_reason = None;
+                                }
+                                let mut last = inspector.last_recorded_stop_reason.lock().unwrap_or_else(|e| e.into_inner());
+                                *last = None;
+                            }
                             if let Ok(mut seq) = running_seq_for_thread.lock() {
                                 *seq += 1;
                             }
@@ -137,6 +271,19 @@ pub fn start_gdb_process(
                             if let Ok(mut seq) = stopped_seq_for_thread.lock() {
                                 *seq += 1;
                             }
+                            update_inspector_from_async_stop(&app_clone, line_str);
+                            // Notify inspector frontend to refresh (e.g. breakpoint-hit after continue)
+                            let _ = app_clone.emit(
+                                "agent_debug_inspector_state_changed",
+                                InspectorChangesPayload {
+                                    changes: vec![
+                                        "target".to_string(),
+                                        "source_location".to_string(),
+                                        "breakpoints".to_string(),
+                                        "timeline".to_string(),
+                                    ],
+                                },
+                            );
                         }
                         if line_str.contains("target halted")
                             || line_str.contains("@\"target halted")
@@ -147,6 +294,15 @@ pub fn start_gdb_process(
                                     *ts = "stopped".to_string();
                                 }
                             }
+                        }
+                        if line_str.starts_with("=breakpoint-modified") {
+                            update_inspector_breakpoint_modified(&app_clone, line_str);
+                            let _ = app_clone.emit(
+                                "agent_debug_inspector_state_changed",
+                                InspectorChangesPayload {
+                                    changes: vec!["breakpoints".to_string()],
+                                },
+                            );
                         }
 
                         if let Some((token, result_class, _)) = parse_token_result(line_str) {

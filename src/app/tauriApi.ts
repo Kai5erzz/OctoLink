@@ -392,3 +392,108 @@ export async function getAgentDebugSource(
     sourceRoot: sourceRoot ?? null,
   });
 }
+
+export interface SourceFileEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+}
+
+export async function listSourceFiles(
+  dir: string,
+  maxDepth?: number,
+): Promise<SourceFileEntry[]> {
+  return invoke<SourceFileEntry[]>("list_source_files", {
+    dir,
+    maxDepth: maxDepth ?? null,
+  });
+}
+
+// ── Breakpoint / Step wrappers (via sendGdbMiCommand — legacy) ───────────
+
+export async function gdbSetBreakpoint(location: string): Promise<GdbCommandResult> {
+  return sendGdbMiCommand(`-break-insert "${escapeGdbMiArgument(location)}"`);
+}
+
+export async function gdbDeleteBreakpoint(id: string): Promise<GdbCommandResult> {
+  return sendGdbMiCommand(`-break-delete ${id}`);
+}
+
+export async function gdbListBreakpoints(): Promise<GdbCommandResult> {
+  return sendGdbMiCommand("-break-list");
+}
+
+export async function targetStep(): Promise<GdbCommandResult> {
+  return sendGdbMiCommand("-exec-step");
+}
+
+export async function targetNext(): Promise<GdbCommandResult> {
+  return sendGdbMiCommand("-exec-next");
+}
+
+function escapeGdbMiArgument(value: string): string {
+  return value.replace(/\\/g, "\\\\").replace(/"/g, "\\\"");
+}
+
+// ── Inspector Debug Commands (dedicated Tauri commands) ─────────────────
+
+export interface InspectorBpResult {
+  success: boolean;
+  breakpointId: string | null;
+  file: string | null;
+  line: number | null;
+  message: string;
+}
+
+export interface InspectorStepResult {
+  success: boolean;
+  file: string | null;
+  line: number | null;
+  function: string | null;
+  message: string;
+}
+
+export interface InspectorInterruptResult {
+  success: boolean;
+  file: string | null;
+  line: number | null;
+  function: string | null;
+  message: string;
+}
+
+export interface InspectorContinueResult {
+  success: boolean;
+  message: string;
+}
+
+export async function inspectorSetBreakpoint(location: string): Promise<InspectorBpResult> {
+  return invoke<InspectorBpResult>("inspector_set_breakpoint", { location });
+}
+
+export async function inspectorDeleteBreakpoint(id: string): Promise<InspectorBpResult> {
+  return invoke<InspectorBpResult>("inspector_delete_breakpoint", { id });
+}
+
+export async function inspectorListBreakpoints(): Promise<InspectorBreakpointInfo[]> {
+  return invoke<InspectorBreakpointInfo[]>("inspector_list_breakpoints");
+}
+
+export async function inspectorStepInto(): Promise<InspectorStepResult> {
+  return invoke<InspectorStepResult>("inspector_step_into");
+}
+
+export async function inspectorStepOver(): Promise<InspectorStepResult> {
+  return invoke<InspectorStepResult>("inspector_step_over");
+}
+
+export async function inspectorStepOut(): Promise<InspectorStepResult> {
+  return invoke<InspectorStepResult>("inspector_step_out");
+}
+
+export async function inspectorInterruptTarget(): Promise<InspectorInterruptResult> {
+  return invoke<InspectorInterruptResult>("inspector_interrupt_target");
+}
+
+export async function inspectorContinueTarget(): Promise<InspectorContinueResult> {
+  return invoke<InspectorContinueResult>("inspector_continue_target");
+}

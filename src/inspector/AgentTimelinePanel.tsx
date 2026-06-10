@@ -44,10 +44,16 @@ const EVENT_COLOR: Record<InspectorEventType, string> = {
   info: "var(--muted)",
 };
 
+const MAX_TIMELINE_RENDER = 100;
+
 export function AgentTimelinePanel({ t, events, onClear, onEventClick }: AgentTimelinePanelProps) {
   const [filter, setFilter] = useState<InspectorEventType | "all">("all");
 
   const filtered = filter === "all" ? events : events.filter((e) => e.type === filter);
+  // Limit rendering to last N events to avoid DOM lag
+  const displayed = filtered.length > MAX_TIMELINE_RENDER
+    ? filtered.slice(filtered.length - MAX_TIMELINE_RENDER)
+    : filtered;
 
   return (
     <div className="inspector-timeline-panel">
@@ -85,13 +91,19 @@ export function AgentTimelinePanel({ t, events, onClear, onEventClick }: AgentTi
         </div>
       </div>
       <div className="inspector-timeline-body">
-        {filtered.length === 0 ? (
+        {displayed.length === 0 ? (
           <div className="inspector-empty-panel">
             <span className="inspector-empty-icon">⏳</span>
             <span>{t.noTimeline}</span>
           </div>
         ) : (
-          filtered.map((evt) => (
+          <>
+            {filtered.length > MAX_TIMELINE_RENDER && (
+              <div className="inspector-timeline-truncated">
+                {filtered.length - MAX_TIMELINE_RENDER} older events hidden
+              </div>
+            )}
+          {displayed.map((evt) => (
             <div
               key={evt.id}
               className={
@@ -152,7 +164,8 @@ export function AgentTimelinePanel({ t, events, onClear, onEventClick }: AgentTi
                 </div>
               </div>
             </div>
-          ))
+          ))}
+          </>
         )}
       </div>
     </div>

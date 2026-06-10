@@ -12,7 +12,7 @@ use crate::commands::serial::{
 use crate::gdb::eval::evaluate_expression_inner;
 use crate::gdb::mi::send_gdb_mi_command_wait;
 use crate::gdb::process::get_gdb_status_from_state;
-use crate::gdb::target::{continue_target_inner, interrupt_target_inner};
+use crate::gdb::target::{continue_target_inner, interrupt_target_inner, verify_target_halted};
 use crate::serial::port::make_serial_status;
 use crate::state::{
     DebugInspectorState, GdbProcessState, OfflineSymbolIndexerState, OpenOcdProcessState,
@@ -912,32 +912,46 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                     Err(e) => {
                         let halt_err = format!("Failed to halt running target: {}", e);
                         if !allow_read_while_running {
-                            // Early return: halt failed and caller opted out of reading while running
-                            warnings.push(halt_err);
-                            let target_state_after = match state.target_state.lock() {
-                                Ok(g) => g.clone(),
-                                Err(_) => "unknown".to_string(),
-                            };
-                            let result = GdbReadSafeResult {
-                                target_state_before,
-                                target_state_after,
-                                halted: false,
-                                resumed: false,
-                                success: false,
-                                read_attempted: false,
-                                halt_succeeded: false,
-                                count,
-                                chunk_count,
-                                results: Vec::new(),
-                                warnings,
-                                recommended_next_tool: Some("target_reset_halt".to_string()),
-                                recommended_next_args: Some(json!({ "confirm": true })),
-                                elapsed_ms: timestamp_ms() - start_ts,
-                            };
-                            return match serde_json::to_string_pretty(&result) {
-                                Ok(json) => ToolResult::text(json),
-                                Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
-                            };
+                            // Last resort: probe GDB to check if target is actually halted
+                            // despite the missing *stopped event (known OpenOCD/GDB desync).
+                            match verify_target_halted(&state, Some(app), false) {
+                                Ok(true) => {
+                                    // Target is actually halted — proceed with reads
+                                    warnings.push(halt_err.clone());
+                                    warnings.push(
+                                        "verify_target_halted probe succeeded: target is halted despite missing *stopped event."
+                                            .to_string(),
+                                    );
+                                }
+                                _ => {
+                                    // Early return: halt failed and caller opted out of reading while running
+                                    warnings.push(halt_err);
+                                    let target_state_after = match state.target_state.lock() {
+                                        Ok(g) => g.clone(),
+                                        Err(_) => "unknown".to_string(),
+                                    };
+                                    let result = GdbReadSafeResult {
+                                        target_state_before,
+                                        target_state_after,
+                                        halted: false,
+                                        resumed: false,
+                                        success: false,
+                                        read_attempted: false,
+                                        halt_succeeded: false,
+                                        count,
+                                        chunk_count,
+                                        results: Vec::new(),
+                                        warnings,
+                                        recommended_next_tool: Some("target_reset_halt".to_string()),
+                                        recommended_next_args: Some(json!({ "confirm": true })),
+                                        elapsed_ms: timestamp_ms() - start_ts,
+                                    };
+                                    return match serde_json::to_string_pretty(&result) {
+                                        Ok(json) => ToolResult::text(json),
+                                        Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+                                    };
+                                }
+                            }
                         }
                         // allow_read_while_running == true: degrade gracefully
                         warnings.push(halt_err);
@@ -1431,19 +1445,27 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 .map(|g| g.clone())
                 .unwrap_or_else(|_| "unknown".to_string());
             if target_state == "running" {
-                let result = json!({
-                    "expression": expr,
-                    "requested_value": val,
-                    "success": false,
-                    "verified": false,
-                    "target_state": target_state,
-                    "error": "Target is running; refusing to write a GDB variable because the command is likely to timeout or produce an unsafe partial state.",
-                    "next_suggestion": "Halt the target first. For normal inspection use gdb_read_expressions_safe; for a deliberate reset-halt call target_reset_halt with confirm:true, then retry write_gdb_variable."
-                });
-                return match serde_json::to_string_pretty(&result) {
-                    Ok(json) => ToolResult::text(json),
-                    Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
-                };
+                // Probe GDB to check if target is actually halted despite missing *stopped event
+                match verify_target_halted(&state, Some(app), false) {
+                    Ok(true) => {
+                        // Target is actually halted — allow write to proceed
+                    }
+                    _ => {
+                        let result = json!({
+                            "expression": expr,
+                            "requested_value": val,
+                            "success": false,
+                            "verified": false,
+                            "target_state": target_state,
+                            "error": "Target is running; refusing to write a GDB variable because the command is likely to timeout or produce an unsafe partial state.",
+                            "next_suggestion": "Halt the target first. For normal inspection use gdb_read_expressions_safe; for a deliberate reset-halt call target_reset_halt with confirm:true, then retry write_gdb_variable."
+                        });
+                        return match serde_json::to_string_pretty(&result) {
+                            Ok(json) => ToolResult::text(json),
+                            Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+                        };
+                    }
+                }
             }
             let console_cmd = format!("set var {} = {}", expr, val);
             let escaped = escape_mi_string(&console_cmd);

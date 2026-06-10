@@ -3,9 +3,10 @@ import type { InspectorBreakpoint } from "./types";
 interface BreakpointPanelProps {
   t: Record<string, string>;
   breakpoints: InspectorBreakpoint[];
+  onDeleteBreakpoint?: (id: string) => void;
 }
 
-export function BreakpointPanel({ t, breakpoints }: BreakpointPanelProps) {
+export function BreakpointPanel({ t, breakpoints, onDeleteBreakpoint }: BreakpointPanelProps) {
   if (breakpoints.length === 0) {
     return (
       <div className="inspector-empty-panel">
@@ -32,6 +33,15 @@ export function BreakpointPanel({ t, breakpoints }: BreakpointPanelProps) {
                 "inspector-breakpoint-dot" + (bp.enabled ? " on" : " off")
               }
             />
+            {onDeleteBreakpoint && (
+              <button
+                className="inspector-breakpoint-delete-btn"
+                onClick={() => onDeleteBreakpoint(bp.id)}
+                title={t.deleteBreakpoint ?? "Delete breakpoint"}
+              >
+                ✕
+              </button>
+            )}
           </div>
           <div className="inspector-breakpoint-detail">
             {bp.file && bp.line ? (

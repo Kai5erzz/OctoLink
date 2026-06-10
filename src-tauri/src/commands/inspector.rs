@@ -4,10 +4,15 @@ use serde::Serialize;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::gdb::mi::send_gdb_mi_command_wait;
 use crate::gdb::process::get_gdb_status_from_state;
+
 use crate::state::{
-    DebugInspectorState, GdbProcessState, InspectorBreakpointInfo, InspectorTargetSummary,
+    DebugInspectorState, GdbProcessState, InspectorBreakpointInfo,
+    InspectorTargetSummary,
 };
+use crate::utils::mi::escape_mi_string;
+use crate::utils::process::check_child_alive;
 
 // ── Event Emission ──────────────────────────────────────────────────────
 
@@ -56,6 +61,121 @@ pub fn clear_agent_debug_inspector_timeline(app: AppHandle) {
     inspector.clear_timeline();
 }
 
+// ── Source File Listing ───────────────────────────────────────────────────
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceFileEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+}
+
+/// List source files under a directory. Limits depth and count to avoid freezes.
+/// Only includes common source file extensions and directories.
+#[tauri::command]
+pub fn list_source_files(dir: String, max_depth: Option<usize>) -> Vec<SourceFileEntry> {
+    let root = Path::new(&dir);
+    if !root.is_dir() {
+        return vec![];
+    }
+    let depth = max_depth.unwrap_or(10).min(16);
+    let mut entries = Vec::new();
+    let mut count = 0u32;
+    let max_count = 10000u32;
+    collect_source_files(root, root, depth, 0, &mut entries, &mut count, max_count);
+    entries.sort_by(|a, b| {
+        // dirs first, then by name
+        b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    entries
+}
+
+const SOURCE_EXTENSIONS: &[&str] = &[
+    "c", "h", "cpp", "hpp", "cc", "cxx", "hxx",
+    "s", "S", "asm",
+    "ld", "lds",
+    "rs",
+    "py", "js", "ts", "tsx", "jsx",
+    "json", "toml", "yaml", "yml",
+    "md", "txt", "cfg", "ini",
+    "mk", "makefile", "cmake",
+];
+
+fn is_source_file(name: &str) -> bool {
+    if let Some(ext) = Path::new(name).extension().and_then(|e| e.to_str()) {
+        SOURCE_EXTENSIONS.iter().any(|se| se.eq_ignore_ascii_case(ext))
+    } else {
+        // Include Makefile, CMakeLists.txt etc.
+        let lower = name.to_lowercase();
+        lower == "makefile" || lower == "cmake" || lower == "cmakelists.txt"
+            || lower == ".gitignore" || lower == ".clang-format"
+    }
+}
+
+fn should_skip_dir(name: &str) -> bool {
+    // Skip hidden dirs, build dirs, common non-source dirs
+    let lower = name.to_lowercase();
+    name.starts_with('.')
+        || lower == "build"
+        || lower == "node_modules"
+        || lower == "target"
+        || lower == "__pycache__"
+        || lower == "debug"
+        || lower == "release"
+}
+
+fn collect_source_files(
+    root: &Path,
+    dir: &Path,
+    max_depth: usize,
+    depth: usize,
+    entries: &mut Vec<SourceFileEntry>,
+    count: &mut u32,
+    max_count: u32,
+) {
+    if depth > max_depth || *count >= max_count {
+        return;
+    }
+    let read_dir = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(_) => return,
+    };
+    for entry in read_dir {
+        if *count >= max_count { break; }
+        let entry = match entry {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        let file_name = entry.file_name().to_string_lossy().to_string();
+        let file_type = match entry.file_type() {
+            Ok(ft) => ft,
+            Err(_) => continue,
+        };
+        if file_type.is_dir() {
+            if should_skip_dir(&file_name) { continue; }
+            let full_path = entry.path();
+            let rel = full_path.strip_prefix(root).unwrap_or(&full_path);
+            entries.push(SourceFileEntry {
+                name: file_name.clone(),
+                path: rel.to_string_lossy().to_string(),
+                is_dir: true,
+            });
+            *count += 1;
+            collect_source_files(root, &full_path, max_depth, depth + 1, entries, count, max_count);
+        } else if file_type.is_file() && is_source_file(&file_name) {
+            let full_path = entry.path();
+            let rel = full_path.strip_prefix(root).unwrap_or(&full_path);
+            entries.push(SourceFileEntry {
+                name: file_name,
+                path: rel.to_string_lossy().to_string(),
+                is_dir: false,
+            });
+            *count += 1;
+        }
+    }
+}
+
 // ── Target Summary Sync ───────────────────────────────────────────────────
 
 /// Read live GDB state and update the inspector's target summary.
@@ -80,14 +200,65 @@ fn sync_target_summary(app: &AppHandle) {
         gdb_running: gdb_status.running,
         target_state: gdb_status.target_state.clone(),
         connected: gdb_status.connected_to_target,
-        pc,
+        pc: pc.clone(),
         current_function: func,
-        current_file: file,
+        current_file: file.clone(),
         current_line: line,
-        stop_reason: stop_reason_clean,
+        stop_reason: stop_reason_clean.clone(),
         elf_path: gdb_status.elf_path.clone(),
     };
     inspector.update_target_summary(summary);
+
+    // Detect async breakpoint-hit: when *stopped reason="breakpoint-hit" arrives
+    // after a continue, record a timeline event and refresh breakpoints.
+    if gdb_status.target_state == "stopped" && stop_reason_clean.as_deref() == Some("breakpoint-hit") {
+        let stop_dedupe_key = format!(
+            "breakpoint-hit:{}:{}:{}:{}",
+            extract_mi_value(&stop_reason_str, "bkptno").unwrap_or_default(),
+            pc.as_deref().unwrap_or_default(),
+            file.as_deref().unwrap_or_default(),
+            line.map(|v| v.to_string()).unwrap_or_default()
+        );
+        let should_record = {
+            let last = inspector.last_recorded_stop_reason.lock().unwrap_or_else(|e| e.into_inner());
+            last.as_deref() != Some(stop_dedupe_key.as_str())
+        };
+        if should_record {
+            // Parse breakpoint number from the stop reason
+            let bp_num = extract_mi_value(&stop_reason_str, "bkptno").unwrap_or_else(|| "?".to_string());
+            let location = match (&file, line) {
+                (Some(f), Some(l)) => format!("{}:{}", f, l),
+                (Some(f), None) => f.clone(),
+                _ => "unknown".to_string(),
+            };
+            let summary_text = format!("Breakpoint #{} hit @ {}", bp_num, location);
+            let _ = inspector.record_event(
+                "breakpoint_hit", "async_stop",
+                &summary_text, None, true, file, line,
+            );
+            // Update last recorded stop reason
+            {
+                let mut last = inspector.last_recorded_stop_reason.lock().unwrap_or_else(|e| e.into_inner());
+                *last = Some(stop_dedupe_key);
+            }
+            // Refresh breakpoints (hit count may have changed)
+            let _lock = gdb_state.command_lock.try_lock();
+            if _lock.is_ok() {
+                refresh_breakpoints_inner(app, &inspector, &gdb_state);
+            }
+            emit_state_changed(app, vec![
+                "timeline".to_string(), "target".to_string(),
+                "source_location".to_string(), "breakpoints".to_string(),
+            ]);
+        }
+    } else if gdb_status.target_state == "running" || stop_reason_clean.as_deref() != Some("breakpoint-hit") {
+        // Clear the last recorded stop reason when stop reason is not breakpoint-hit
+        // (e.g. after interrupt, step, etc.) so the next breakpoint-hit will be recorded.
+        let mut last = inspector.last_recorded_stop_reason.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_some() {
+            *last = None;
+        }
+    }
 }
 
 /// Parse GDB/MI *stopped frame fields from a stop reason string.
@@ -852,11 +1023,10 @@ pub fn sync_frame_after_control(app: &AppHandle) {
     ) {
         Ok((_token, raw)) => {
             if raw.contains("^done") {
-                let frame_block = extract_mi_value(&raw, "frame").unwrap_or_default();
-                let pc = extract_mi_value(&frame_block, "addr");
-                let func = extract_mi_value(&frame_block, "func");
-                let file = extract_mi_value(&frame_block, "file");
-                let line = extract_mi_value(&frame_block, "line").and_then(|s| s.parse::<u32>().ok());
+                let pc = extract_mi_value(&raw, "addr");
+                let func = extract_mi_value(&raw, "func");
+                let file = extract_mi_value(&raw, "file");
+                let line = extract_mi_value(&raw, "line").and_then(|s| s.parse::<u32>().ok());
 
                 // Update target summary with fresh frame info
                 let mut summary = inspector.target_summary.lock().unwrap_or_else(|e| e.into_inner());
@@ -879,6 +1049,953 @@ pub fn sync_frame_after_control(app: &AppHandle) {
             // Silently ignore — frame sync is best-effort
         }
     }
+}
+
+// ── Inspector Debug Command Result Types ─────────────────────────────────
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectorBpResult {
+    pub success: bool,
+    pub breakpoint_id: Option<String>,
+    pub file: Option<String>,
+    pub line: Option<u32>,
+    pub message: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectorStepResult {
+    pub success: bool,
+    pub file: Option<String>,
+    pub line: Option<u32>,
+    pub function: Option<String>,
+    pub message: String,
+}
+
+// ── Normalize path for breakpoint dedup comparison ────────────────────────
+
+fn normalize_file_path_for_compare(path: &str) -> String {
+    let lower = path.to_lowercase();
+    let fwd = lower.replace('\\', "/");
+    let stripped = fwd.strip_prefix("./").unwrap_or(&fwd);
+    stripped.trim_end_matches('/').to_string()
+}
+
+fn breakpoint_paths_match(left: &str, right: &str) -> bool {
+    let left = normalize_file_path_for_compare(left);
+    let right = normalize_file_path_for_compare(right);
+    left == right
+        || left.ends_with(&format!("/{}", right))
+        || right.ends_with(&format!("/{}", left))
+}
+
+// ── Inner helpers that assume command_lock is already held ────────────────
+
+/// Refresh breakpoints from GDB. Caller MUST hold command_lock.
+fn refresh_breakpoints_inner(app: &AppHandle, inspector: &DebugInspectorState, gdb_state: &GdbProcessState) {
+    match send_gdb_mi_command_wait("-break-list", 2000, gdb_state, Some(app), false) {
+        Ok((_token, raw)) => {
+            let bps = parse_breakpoints_from_mi(&raw);
+            inspector.update_breakpoints(bps);
+        }
+        Err(_) => {}
+    }
+}
+
+/// Sync frame after control. Caller MUST hold command_lock.
+fn sync_frame_after_control_inner(app: &AppHandle, gdb_state: &GdbProcessState) {
+    let inspector = match app.try_state::<DebugInspectorState>() {
+        Some(s) => s,
+        None => return,
+    };
+    {
+        let ts = gdb_state.target_state.lock().map(|g| g.clone()).unwrap_or_default();
+        if ts != "stopped" {
+            return;
+        }
+    }
+    match send_gdb_mi_command_wait("-stack-info-frame", 1500, gdb_state, Some(app), false) {
+        Ok((_token, raw)) => {
+            if raw.contains("^done") {
+                let frame_block = extract_mi_value(&raw, "frame").unwrap_or_default();
+                let pc = extract_mi_value(&frame_block, "addr");
+                let func = extract_mi_value(&frame_block, "func");
+                let file = extract_mi_value(&frame_block, "file");
+                let line = extract_mi_value(&frame_block, "line").and_then(|s| s.parse::<u32>().ok());
+
+                let mut summary = inspector.target_summary.lock().unwrap_or_else(|e| e.into_inner());
+                if pc.is_some() { summary.pc = pc.clone(); }
+                if func.is_some() { summary.current_function = func.clone(); }
+                if file.is_some() { summary.current_file = file.clone(); }
+                if line.is_some() { summary.current_line = line; }
+
+                if let (Some(f), Some(l)) = (file, line) {
+                    drop(summary);
+                    inspector.update_source_location(&f, l, func, pc);
+                }
+                emit_state_changed(app, vec!["target".to_string(), "source_location".to_string()]);
+            }
+        }
+        Err(_) => {}
+    }
+}
+
+/// Cortex-Debug-style stepping: return as soon as GDB accepts the command and
+/// reports ^running. The subsequent *stopped async record updates Inspector
+/// source location/timeline from the stdout reader.
+fn start_step_command(
+    app: &AppHandle,
+    gdb_state: &GdbProcessState,
+    mi_command: &str,
+    timeout_ms: u64,
+) -> InspectorStepResult {
+    let action_name = match mi_command {
+        "-exec-step" => "Step Into",
+        "-exec-next" => "Step Over",
+        "-exec-finish" => "Step Out",
+        _ => mi_command,
+    };
+
+    match send_gdb_mi_command_wait(mi_command, timeout_ms, gdb_state, Some(app), false) {
+        Ok((_token, raw)) => {
+            let started = raw.contains("^running") || raw.contains("*running");
+            if !started {
+                return InspectorStepResult {
+                    success: false,
+                    file: None,
+                    line: None,
+                    function: None,
+                    message: format!("GDB rejected {}: {}", action_name, truncate(&raw, 120)),
+                };
+            }
+            if let Ok(mut ts) = gdb_state.target_state.lock() {
+                *ts = "running".to_string();
+            }
+        }
+        Err(e) => {
+            return InspectorStepResult {
+                success: false,
+                file: None,
+                line: None,
+                function: None,
+                message: format!("{} failed to start: {}", action_name, e),
+            };
+        }
+    }
+
+    emit_state_changed(app, vec!["target".to_string(), "timeline".to_string()]);
+
+    InspectorStepResult {
+        success: true,
+        file: None,
+        line: None,
+        function: None,
+        message: format!("{} started; waiting for target stop event", action_name),
+    }
+}
+
+// ── Inspector Debug Tauri Commands ───────────────────────────────────────
+
+#[tauri::command]
+pub fn inspector_set_breakpoint(app: AppHandle, location: String) -> InspectorBpResult {
+    let inspector = match app.try_state::<DebugInspectorState>() {
+        Some(s) => s,
+        None => return InspectorBpResult {
+            success: false, breakpoint_id: None, file: None, line: None,
+            message: "Inspector state not available".to_string(),
+        },
+    };
+    let gdb_state = match app.try_state::<GdbProcessState>() {
+        Some(s) => s,
+        None => return InspectorBpResult {
+            success: false, breakpoint_id: None, file: None, line: None,
+            message: "GDB state not available".to_string(),
+        },
+    };
+
+    // Acquire command lock
+    let _lock = match gdb_state.command_lock.lock() {
+        Ok(g) => g,
+        Err(e) => return InspectorBpResult {
+            success: false, breakpoint_id: None, file: None, line: None,
+            message: format!("Failed to acquire lock: {}", e),
+        },
+    };
+
+    // Check GDB alive
+    {
+        let mut guard = match gdb_state.child.lock() {
+            Ok(g) => g,
+            Err(e) => return InspectorBpResult {
+                success: false, breakpoint_id: None, file: None, line: None,
+                message: format!("Lock error: {}", e),
+            },
+        };
+        if let Some(child) = guard.as_mut() {
+            if !check_child_alive(child) {
+                return InspectorBpResult {
+                    success: false, breakpoint_id: None, file: None, line: None,
+                    message: "GDB is not running".to_string(),
+                };
+            }
+        } else {
+            return InspectorBpResult {
+                success: false, breakpoint_id: None, file: None, line: None,
+                message: "GDB is not running".to_string(),
+            };
+        }
+    }
+
+    // Parse target file:line from location for dedup check
+    let (target_file, target_line) = parse_file_line(&location);
+
+    // Dedup: check existing breakpoints
+    match send_gdb_mi_command_wait("-break-list", 2000, &gdb_state, Some(&app), false) {
+        Ok((_token, raw)) => {
+            let existing_bps = parse_breakpoints_from_mi(&raw);
+            let mut dup_found = false;
+            let mut dup_id = String::new();
+            let mut dup_file = String::new();
+            let mut dup_line = 0u32;
+            for bp in &existing_bps {
+                if !bp.enabled { continue; }
+                if let (Some(bp_file), Some(bp_line)) = (&bp.file, bp.line) {
+                    if let (Some(ref tf), Some(tl)) = (&target_file, target_line) {
+                        if breakpoint_paths_match(bp_file, tf) && bp_line == tl {
+                            dup_found = true;
+                            dup_id = bp.id.clone();
+                            dup_file = tf.clone();
+                            dup_line = tl;
+                            break;
+                        }
+                    }
+                }
+            }
+            if dup_found {
+                // Already exists — update inspector state and return success
+                inspector.update_breakpoints(existing_bps);
+                let _ = inspector.record_event(
+                    "breakpoint_set", "inspector_set_breakpoint",
+                    &format!("Breakpoint already exists #{} @ {}:{}", dup_id, dup_file, dup_line),
+                    None, true, Some(dup_file.clone()), Some(dup_line),
+                );
+                emit_state_changed(&app, vec!["timeline".to_string(), "breakpoints".to_string()]);
+                return InspectorBpResult {
+                    success: true,
+                    breakpoint_id: Some(dup_id.clone()),
+                    file: Some(dup_file.clone()),
+                    line: Some(dup_line),
+                    message: format!("Breakpoint already set #{} @ {}:{}", dup_id, dup_file, dup_line),
+                };
+            }
+        }
+        Err(_) => {
+            // Can't list — proceed with insert anyway
+        }
+    }
+
+    // Insert breakpoint
+    let escaped_location = escape_mi_string(&location);
+    let command_body = format!("-break-insert \"{}\"", escaped_location);
+    match send_gdb_mi_command_wait(&command_body, 3000, &gdb_state, Some(&app), false) {
+        Ok((_token, raw)) => {
+            let success = raw.contains("^done");
+            if success {
+                // Parse breakpoint info from the insert result
+                let bp_id = extract_breakpoint_id_from_insert(&raw);
+                let (file, line) = extract_frame_from_result(&raw);
+                let actual_file = file.or(target_file.clone());
+                let actual_line = line.or(target_line);
+
+                // Refresh full breakpoint list
+                refresh_breakpoints_inner(&app, &inspector, &gdb_state);
+
+                let summary = match (&bp_id, &actual_file, actual_line) {
+                    (Some(id), Some(f), Some(l)) => format!("Set breakpoint #{} @ {}:{}", id, f, l),
+                    (Some(id), _, _) => format!("Set breakpoint #{}", id),
+                    _ => format!("Set breakpoint @ {}", location),
+                };
+                let _ = inspector.record_event(
+                    "breakpoint_set", "inspector_set_breakpoint", &summary,
+                    None, true, actual_file.clone(), actual_line,
+                );
+                emit_state_changed(&app, vec!["timeline".to_string(), "breakpoints".to_string()]);
+
+                InspectorBpResult {
+                    success: true,
+                    breakpoint_id: bp_id,
+                    file: actual_file,
+                    line: actual_line,
+                    message: summary,
+                }
+            } else {
+                let err = extract_error_brief(&raw);
+                let _ = inspector.record_event(
+                    "breakpoint_set", "inspector_set_breakpoint",
+                    &format!("FAIL set breakpoint @ {}: {}", location, truncate(&err, 60)),
+                    Some(err.clone()), false, target_file.clone(), target_line,
+                );
+                emit_state_changed(&app, vec!["timeline".to_string(), "breakpoints".to_string()]);
+                InspectorBpResult {
+                    success: false, breakpoint_id: None,
+                    file: target_file, line: target_line,
+                    message: format!("Failed to set breakpoint: {}", truncate(&err, 120)),
+                }
+            }
+        }
+        Err(e) => {
+            let _ = inspector.record_event(
+                "breakpoint_set", "inspector_set_breakpoint",
+                &format!("FAIL set breakpoint @ {}: {}", location, truncate(&e, 60)),
+                Some(e.clone()), false, target_file.clone(), target_line,
+            );
+            emit_state_changed(&app, vec!["timeline".to_string(), "breakpoints".to_string()]);
+            InspectorBpResult {
+                success: false, breakpoint_id: None,
+                file: target_file, line: target_line,
+                message: format!("GDB error: {}", e),
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub fn inspector_delete_breakpoint(app: AppHandle, id: String) -> InspectorBpResult {
+    let inspector = match app.try_state::<DebugInspectorState>() {
+        Some(s) => s,
+        None => return InspectorBpResult {
+            success: false, breakpoint_id: None, file: None, line: None,
+            message: "Inspector state not available".to_string(),
+        },
+    };
+    let gdb_state = match app.try_state::<GdbProcessState>() {
+        Some(s) => s,
+        None => return InspectorBpResult {
+            success: false, breakpoint_id: None, file: None, line: None,
+            message: "GDB state not available".to_string(),
+        },
+    };
+
+    let _lock = match gdb_state.command_lock.lock() {
+        Ok(g) => g,
+        Err(e) => return InspectorBpResult {
+            success: false, breakpoint_id: None, file: None, line: None,
+            message: format!("Failed to acquire lock: {}", e),
+        },
+    };
+    {
+        let mut guard = match gdb_state.child.lock() {
+            Ok(g) => g,
+            Err(e) => return InspectorBpResult {
+                success: false, breakpoint_id: None, file: None, line: None,
+                message: format!("Lock error: {}", e),
+            },
+        };
+        if let Some(child) = guard.as_mut() {
+            if !check_child_alive(child) {
+                return InspectorBpResult {
+                    success: false, breakpoint_id: None, file: None, line: None,
+                    message: "GDB is not running".to_string(),
+                };
+            }
+        } else {
+            return InspectorBpResult {
+                success: false, breakpoint_id: None, file: None, line: None,
+                message: "GDB is not running".to_string(),
+            };
+        }
+    }
+
+    let command_body = format!("-break-delete {}", id);
+    match send_gdb_mi_command_wait(&command_body, 3000, &gdb_state, Some(&app), false) {
+        Ok((_token, raw)) => {
+            let success = raw.contains("^done");
+            if success {
+                refresh_breakpoints_inner(&app, &inspector, &gdb_state);
+                let _ = inspector.record_event(
+                    "breakpoint_delete", "inspector_delete_breakpoint",
+                    &format!("Delete breakpoint #{}", id),
+                    None, true, None, None,
+                );
+                emit_state_changed(&app, vec!["timeline".to_string(), "breakpoints".to_string()]);
+                InspectorBpResult {
+                    success: true, breakpoint_id: Some(id.clone()), file: None, line: None,
+                    message: format!("Breakpoint #{} deleted", id),
+                }
+            } else {
+                let err = extract_error_brief(&raw);
+                let _ = inspector.record_event(
+                    "breakpoint_delete", "inspector_delete_breakpoint",
+                    &format!("FAIL delete breakpoint #{}: {}", id, truncate(&err, 60)),
+                    Some(err.clone()), false, None, None,
+                );
+                emit_state_changed(&app, vec!["timeline".to_string(), "breakpoints".to_string()]);
+                InspectorBpResult {
+                    success: false, breakpoint_id: Some(id.clone()), file: None, line: None,
+                    message: format!("Failed to delete breakpoint #{}: {}", id, truncate(&err, 120)),
+                }
+            }
+        }
+        Err(e) => {
+            let _ = inspector.record_event(
+                "breakpoint_delete", "inspector_delete_breakpoint",
+                &format!("FAIL delete breakpoint #{}: {}", id, truncate(&e, 60)),
+                Some(e.clone()), false, None, None,
+            );
+            emit_state_changed(&app, vec!["timeline".to_string(), "breakpoints".to_string()]);
+            InspectorBpResult {
+                success: false, breakpoint_id: Some(id.clone()), file: None, line: None,
+                message: format!("GDB error: {}", e),
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub fn inspector_list_breakpoints(app: AppHandle) -> Vec<InspectorBreakpointInfo> {
+    let inspector = match app.try_state::<DebugInspectorState>() {
+        Some(s) => s,
+        None => return vec![],
+    };
+    let gdb_state = match app.try_state::<GdbProcessState>() {
+        Some(s) => s,
+        None => return vec![],
+    };
+
+    let _lock = match gdb_state.command_lock.lock() {
+        Ok(g) => g,
+        Err(_) => return vec![],
+    };
+    {
+        let mut guard = match gdb_state.child.lock() {
+            Ok(g) => g,
+            Err(_) => return vec![],
+        };
+        if let Some(child) = guard.as_mut() {
+            if !check_child_alive(child) { return vec![]; }
+        } else { return vec![]; }
+    }
+
+    match send_gdb_mi_command_wait("-break-list", 3000, &gdb_state, Some(&app), false) {
+        Ok((_token, raw)) => {
+            let bps = parse_breakpoints_from_mi(&raw);
+            inspector.update_breakpoints(bps.clone());
+            emit_state_changed(&app, vec!["breakpoints".to_string()]);
+            bps
+        }
+        Err(_) => vec![],
+    }
+}
+
+#[tauri::command]
+pub fn inspector_step_into(app: AppHandle) -> InspectorStepResult {
+    let gdb_state = match app.try_state::<GdbProcessState>() {
+        Some(s) => s,
+        None => return InspectorStepResult {
+            success: false, file: None, line: None, function: None,
+            message: "GDB state not available".to_string(),
+        },
+    };
+
+    let _lock = match gdb_state.command_lock.try_lock() {
+        Ok(g) => g,
+        Err(e) => return InspectorStepResult {
+            success: false, file: None, line: None, function: None,
+            message: format!("GDB is busy; wait for the current operation to finish before Step Into. ({})", e),
+        },
+    };
+    {
+        let mut guard = match gdb_state.child.lock() {
+            Ok(g) => g,
+            Err(e) => return InspectorStepResult {
+                success: false, file: None, line: None, function: None,
+                message: format!("Lock error: {}", e),
+            },
+        };
+        if let Some(child) = guard.as_mut() {
+            if !check_child_alive(child) {
+                return InspectorStepResult {
+                    success: false, file: None, line: None, function: None,
+                    message: "GDB is not running".to_string(),
+                };
+            }
+        } else {
+            return InspectorStepResult {
+                success: false, file: None, line: None, function: None,
+                message: "GDB is not running".to_string(),
+            };
+        }
+    }
+
+    // Verify target is stopped before stepping
+    {
+        let ts = gdb_state.target_state.lock().map(|g| g.clone()).unwrap_or_default();
+        if ts != "stopped" {
+            return InspectorStepResult {
+                success: false, file: None, line: None, function: None,
+                message: format!("Target is not stopped (state='{}'). Interrupt first.", ts),
+            };
+        }
+    }
+
+    let result = start_step_command(&app, &gdb_state, "-exec-step", 1500);
+
+    // Record timeline event
+    if let Some(inspector) = app.try_state::<DebugInspectorState>() {
+        if result.success {
+            let loc = match (&result.file, result.line) {
+                (Some(f), Some(l)) => format!("{}:{}", f, l),
+                _ => "unknown".to_string(),
+            };
+            let _ = inspector.record_event(
+                "target_step", "inspector_step_into",
+                &format!("Step into → {}", loc),
+                None, true, result.file.clone(), result.line,
+            );
+        } else {
+            let _ = inspector.record_event(
+                "target_step", "inspector_step_into",
+                &format!("FAIL step into: {}", truncate(&result.message, 80)),
+                Some(result.message.clone()), false, None, None,
+            );
+        }
+        emit_state_changed(&app, vec!["timeline".to_string(), "target".to_string(), "source_location".to_string()]);
+    }
+
+    result
+}
+
+#[tauri::command]
+pub fn inspector_step_over(app: AppHandle) -> InspectorStepResult {
+    let gdb_state = match app.try_state::<GdbProcessState>() {
+        Some(s) => s,
+        None => return InspectorStepResult {
+            success: false, file: None, line: None, function: None,
+            message: "GDB state not available".to_string(),
+        },
+    };
+
+    let _lock = match gdb_state.command_lock.try_lock() {
+        Ok(g) => g,
+        Err(e) => return InspectorStepResult {
+            success: false, file: None, line: None, function: None,
+            message: format!("GDB is busy; wait for the current operation to finish before Step Over. ({})", e),
+        },
+    };
+    {
+        let mut guard = match gdb_state.child.lock() {
+            Ok(g) => g,
+            Err(e) => return InspectorStepResult {
+                success: false, file: None, line: None, function: None,
+                message: format!("Lock error: {}", e),
+            },
+        };
+        if let Some(child) = guard.as_mut() {
+            if !check_child_alive(child) {
+                return InspectorStepResult {
+                    success: false, file: None, line: None, function: None,
+                    message: "GDB is not running".to_string(),
+                };
+            }
+        } else {
+            return InspectorStepResult {
+                success: false, file: None, line: None, function: None,
+                message: "GDB is not running".to_string(),
+            };
+        }
+    }
+
+    {
+        let ts = gdb_state.target_state.lock().map(|g| g.clone()).unwrap_or_default();
+        if ts != "stopped" {
+            return InspectorStepResult {
+                success: false, file: None, line: None, function: None,
+                message: format!("Target is not stopped (state='{}'). Interrupt first.", ts),
+            };
+        }
+    }
+
+    let result = start_step_command(&app, &gdb_state, "-exec-next", 1500);
+
+    if let Some(inspector) = app.try_state::<DebugInspectorState>() {
+        if result.success {
+            let loc = match (&result.file, result.line) {
+                (Some(f), Some(l)) => format!("{}:{}", f, l),
+                _ => "unknown".to_string(),
+            };
+            let _ = inspector.record_event(
+                "target_step", "inspector_step_over",
+                &format!("Step over → {}", loc),
+                None, true, result.file.clone(), result.line,
+            );
+        } else {
+            let _ = inspector.record_event(
+                "target_step", "inspector_step_over",
+                &format!("FAIL step over: {}", truncate(&result.message, 80)),
+                Some(result.message.clone()), false, None, None,
+            );
+        }
+        emit_state_changed(&app, vec!["timeline".to_string(), "target".to_string(), "source_location".to_string()]);
+    }
+
+    result
+}
+
+#[tauri::command]
+pub fn inspector_step_out(app: AppHandle) -> InspectorStepResult {
+    let gdb_state = match app.try_state::<GdbProcessState>() {
+        Some(s) => s,
+        None => return InspectorStepResult {
+            success: false, file: None, line: None, function: None,
+            message: "GDB state not available".to_string(),
+        },
+    };
+
+    let _lock = match gdb_state.command_lock.try_lock() {
+        Ok(g) => g,
+        Err(e) => return InspectorStepResult {
+            success: false, file: None, line: None, function: None,
+            message: format!("GDB is busy; wait for the current operation to finish before Step Out. ({})", e),
+        },
+    };
+    {
+        let mut guard = match gdb_state.child.lock() {
+            Ok(g) => g,
+            Err(e) => return InspectorStepResult {
+                success: false, file: None, line: None, function: None,
+                message: format!("Lock error: {}", e),
+            },
+        };
+        if let Some(child) = guard.as_mut() {
+            if !check_child_alive(child) {
+                return InspectorStepResult {
+                    success: false, file: None, line: None, function: None,
+                    message: "GDB is not running".to_string(),
+                };
+            }
+        } else {
+            return InspectorStepResult {
+                success: false, file: None, line: None, function: None,
+                message: "GDB is not running".to_string(),
+            };
+        }
+    }
+
+    {
+        let ts = gdb_state.target_state.lock().map(|g| g.clone()).unwrap_or_default();
+        if ts != "stopped" {
+            return InspectorStepResult {
+                success: false, file: None, line: None, function: None,
+                message: format!("Target is not stopped (state='{}'). Interrupt first.", ts),
+            };
+        }
+    }
+
+    let result = start_step_command(&app, &gdb_state, "-exec-finish", 1500);
+
+    if let Some(inspector) = app.try_state::<DebugInspectorState>() {
+        if result.success {
+            let loc = match (&result.file, result.line) {
+                (Some(f), Some(l)) => format!("{}:{}", f, l),
+                _ => "unknown".to_string(),
+            };
+            let _ = inspector.record_event(
+                "target_step", "inspector_step_out",
+                &format!("Step out → {}", loc),
+                None, true, result.file.clone(), result.line,
+            );
+        } else {
+            let _ = inspector.record_event(
+                "target_step", "inspector_step_out",
+                &format!("FAIL step out: {}", truncate(&result.message, 80)),
+                Some(result.message.clone()), false, None, None,
+            );
+        }
+        emit_state_changed(&app, vec!["timeline".to_string(), "target".to_string(), "source_location".to_string()]);
+    }
+
+    result
+}
+
+// ── Inspector Interrupt / Continue Result Types ──────────────────────────
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectorInterruptResult {
+    pub success: bool,
+    pub file: Option<String>,
+    pub line: Option<u32>,
+    pub function: Option<String>,
+    pub message: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectorContinueResult {
+    pub success: bool,
+    pub message: String,
+}
+
+// ── Inspector Interrupt Command ──────────────────────────────────────────
+
+#[tauri::command]
+pub fn inspector_interrupt_target(app: AppHandle) -> InspectorInterruptResult {
+    let inspector = match app.try_state::<DebugInspectorState>() {
+        Some(s) => s,
+        None => return InspectorInterruptResult {
+            success: false, file: None, line: None, function: None,
+            message: "Inspector state not available".to_string(),
+        },
+    };
+    let gdb_state = match app.try_state::<GdbProcessState>() {
+        Some(s) => s,
+        None => return InspectorInterruptResult {
+            success: false, file: None, line: None, function: None,
+            message: "GDB state not available".to_string(),
+        },
+    };
+
+    let _lock = match gdb_state.command_lock.try_lock() {
+        Ok(g) => g,
+        Err(e) => return InspectorInterruptResult {
+            success: false, file: None, line: None, function: None,
+            message: format!(
+                "GDB is busy; wait for the current operation to finish, then try Interrupt again. If the target is stuck, use Reset Halt. ({})",
+                e
+            ),
+        },
+    };
+    {
+        let mut guard = match gdb_state.child.lock() {
+            Ok(g) => g,
+            Err(e) => return InspectorInterruptResult {
+                success: false, file: None, line: None, function: None,
+                message: format!("Lock error: {}", e),
+            },
+        };
+        if let Some(child) = guard.as_mut() {
+            if !check_child_alive(child) {
+                return InspectorInterruptResult {
+                    success: false, file: None, line: None, function: None,
+                    message: "GDB is not running".to_string(),
+                };
+            }
+        } else {
+            return InspectorInterruptResult {
+                success: false, file: None, line: None, function: None,
+                message: "GDB is not running".to_string(),
+            };
+        }
+    }
+
+    {
+        let ts = gdb_state.target_state.lock().map(|g| g.clone()).unwrap_or_default();
+        if ts == "stopped" {
+            sync_frame_after_control_inner(&app, &gdb_state);
+            refresh_breakpoints_inner(&app, &inspector, &gdb_state);
+            let summary = inspector.target_summary.lock().unwrap_or_else(|e| e.into_inner());
+            let file = summary.current_file.clone();
+            let line = summary.current_line;
+            let function = summary.current_function.clone();
+            drop(summary);
+            let loc = match (&file, line) {
+                (Some(f), Some(l)) => format!("{}:{}", f, l),
+                (Some(f), None) => f.clone(),
+                _ => "current frame".to_string(),
+            };
+            let summary_text = format!("Target already stopped at {}", loc);
+            let _ = inspector.record_event(
+                "target_interrupt", "inspector_interrupt_target",
+                &summary_text, None, true, file.clone(), line,
+            );
+            emit_state_changed(&app, vec![
+                "timeline".to_string(), "target".to_string(),
+                "source_location".to_string(), "breakpoints".to_string(),
+            ]);
+            return InspectorInterruptResult {
+                success: true,
+                file,
+                line,
+                function,
+                message: summary_text,
+            };
+        }
+    }
+
+    // Perform the interrupt using the fixed flow
+    match crate::gdb::target::interrupt_target_inner(&app, &gdb_state, false) {
+        Ok(()) => {
+            // Sync frame info after interrupt
+            sync_frame_after_control_inner(&app, &gdb_state);
+            // Refresh breakpoints
+            refresh_breakpoints_inner(&app, &inspector, &gdb_state);
+
+            // Read updated frame info
+            let summary = inspector.target_summary.lock().unwrap_or_else(|e| e.into_inner());
+            let file = summary.current_file.clone();
+            let line = summary.current_line;
+            let function = summary.current_function.clone();
+            drop(summary);
+
+            let loc = match (&file, line) {
+                (Some(f), Some(l)) => format!("{}:{}", f, l),
+                (Some(f), None) => f.clone(),
+                _ => "unknown".to_string(),
+            };
+            let summary_text = format!("Interrupt → stopped at {}", loc);
+
+            let _ = inspector.record_event(
+                "target_interrupt", "inspector_interrupt_target",
+                &summary_text, None, true, file.clone(), line,
+            );
+            emit_state_changed(&app, vec![
+                "timeline".to_string(), "target".to_string(),
+                "source_location".to_string(), "breakpoints".to_string(),
+            ]);
+
+            InspectorInterruptResult {
+                success: true, file, line, function,
+                message: summary_text,
+            }
+        }
+        Err(e) => {
+            let ts = gdb_state.target_state.lock().map(|g| g.clone()).unwrap_or_default();
+            if ts == "stopped" {
+                sync_frame_after_control_inner(&app, &gdb_state);
+                refresh_breakpoints_inner(&app, &inspector, &gdb_state);
+                let summary = inspector.target_summary.lock().unwrap_or_else(|e| e.into_inner());
+                let file = summary.current_file.clone();
+                let line = summary.current_line;
+                let function = summary.current_function.clone();
+                drop(summary);
+                let loc = match (&file, line) {
+                    (Some(f), Some(l)) => format!("{}:{}", f, l),
+                    (Some(f), None) => f.clone(),
+                    _ => "current frame".to_string(),
+                };
+                let summary_text = format!("Interrupt confirmed target stopped at {} (late GDB response)", loc);
+                let _ = inspector.record_event(
+                    "target_interrupt", "inspector_interrupt_target",
+                    &summary_text, Some(e.clone()), true, file.clone(), line,
+                );
+                emit_state_changed(&app, vec![
+                    "timeline".to_string(), "target".to_string(),
+                    "source_location".to_string(), "breakpoints".to_string(),
+                ]);
+                return InspectorInterruptResult {
+                    success: true,
+                    file,
+                    line,
+                    function,
+                    message: summary_text,
+                };
+            }
+
+            let _ = inspector.record_event(
+                "target_interrupt", "inspector_interrupt_target",
+                &format!("FAIL interrupt: {}", truncate(&e, 80)),
+                Some(e.clone()), false, None, None,
+            );
+            emit_state_changed(&app, vec!["timeline".to_string()]);
+
+            InspectorInterruptResult {
+                success: false, file: None, line: None, function: None,
+                message: format!("Interrupt failed: {} Suggestion: use Reset Halt, then refresh state.", e),
+            }
+        }
+    }
+}
+
+// ── Inspector Continue Command ───────────────────────────────────────────
+
+#[tauri::command]
+pub fn inspector_continue_target(app: AppHandle) -> InspectorContinueResult {
+    let inspector = match app.try_state::<DebugInspectorState>() {
+        Some(s) => s,
+        None => return InspectorContinueResult {
+            success: false,
+            message: "Inspector state not available".to_string(),
+        },
+    };
+    let gdb_state = match app.try_state::<GdbProcessState>() {
+        Some(s) => s,
+        None => return InspectorContinueResult {
+            success: false,
+            message: "GDB state not available".to_string(),
+        },
+    };
+
+    let _lock = match gdb_state.command_lock.try_lock() {
+        Ok(g) => g,
+        Err(e) => return InspectorContinueResult {
+            success: false,
+            message: format!("GDB is busy; wait for the current operation to finish before Continue. ({})", e),
+        },
+    };
+    {
+        let mut guard = match gdb_state.child.lock() {
+            Ok(g) => g,
+            Err(e) => return InspectorContinueResult {
+                success: false,
+                message: format!("Lock error: {}", e),
+            },
+        };
+        if let Some(child) = guard.as_mut() {
+            if !check_child_alive(child) {
+                return InspectorContinueResult {
+                    success: false,
+                    message: "GDB is not running".to_string(),
+                };
+            }
+        } else {
+            return InspectorContinueResult {
+                success: false,
+                message: "GDB is not running".to_string(),
+            };
+        }
+    }
+
+    // Record the "continue" event immediately (before waiting for async stop)
+    let _ = inspector.record_event(
+        "target_continue", "inspector_continue_target",
+        "Continue — target running, waiting for breakpoint...", None, true, None, None,
+    );
+    emit_state_changed(&app, vec!["timeline".to_string(), "target".to_string()]);
+
+    match crate::gdb::target::continue_target_inner(&app, &gdb_state, false) {
+        Ok(()) => InspectorContinueResult {
+            success: true,
+            message: "Target continued and running".to_string(),
+        },
+        Err(e) => {
+            let _ = inspector.record_event(
+                "target_continue", "inspector_continue_target",
+                &format!("FAIL continue: {}", truncate(&e, 80)),
+                Some(e.clone()), false, None, None,
+            );
+            emit_state_changed(&app, vec!["timeline".to_string()]);
+            InspectorContinueResult {
+                success: false,
+                message: format!("Continue failed: {}", e),
+            }
+        }
+    }
+}
+
+/// Extract breakpoint number from a `-break-insert` result.
+/// Looks for `bkpt={number="1",...}` in the raw response.
+fn extract_breakpoint_id_from_insert(raw: &str) -> Option<String> {
+    // Try finding bkpt={...} block
+    if let Some(start) = raw.find("bkpt={") {
+        let block_start = start + "bkpt={".len();
+        if let Some(end) = raw[block_start..].find('}') {
+            let block = &raw[block_start..block_start + end];
+            return extract_mi_value(block, "number");
+        }
+    }
+    // Fallback: look for number="N" pattern directly
+    extract_mi_value(raw, "number")
 }
 
 // ── Source File Reading ──────────────────────────────────────────────────
@@ -1253,6 +2370,27 @@ mod tests {
     fn extract_mi_value_line_number() {
         let raw = r#"line="42""#;
         assert_eq!(extract_mi_value(raw, "line").as_deref(), Some("42"));
+    }
+
+    #[test]
+    fn extract_mi_value_stack_info_frame_fields() {
+        let raw = r#"101^done,frame={level="0",addr="0x0800a1a2",func="prvIdleTask",file="D:/Project/tasks.c",line="3529"}"#;
+        assert_eq!(extract_mi_value(raw, "addr").as_deref(), Some("0x0800a1a2"));
+        assert_eq!(extract_mi_value(raw, "func").as_deref(), Some("prvIdleTask"));
+        assert_eq!(extract_mi_value(raw, "file").as_deref(), Some("D:/Project/tasks.c"));
+        assert_eq!(extract_mi_value(raw, "line").as_deref(), Some("3529"));
+    }
+
+    #[test]
+    fn breakpoint_paths_match_absolute_and_relative() {
+        assert!(breakpoint_paths_match(
+            "D:/User/Project/knexus_driver_module/common/User/app/test.c",
+            "common/User/app/test.c"
+        ));
+        assert!(breakpoint_paths_match(
+            "D:\\User\\Project\\knexus_driver_module\\common\\User\\app\\test.c",
+            "common/User/app/test.c"
+        ));
     }
 
     // ── parse_frame_from_stop_reason ─────────────────────────────────────
