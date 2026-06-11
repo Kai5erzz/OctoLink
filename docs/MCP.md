@@ -54,6 +54,7 @@ Messages without an `id` field (or with `"id":null`) are **notifications**. Per 
 | `list_serial_ports` | All system serial ports with VID/PID | - |
 | `get_offline_symbol_status` | Symbol indexer: running, ready, source/variable counts | - |
 | `get_debug_context` | Single snapshot of all debug subsystems (backend, OpenOCD, GDB, serial, offline symbols) with timestamp | - |
+| `gdb_health_check` | Quick GDB/MI responsiveness probe after timeouts | - |
 
 The JSON-RPC method `ping` is also supported directly and returns `{}`. It is not a `tools/call` tool.
 
@@ -88,6 +89,8 @@ The JSON-RPC method `ping` is also supported directly and returns `{}`. It is no
 | `target_reset_run` | Reset and let target run | `confirm` |
 | `target_step` | Step one line into function calls (`-exec-step`) | `confirm` |
 | `target_next` | Step one line over function calls (`-exec-next`) | `confirm` |
+| `target_finish` | Step out of the current function (`-exec-finish`) | `confirm` |
+| `gdb_recover_session` | Restart GDB with the last OctoLink GDB/ELF config and optionally reconnect to OpenOCD | `confirm` |
 | `gdb_set_breakpoint` | Set a breakpoint at a location (`-break-insert`, optional `-t`/`-h` flags) | `location`, `confirm` |
 | `gdb_delete_breakpoint` | Delete a breakpoint by numeric ID (`-break-delete`) | `breakpointId`, `confirm` |
 | `write_gdb_variable` | Write a value to a GDB variable and verify | `expression`, `value`, `confirm` |
@@ -118,7 +121,7 @@ If source files are not found, set the **source root** in the Inspector's code p
 
 ### Safety Gates
 
-**Confirm gate:** Tools that modify state (`target_continue`, `target_reset_halt`, `target_reset_run`, `target_step`, `target_next`, `gdb_set_breakpoint`, `gdb_delete_breakpoint`, `write_gdb_variable`, `serial_open`, `serial_close`, `serial_write`, `serial_clear_counters`) require `"confirm": true` in the arguments. Without it, the server returns an error explaining that confirmation is needed.
+**Confirm gate:** Tools that modify state (`target_continue`, `target_reset_halt`, `target_reset_run`, `target_step`, `target_next`, `target_finish`, `gdb_recover_session`, `gdb_set_breakpoint`, `gdb_delete_breakpoint`, `write_gdb_variable`, `serial_open`, `serial_close`, `serial_write`, `serial_clear_counters`) require `"confirm": true` in the arguments. Without it, the server returns an error explaining that confirmation is needed.
 
 **MI command blocklist:** The `gdb_send_mi_command` tool blocks these dangerous commands:
 
@@ -134,7 +137,7 @@ Several GDB tools also accept optional `timeoutMs` parameters. Defaults are tune
 
 ### Target-Control Return Semantics
 
-Target-control tools such as `target_interrupt`, `target_step`, `target_next`, and `target_reset_halt` use both the GDB/MI response and OctoLink's observed `target_state`. Some OpenOCD/GDB combinations execute the command but do not emit a fresh `*stopped` event before the timeout. In that case OctoLink may return `success:true` with a `warning` when the observed `target_state` already reached the expected state.
+Target-control tools such as `target_interrupt`, `target_step`, `target_next`, `target_finish`, and `target_reset_halt` use both the GDB/MI response and OctoLink's observed `target_state`. Some OpenOCD/GDB combinations execute the command but do not emit a fresh `*stopped` event before the timeout.
 
 For agents, prefer the structured fields over raw GDB text:
 
@@ -144,7 +147,9 @@ For agents, prefer the structured fields over raw GDB text:
 - `warning`
 - `next_suggestion`
 
-If a command times out and the state is still not coherent, call `get_gdb_status` before trying another GDB command.
+If a command times out and the state is still not coherent, call `gdb_health_check` before trying another GDB command. If the probe reports `responsive:false`, call `gdb_recover_session` with `{ "confirm": true }` to restart GDB using OctoLink's last GDB/ELF config and reconnect to OpenOCD.
+
+Step tools (`target_step`, `target_next`, `target_finish`) return as soon as GDB accepts the motion command. The final source position is updated by the next async `*stopped` record; agents should call `debug_get_session_state` after the stop event.
 
 ### Agent-Friendly Variable Reads
 

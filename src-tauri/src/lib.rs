@@ -8,6 +8,8 @@ pub mod symbols;
 pub mod types;
 pub mod utils;
 
+use tauri::Manager;
+
 pub fn default_true() -> bool {
     true
 }
@@ -22,6 +24,13 @@ pub fn run() {
         .manage(state::init_offline_symbol_indexer_state())
         .manage(state::init_serial_port_state())
         .manage(state::init_debug_inspector_state())
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { .. } = event {
+                    commands::window::close_octo_pet_if_open(window.app_handle());
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             commands::backend::get_backend_status,
             commands::toolchain::check_toolchain,
@@ -82,7 +91,11 @@ pub fn run() {
             commands::window::window_minimize,
             commands::window::window_toggle_maximize,
             commands::window::window_close,
+            commands::window::move_octo_pet_by_delta,
+            commands::window::octopet_get_position,
+            commands::window::octopet_set_position,
             commands::window::open_agent_debug_inspector,
+            commands::window::open_octo_pet,
             commands::inspector::get_agent_debug_inspector_state,
             commands::inspector::clear_agent_debug_inspector_timeline,
             commands::inspector::get_agent_debug_source,

@@ -11,7 +11,7 @@ use crate::commands::serial::{
 };
 use crate::gdb::eval::evaluate_expression_inner;
 use crate::gdb::mi::send_gdb_mi_command_wait;
-use crate::gdb::process::get_gdb_status_from_state;
+use crate::gdb::process::{get_gdb_status_from_state, start_gdb_process, stop_gdb_process};
 use crate::gdb::target::{continue_target_inner, interrupt_target_inner, verify_target_halted};
 use crate::serial::port::make_serial_status;
 use crate::state::{
@@ -19,7 +19,7 @@ use crate::state::{
     SerialPortState,
 };
 use crate::types::{
-    EvaluateExpressionResult, GdbCommandResult, GdbReadSafeResult, ReadMemoryBytesResult,
+    EvaluateExpressionResult, GdbCommandResult, GdbConfig, GdbReadSafeResult, ReadMemoryBytesResult,
     SerialOpenRequest, WatchExpressionResult, WriteGdbVariableResult,
 };
 use crate::utils::mi::{escape_mi_string, extract_mi_string_field};
@@ -88,6 +88,98 @@ fn require_confirm(args: &Value, tool_name: &str) -> Result<(), ToolResult> {
     }
 }
 
+fn start_target_motion(
+    app: &AppHandle,
+    state: &GdbProcessState,
+    mi_command: &str,
+    action_name: &str,
+) -> Result<Value, String> {
+    {
+        let mut guard = state.child.lock().map_err(|e| e.to_string())?;
+        if let Some(child) = guard.as_mut() {
+            if !check_child_alive(child) {
+                return Err("GDB is not running".to_string());
+            }
+        } else {
+            return Err("GDB is not running".to_string());
+        }
+    }
+
+    let state_before = state
+        .target_state
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| "unknown".to_string());
+    let running_seq_before = *state.target_running_seq.lock().unwrap_or_else(|e| e.into_inner());
+    let stopped_seq_before = *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
+
+    match send_gdb_mi_command_wait(mi_command, 1500, state, Some(app), false) {
+        Ok((_token, raw)) => {
+            let accepted = raw.contains("^running") || raw.contains("*running") || raw.contains("^done");
+            if accepted {
+                if let Ok(mut ts) = state.target_state.lock() {
+                    *ts = "running".to_string();
+                }
+            }
+            let state_after = state
+                .target_state
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_else(|_| "unknown".to_string());
+            let running_seq_after =
+                *state.target_running_seq.lock().unwrap_or_else(|e| e.into_inner());
+            let stopped_seq_after =
+                *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
+            Ok(json!({
+                "command": mi_command,
+                "action": action_name,
+                "success": accepted,
+                "commandAccepted": accepted,
+                "asyncStopExpected": accepted,
+                "target_state_before": state_before,
+                "target_state_after": state_after,
+                "running_seq_before": running_seq_before,
+                "running_seq_after": running_seq_after,
+                "stopped_seq_before": stopped_seq_before,
+                "stopped_seq_after": stopped_seq_after,
+                "rawResponse": raw,
+                "message": if accepted {
+                    format!("{} started; wait for the next stop event, then call debug_get_session_state.", action_name)
+                } else {
+                    format!("GDB did not accept {}. See rawResponse.", action_name)
+                }
+            }))
+        }
+        Err(e) => {
+            let state_after = state
+                .target_state
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_else(|_| "unknown".to_string());
+            let running_seq_after =
+                *state.target_running_seq.lock().unwrap_or_else(|e| e.into_inner());
+            let stopped_seq_after =
+                *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
+            Ok(json!({
+                "command": mi_command,
+                "action": action_name,
+                "sent": true,
+                "success": false,
+                "commandAccepted": false,
+                "asyncStopExpected": false,
+                "target_state_before": state_before,
+                "target_state_after": state_after,
+                "running_seq_before": running_seq_before,
+                "running_seq_after": running_seq_after,
+                "stopped_seq_before": stopped_seq_before,
+                "stopped_seq_after": stopped_seq_after,
+                "error": e,
+                "next_suggestion": "Call gdb_health_check. If GDB is unresponsive, use gdb_recover_session with confirm:true."
+            }))
+        }
+    }
+}
+
 // ── Tool definitions ───────────────────────────────────────────────────────
 
 /// Returns the list of MCP tools exposed by this server.
@@ -122,6 +214,44 @@ pub fn tool_definitions() -> Vec<Tool> {
                 "type": "object",
                 "properties": {},
                 "required": []
+            }),
+        },
+        Tool {
+            name: "gdb_health_check".to_string(),
+            description: "Quickly checks whether the GDB/MI session still responds. Use this after a timeout before issuing more GDB commands."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "timeoutMs": {
+                        "type": "integer",
+                        "description": "Health probe timeout in milliseconds. Default: 700."
+                    }
+                },
+                "required": []
+            }),
+        },
+        Tool {
+            name: "gdb_recover_session".to_string(),
+            description: "Recover a stuck GDB/MI session by stopping GDB, restarting it with the last OctoLink GDB config, and optionally reconnecting to OpenOCD. Requires confirm:true."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "confirm": {
+                        "type": "boolean",
+                        "description": "Must be true to execute. This restarts the GDB process."
+                    },
+                    "reconnect": {
+                        "type": "boolean",
+                        "description": "Reconnect to OpenOCD after restarting GDB. Default: true."
+                    },
+                    "connectTimeoutMs": {
+                        "type": "integer",
+                        "description": "Reconnect timeout in milliseconds. Default: 6000."
+                    }
+                },
+                "required": ["confirm"]
             }),
         },
         Tool {
@@ -458,6 +588,21 @@ pub fn tool_definitions() -> Vec<Tool> {
                 "required": ["confirm"]
             }),
         },
+        Tool {
+            name: "target_finish".to_string(),
+            description: "Step out of the current function and stop in the caller. Sends -exec-finish. Requires confirm:true."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "confirm": {
+                        "type": "boolean",
+                        "description": "Must be true to execute. Acknowledges the target will step out of the current function."
+                    }
+                },
+                "required": ["confirm"]
+            }),
+        },
         // ── Serial write (state-changing, requires confirm) ──────────────
         Tool {
             name: "serial_write".to_string(),
@@ -660,6 +805,188 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             let state = app.state::<GdbProcessState>();
             let status = get_gdb_status_from_state(&state);
             match serde_json::to_string_pretty(&status) {
+                Ok(json) => ToolResult::text(json),
+                Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+            }
+        }
+        "gdb_health_check" => {
+            let timeout = extract_opt_u64(args, "timeoutMs").unwrap_or(700);
+            let state = app.state::<GdbProcessState>();
+            let status_before = get_gdb_status_from_state(&state);
+            let started_at = timestamp_ms();
+            let _lock = match state.command_lock.try_lock() {
+                Ok(g) => g,
+                Err(e) => {
+                    let result = json!({
+                        "success": false,
+                        "responsive": false,
+                        "busy": true,
+                        "gdbStatus": status_before,
+                        "elapsedMs": timestamp_ms().saturating_sub(started_at),
+                        "message": format!("GDB command lane is busy: {}", e),
+                        "nextSuggestion": "Wait for the current command to finish. If it stays busy after a timeout, use gdb_recover_session with confirm:true."
+                    });
+                    return match serde_json::to_string_pretty(&result) {
+                        Ok(json) => ToolResult::text(json),
+                        Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+                    };
+                }
+            };
+
+            let probe = send_gdb_mi_command_wait("-gdb-version", timeout, &state, Some(app), false);
+            let status_after = get_gdb_status_from_state(&state);
+            let result = match probe {
+                Ok((_token, raw)) => json!({
+                    "success": true,
+                    "responsive": true,
+                    "busy": false,
+                    "gdbStatus": status_after,
+                    "elapsedMs": timestamp_ms().saturating_sub(started_at),
+                    "rawFirstLine": raw.lines().next().unwrap_or(""),
+                    "message": "GDB/MI is responsive."
+                }),
+                Err(e) => json!({
+                    "success": false,
+                    "responsive": false,
+                    "busy": false,
+                    "gdbStatusBefore": status_before,
+                    "gdbStatusAfter": status_after,
+                    "elapsedMs": timestamp_ms().saturating_sub(started_at),
+                    "error": e,
+                    "nextSuggestion": "Use gdb_recover_session with confirm:true to restart GDB and reconnect to OpenOCD."
+                }),
+            };
+            match serde_json::to_string_pretty(&result) {
+                Ok(json) => ToolResult::text(json),
+                Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+            }
+        }
+        "gdb_recover_session" => {
+            if let Err(e) = require_confirm(args, "gdb_recover_session") {
+                return e;
+            }
+            let reconnect = args
+                .get("reconnect")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let connect_timeout = extract_opt_u64(args, "connectTimeoutMs").unwrap_or(6000);
+            let state = app.state::<GdbProcessState>();
+            let _lock = match state.command_lock.lock() {
+                Ok(g) => g,
+                Err(e) => return ToolResult::error(e.to_string()),
+            };
+
+            let status_before = get_gdb_status_from_state(&state);
+            let config = {
+                let saved = state
+                    .last_config
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or(None);
+                saved.or_else(|| {
+                    status_before.elf_path.clone().map(|elf| GdbConfig {
+                        elf_path: Some(elf),
+                        gdb_path: None,
+                    })
+                })
+            };
+            let Some(config) = config else {
+                let result = json!({
+                    "success": false,
+                    "gdbRestarted": false,
+                    "reconnected": false,
+                    "statusBefore": status_before,
+                    "message": "No previous GDB config is available. Start GDB once from OctoLink UI so MCP can remember the ELF/GDB path, then retry recovery."
+                });
+                return match serde_json::to_string_pretty(&result) {
+                    Ok(json) => ToolResult::text(json),
+                    Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+                };
+            };
+
+            let mut steps: Vec<String> = Vec::new();
+            match stop_gdb_process(&state) {
+                Ok(s) => steps.push(format!("stop_gdb: {}", s.message)),
+                Err(e) => steps.push(format!("stop_gdb warning: {}", e)),
+            }
+
+            let start_status = match start_gdb_process(&config, app, &state) {
+                Ok(s) => {
+                    steps.push(format!("start_gdb: {}", s.message));
+                    s
+                }
+                Err(e) => {
+                    let result = json!({
+                        "success": false,
+                        "gdbRestarted": false,
+                        "reconnected": false,
+                        "statusBefore": status_before,
+                        "steps": steps,
+                        "error": e,
+                        "nextSuggestion": "Check the configured GDB executable path and ELF path in OctoLink, then start GDB from the UI once."
+                    });
+                    return match serde_json::to_string_pretty(&result) {
+                        Ok(json) => ToolResult::text(json),
+                        Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+                    };
+                }
+            };
+
+            let mut reconnect_raw: Option<String> = None;
+            let mut reconnect_error: Option<String> = None;
+            let mut reconnected = false;
+            if reconnect {
+                match send_gdb_mi_command_wait(
+                    "-target-select extended-remote localhost:3333",
+                    connect_timeout,
+                    &state,
+                    Some(app),
+                    false,
+                ) {
+                    Ok((_token, raw)) => {
+                        reconnected = raw.contains("^connected") || raw.contains("^done");
+                        if let Ok(mut ct) = state.connected_to_target.lock() {
+                            *ct = reconnected;
+                        }
+                        steps.push(if reconnected {
+                            "connect_gdb_to_openocd: connected".to_string()
+                        } else {
+                            "connect_gdb_to_openocd: response received but not connected".to_string()
+                        });
+                        reconnect_raw = Some(raw);
+                    }
+                    Err(e) => {
+                        steps.push(format!("connect_gdb_to_openocd failed: {}", e));
+                        reconnect_error = Some(e);
+                    }
+                }
+            }
+
+            let status_after = get_gdb_status_from_state(&state);
+            let success = start_status.running && (!reconnect || reconnected);
+            let result = json!({
+                "success": success,
+                "gdbRestarted": start_status.running,
+                "reconnected": reconnected,
+                "statusBefore": status_before,
+                "statusAfter": status_after,
+                "steps": steps,
+                "reconnectRawFirstLine": reconnect_raw.as_deref().and_then(|raw| raw.lines().next()),
+                "reconnectError": reconnect_error,
+                "message": if success {
+                    "GDB session recovered."
+                } else if start_status.running {
+                    "GDB restarted, but reconnect to OpenOCD was not confirmed."
+                } else {
+                    "GDB recovery failed."
+                },
+                "nextSuggestion": if success {
+                    "Call debug_get_session_state, then use target_interrupt or set breakpoints as needed."
+                } else {
+                    "Check OpenOCD status and target power/debug cable, then retry gdb_recover_session or reconnect from OctoLink UI."
+                }
+            });
+            match serde_json::to_string_pretty(&result) {
                 Ok(json) => ToolResult::text(json),
                 Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
             }
@@ -1299,7 +1626,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             let state_before = state.target_state.lock().map(|g| g.clone()).unwrap_or_else(|_| "unknown".to_string());
             let escaped = escape_mi_string("monitor reset halt");
             let cmd_body = format!("-interpreter-exec console \"{}\"", escaped);
-            let result = send_gdb_mi_command_wait(&cmd_body, 3000, &state, Some(app), false);
+            let result = send_gdb_mi_command_wait(&cmd_body, 2000, &state, Some(app), false);
             match result {
                 Ok((_token, raw)) => {
                     if let Ok(mut ts) = state.target_state.lock() {
@@ -1344,7 +1671,8 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                             "target_state_before": state_before,
                             "target_state_after": state_after,
                             "error": e,
-                            "next_suggestion": "GDB may be unresponsive. Try restarting GDB and OpenOCD, then use target_reset_halt again."
+                            "gdb_may_be_unresponsive": true,
+                            "next_suggestion": "Call gdb_health_check. If responsive=false, call gdb_recover_session with confirm:true, then inspect debug_get_session_state."
                         });
                         match serde_json::to_string_pretty(&result) {
                             Ok(json) => ToolResult::text(json),
@@ -1705,6 +2033,60 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 Ok(g) => g,
                 Err(e) => return ToolResult::error(e.to_string()),
             };
+            match start_target_motion(app, &state, "-exec-step", "Step Into") {
+                Ok(result) => match serde_json::to_string_pretty(&result) {
+                    Ok(json) => ToolResult::text(json),
+                    Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+                },
+                Err(e) => ToolResult::error(e),
+            }
+        }
+
+        "target_next" => {
+            if let Err(e) = require_confirm(args, "target_next") {
+                return e;
+            }
+            let state = app.state::<GdbProcessState>();
+            let _lock = match state.command_lock.lock() {
+                Ok(g) => g,
+                Err(e) => return ToolResult::error(e.to_string()),
+            };
+            match start_target_motion(app, &state, "-exec-next", "Step Over") {
+                Ok(result) => match serde_json::to_string_pretty(&result) {
+                    Ok(json) => ToolResult::text(json),
+                    Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+                },
+                Err(e) => ToolResult::error(e),
+            }
+        }
+
+        "target_finish" => {
+            if let Err(e) = require_confirm(args, "target_finish") {
+                return e;
+            }
+            let state = app.state::<GdbProcessState>();
+            let _lock = match state.command_lock.lock() {
+                Ok(g) => g,
+                Err(e) => return ToolResult::error(e.to_string()),
+            };
+            match start_target_motion(app, &state, "-exec-finish", "Step Out") {
+                Ok(result) => match serde_json::to_string_pretty(&result) {
+                    Ok(json) => ToolResult::text(json),
+                    Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+                },
+                Err(e) => ToolResult::error(e),
+            }
+        }
+
+        "__legacy_target_step" => {
+            if let Err(e) = require_confirm(args, "target_step") {
+                return e;
+            }
+            let state = app.state::<GdbProcessState>();
+            let _lock = match state.command_lock.lock() {
+                Ok(g) => g,
+                Err(e) => return ToolResult::error(e.to_string()),
+            };
             {
                 let mut guard = match state.child.lock() {
                     Ok(g) => g,
@@ -1782,7 +2164,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
         }
 
         // ── target_next ────────────────────────────────────────────────
-        "target_next" => {
+        "__legacy_target_next" => {
             if let Err(e) = require_confirm(args, "target_next") {
                 return e;
             }

@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
+import { emit, emitTo } from "@tauri-apps/api/event";
 import "./App.css";
 import "./styles/topbar.css";
 import "./styles/console.css";
@@ -91,15 +92,26 @@ import { DashboardCanvasPanel } from "./components/dashboard/DashboardCanvasPane
 import { WidgetInspectorPanel } from "./components/dashboard/WidgetInspectorPanel";
 import { ClassicPlotPanel } from "./components/plot/ClassicPlotPanel";
 import { WatchQuickBar } from "./components/variables/WatchQuickBar";
+import { openOctoPet } from "./app/tauriApi";
 
 // ── App Component ───────────────────────────────────────────────────────────
 
 function App() {
   const [startupIntroActive, setStartupIntroActive] = useState(true);
+  const [octoPetOpenSignal, setOctoPetOpenSignal] = useState(0);
 
   useEffect(() => {
     const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ?? false;
     const id = window.setTimeout(() => setStartupIntroActive(false), reduceMotion ? 120 : 1450);
+    return () => window.clearTimeout(id);
+  }, []);
+
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      void openOctoPet()
+        .then(() => setOctoPetOpenSignal(Date.now()))
+        .catch((err) => console.warn("[OctoPet] open failed", err));
+    }, 900);
     return () => window.clearTimeout(id);
   }, []);
   // ── Language & Theme ────────────────────────────────────────────────────
@@ -479,6 +491,71 @@ function App() {
   });
 
   // ── Keyboard shortcuts (extracted to src/app/useDashboardKeyboardShortcuts.ts) ──
+  const octoPetSerialCountersRef = useRef({ rxBytes: 0, txBytes: 0 });
+
+  // Derive a primitive boolean so the effect below only re-runs when the
+  // actual "writing" state changes, not on every watchWriteStatus reference bump.
+  const isAnyWriting = useMemo(
+    () => Object.values(watchWriteStatus).some((v) => v?.state === "writing"),
+    [watchWriteStatus],
+  );
+
+  useEffect(() => {
+    let mood: "wandering" | "debugging" | "breakpoint" | "error" | "writing" | "receiving" | "mcp" = "wandering";
+    let label: string | undefined;
+    let ttlMs: number | undefined;
+    const prevCounters = octoPetSerialCountersRef.current;
+    const rxChanged = serialStatus.open && serialStatus.rxBytes > prevCounters.rxBytes;
+    const txChanged = serialStatus.open && serialStatus.txBytes > prevCounters.txBytes;
+    octoPetSerialCountersRef.current = {
+      rxBytes: serialStatus.rxBytes,
+      txBytes: serialStatus.txBytes,
+    };
+
+    if (gdbError || ocdError || serialStatus.lastError || agentBridgeError) {
+      mood = "error";
+    } else if (isAnyWriting) {
+      mood = "writing";
+      ttlMs = 1600;
+    } else if (rxChanged) {
+      mood = "receiving";
+      ttlMs = 1600;
+    } else if (txChanged) {
+      mood = "writing";
+      ttlMs = 1500;
+    } else if (watchRunning) {
+      mood = "receiving";
+    } else if (gdbStatus.connected_to_target || gdbStatus.running) {
+      mood = "debugging";
+      label = gdbStatus.target_state === "running" ? "debugging" : "target stopped";
+    } else if (agentBridgeEnabled) {
+      mood = "mcp";
+    }
+
+    const id = window.setTimeout(() => {
+      const payload = { mood, label, ttlMs };
+      void emitTo("octopet", "octopet-status", payload)
+        .catch(() => emit("octopet-status", payload))
+        .catch(() => {});
+    }, 40);
+    return () => window.clearTimeout(id);
+  }, [
+    agentBridgeEnabled,
+    agentBridgeError,
+    gdbError,
+    gdbStatus.connected_to_target,
+    gdbStatus.running,
+    gdbStatus.target_state,
+    isAnyWriting,
+    ocdError,
+    serialStatus.lastError,
+    serialStatus.open,
+    serialStatus.rxBytes,
+    serialStatus.txBytes,
+    watchRunning,
+    octoPetOpenSignal,
+  ]);
+
   useDashboardKeyboardShortcuts({
     dashboardMode, selectedWidgetIds, dashboardCanvas,
     dashboardUndoStack, dashboardRedoStack,

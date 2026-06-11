@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 
-use crate::types::OfflineSymbolIndexerStatus;
+use crate::types::{GdbConfig, OfflineSymbolIndexerStatus};
 
 // ── Debug Inspector State ─────────────────────────────────────────────────
 
@@ -249,6 +249,7 @@ pub struct GdbProcessState {
     pub child: Mutex<Option<Child>>,
     pub stdin: Mutex<Option<ChildStdin>>,
     pub elf_path: Mutex<Option<String>>,
+    pub last_config: Mutex<Option<GdbConfig>>,
     pub connected_to_target: Arc<Mutex<bool>>,
     pub target_state: Arc<Mutex<String>>,
     pub last_stop_reason: Arc<Mutex<Option<String>>>,
@@ -303,6 +304,7 @@ pub fn init_gdb_state() -> GdbProcessState {
         child: Mutex::new(None),
         stdin: Mutex::new(None),
         elf_path: Mutex::new(None),
+        last_config: Mutex::new(None),
         connected_to_target: Arc::new(Mutex::new(false)),
         target_state: Arc::new(Mutex::new("unknown".to_string())),
         last_stop_reason: Arc::new(Mutex::new(None)),

@@ -308,6 +308,25 @@ export async function openAgentDebugInspector(): Promise<void> {
   return invoke("open_agent_debug_inspector");
 }
 
+export async function openOctoPet(): Promise<void> {
+  return invoke("open_octo_pet");
+}
+
+export async function moveOctoPetByDelta(dx: number, dy: number): Promise<void> {
+  return invoke("move_octo_pet_by_delta", {
+    dx: Math.round(dx),
+    dy: Math.round(dy),
+  });
+}
+
+export async function octopetGetPosition(): Promise<[number, number]> {
+  return invoke<[number, number]>("octopet_get_position");
+}
+
+export async function octopetSetPosition(x: number, y: number): Promise<void> {
+  return invoke("octopet_set_position", { x, y });
+}
+
 export interface InspectorTargetSummary {
   gdbRunning: boolean;
   targetState: string;

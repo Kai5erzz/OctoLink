@@ -1,0 +1,624 @@
+.octopet-document,
+.octopet-document body,
+.octopet-document #root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: transparent !important;
+}
+
+.octopet-stage {
+  width: 100vw;
+  height: 100vh;
+  display: grid;
+  place-items: center;
+  background: transparent !important;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.octopet {
+  --pet: #ff6847;
+  --pet-mid: #f24f35;
+  --pet-dark: #ce3728;
+  --pet-eye: #241f1d;
+  --pet-label: rgba(255, 248, 238, 0.94);
+  --state: #ff7a3d;
+  --drag-x: 0;
+  --drag-y: 0;
+  --look-x: 0;
+  --look-y: 0;
+  position: relative;
+  width: 168px;
+  height: 176px;
+  color: #2a211d;
+  cursor: grab;
+  touch-action: none;
+  outline: none;
+  background: transparent !important;
+  border: 0;
+  border-radius: 0;
+  transform: translateY(8px);
+  animation: octopet-idle 1.9s steps(4, end) infinite;
+}
+
+.octopet.is-entering {
+  animation: octopet-pop-in 520ms steps(7, end) both,
+    octopet-idle 1.9s steps(4, end) 520ms infinite;
+}
+
+.octopet:hover,
+.octopet:active,
+.octopet:focus,
+.octopet:focus-visible {
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+.octopet:active,
+.octopet.is-dragging {
+  cursor: grabbing;
+}
+
+.octopet.is-dragging {
+  animation: octopet-drag 360ms steps(3, end) infinite;
+}
+
+.octopet-shadow {
+  position: absolute;
+  left: 37px;
+  bottom: 20px;
+  width: 94px;
+  height: 13px;
+  background: rgba(52, 32, 22, 0.18);
+  image-rendering: pixelated;
+  clip-path: polygon(10% 0, 90% 0, 100% 35%, 92% 70%, 18% 100%, 0 62%);
+  animation: octopet-shadow 1.9s steps(4, end) infinite;
+}
+
+.octopet-pixel {
+  position: absolute;
+  left: 23px;
+  top: 14px;
+  width: 122px;
+  height: 132px;
+  image-rendering: pixelated;
+  filter: drop-shadow(0 8px 0 rgba(99, 43, 24, 0.1));
+  transform:
+    translate(calc(var(--drag-x) * 0.05px), calc(var(--drag-y) * 0.025px))
+    rotate(calc(var(--drag-x) * 0.04deg));
+  transform-origin: 50% 68%;
+  transition: transform 220ms cubic-bezier(.18, 1.35, .28, 1);
+}
+
+.octopet.is-dragging .octopet-pixel {
+  transition: transform 55ms linear;
+}
+
+.octopet-head {
+  position: absolute;
+  left: 16px;
+  top: 0;
+  width: 90px;
+  height: 84px;
+  z-index: 2;
+  background:
+    linear-gradient(90deg, transparent 0 10px, var(--pet) 10px 80px, transparent 80px),
+    linear-gradient(90deg, transparent 0 4px, var(--pet) 4px 86px, transparent 86px),
+    linear-gradient(var(--pet), var(--pet-mid));
+  border-radius: 0;
+  clip-path: polygon(
+    22px 0, 68px 0, 68px 6px, 80px 6px, 80px 12px, 86px 12px, 86px 24px,
+    90px 24px, 90px 58px, 84px 58px, 84px 72px, 72px 72px, 72px 78px,
+    58px 78px, 58px 84px, 32px 84px, 32px 78px, 18px 78px, 18px 72px,
+    6px 72px, 6px 58px, 0 58px, 0 24px, 4px 24px, 4px 12px, 10px 12px,
+    10px 6px, 22px 6px
+  );
+}
+
+.octopet-head::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(90deg, transparent 0 68px, rgba(140, 37, 24, 0.16) 68px 90px),
+    linear-gradient(180deg, transparent 0 58px, rgba(140, 37, 24, 0.15) 58px 84px);
+  pointer-events: none;
+}
+
+.octopet-head::before {
+  content: "";
+  position: absolute;
+  left: 18px;
+  bottom: -8px;
+  width: 54px;
+  height: 14px;
+  background: var(--pet-mid);
+  clip-path: polygon(0 0, 54px 0, 54px 8px, 40px 8px, 40px 14px, 14px 14px, 14px 8px, 0 8px);
+  z-index: 3;
+}
+
+.octopet-highlight {
+  position: absolute;
+  left: 23px;
+  top: 16px;
+  width: 18px;
+  height: 18px;
+  background:
+    linear-gradient(90deg, rgba(255,255,255,.70) 0 12px, transparent 12px),
+    linear-gradient(rgba(255,255,255,.55), transparent);
+  clip-path: polygon(0 0, 18px 0, 18px 12px, 12px 12px, 12px 18px, 0 18px);
+  opacity: .72;
+}
+
+.octopet-eye {
+  position: absolute;
+  top: 37px;
+  width: 12px;
+  height: 18px;
+  background: var(--pet-eye);
+  border-radius: 0;
+  clip-path: polygon(3px 0, 10px 0, 10px 4px, 12px 4px, 12px 14px, 10px 14px, 10px 18px, 3px 18px, 3px 15px, 0 15px, 0 3px, 3px 3px);
+  box-shadow: inset 3px 0 0 rgba(255,255,255,.10);
+  z-index: 1;
+  transform: translate(calc(var(--look-x) * 2px), calc(var(--look-y) * 1px));
+  transition: transform 100ms steps(2, end), height 80ms linear;
+}
+
+.octopet-eye.left { left: 29px; }
+.octopet-eye.right { right: 29px; }
+
+.octopet.is-blinking .octopet-eye {
+  height: 4px;
+  transform: translate(calc(var(--look-x) * 2px), calc(var(--look-y) * 1px + 7px));
+}
+
+.octopet-status-mark {
+  position: absolute;
+  right: 5px;
+  top: 2px;
+  width: 12px;
+  height: 12px;
+  background: var(--state);
+  opacity: 0;
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%);
+  z-index: 2;
+}
+
+.octopet-costume {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.pet-prop {
+  position: absolute;
+  display: none;
+  image-rendering: pixelated;
+}
+
+.prop-cap {
+  left: 26px;
+  top: -11px;
+  width: 52px;
+  height: 22px;
+  background:
+    linear-gradient(#2b2724, #2b2724) 6px 8px / 40px 9px no-repeat,
+    linear-gradient(#2b2724, #2b2724) 0 4px / 52px 7px no-repeat,
+    linear-gradient(#f59e0b, #f59e0b) 42px 14px / 4px 13px no-repeat,
+    linear-gradient(#f59e0b, #f59e0b) 39px 24px / 10px 4px no-repeat;
+  transform: rotate(calc(var(--look-x) * 3deg));
+  transform-origin: 50% 100%;
+}
+
+.prop-glasses {
+  left: 23px;
+  top: 33px;
+  width: 48px;
+  height: 26px;
+  background:
+    linear-gradient(#171413, #171413) 20px 11px / 8px 3px no-repeat;
+  transform: translate(calc(var(--look-x) * 1px), calc(var(--look-y) * 1px));
+}
+
+.prop-glasses span {
+  position: absolute;
+  top: 4px;
+  width: 16px;
+  height: 16px;
+  border: 3px solid #171413;
+  background: rgba(255, 244, 221, .18);
+}
+
+.prop-glasses span:first-child { left: 0; }
+.prop-glasses span:last-child { right: 0; }
+
+.prop-book {
+  left: 29px;
+  top: 74px;
+  width: 58px;
+  height: 30px;
+  background:
+    linear-gradient(#fff5df, #fff5df) 0 5px / 27px 22px no-repeat,
+    linear-gradient(#fff5df, #fff5df) 31px 5px / 27px 22px no-repeat,
+    linear-gradient(#9a6a3e, #9a6a3e) 28px 4px / 2px 24px no-repeat,
+    linear-gradient(#efc077, #efc077) 4px 10px / 18px 3px no-repeat,
+    linear-gradient(#efc077, #efc077) 36px 10px / 18px 3px no-repeat,
+    linear-gradient(#e6a74b, #e6a74b) 4px 18px / 14px 3px no-repeat,
+    linear-gradient(#e6a74b, #e6a74b) 36px 18px / 14px 3px no-repeat;
+  filter: drop-shadow(0 3px 0 rgba(92, 55, 27, .18));
+}
+
+.prop-book span {
+  position: absolute;
+  left: 25px;
+  top: 0;
+  width: 8px;
+  height: 30px;
+  background: #f3d19d;
+}
+
+.prop-pencil {
+  left: 83px;
+  top: 78px;
+  width: 42px;
+  height: 18px;
+  background:
+    linear-gradient(#2d2520, #2d2520) 0 8px / 6px 4px no-repeat,
+    linear-gradient(#f7c948, #f7c948) 6px 6px / 24px 7px no-repeat,
+    linear-gradient(#ef4444, #ef4444) 30px 6px / 7px 7px no-repeat,
+    linear-gradient(#fff0b7, #fff0b7) 37px 7px / 5px 5px no-repeat;
+  transform: rotate(-18deg);
+  transform-origin: 8px 50%;
+}
+
+.prop-alert {
+  right: 10px;
+  top: -2px;
+  width: 22px;
+  height: 26px;
+  color: #fff7ed;
+  background: #ef4444;
+  font: 900 18px/25px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  text-align: center;
+  box-shadow: 0 4px 0 rgba(99, 34, 20, .18);
+}
+
+.prop-sweat {
+  right: 9px;
+  top: 25px;
+  width: 14px;
+  height: 20px;
+  background:
+    linear-gradient(#67e8f9, #67e8f9) 4px 0 / 6px 6px no-repeat,
+    linear-gradient(#22d3ee, #22d3ee) 2px 6px / 10px 10px no-repeat,
+    linear-gradient(#0891b2, #0891b2) 4px 16px / 6px 4px no-repeat;
+}
+
+.prop-antenna {
+  right: -1px;
+  top: 47px;
+  width: 24px;
+  height: 36px;
+  background:
+    linear-gradient(#fb7185, #fb7185) 4px 4px / 4px 12px no-repeat,
+    linear-gradient(#fb7185, #fb7185) 12px 12px / 4px 12px no-repeat;
+}
+
+.prop-antenna span {
+  position: absolute;
+  right: 0;
+  width: 8px;
+  height: 8px;
+  background: #fb7185;
+}
+
+.prop-antenna span:first-child { top: 0; }
+.prop-antenna span:last-child { top: 20px; }
+
+.octopet-tentacle {
+  position: absolute;
+  top: 74px;
+  width: 42px;
+  height: 60px;
+  background: transparent;
+  transform-origin: 50% 6px;
+  z-index: 1;
+  animation: octopet-tentacle-step 1.35s steps(2, end) infinite;
+  --sway: calc(var(--drag-x) * 0.10px);
+  --curl: calc(var(--drag-x) * 0.07deg);
+  --drop: calc(var(--drag-y) * 0.035px);
+  --wiggle-y: 3px;
+  --wiggle-rot: 0deg;
+}
+
+.tentacle-left {
+  left: 1px;
+  background:
+    linear-gradient(var(--pet-mid), var(--pet-dark)) 28px 0 / 14px 34px no-repeat,
+    linear-gradient(var(--pet-dark), var(--pet-dark)) 9px 28px / 33px 14px no-repeat,
+    linear-gradient(var(--pet-dark), var(--pet-dark)) 0 36px / 15px 24px no-repeat,
+    linear-gradient(var(--pet-dark), var(--pet-dark)) 0 50px / 26px 10px no-repeat;
+  animation-delay: -120ms;
+  --sway: calc(var(--drag-x) * 0.15px);
+  --curl: calc(var(--drag-x) * 0.12deg);
+  --wiggle-rot: -3deg;
+}
+
+.tentacle-mid-left {
+  left: 47px;
+  width: 18px;
+  height: 58px;
+  background:
+    linear-gradient(var(--pet-mid), var(--pet-dark)) 0 0 / 18px 48px no-repeat,
+    linear-gradient(var(--pet-dark), var(--pet-dark)) 0 48px / 12px 10px no-repeat;
+  animation-delay: -320ms;
+  --sway: calc(var(--drag-x) * 0.11px);
+  --curl: calc(var(--drag-x) * 0.05deg);
+  --wiggle-rot: -2deg;
+}
+
+.tentacle-mid-right {
+  left: 75px;
+  width: 18px;
+  height: 58px;
+  background:
+    linear-gradient(var(--pet-mid), var(--pet-dark)) 0 0 / 18px 48px no-repeat,
+    linear-gradient(var(--pet-dark), var(--pet-dark)) 6px 48px / 12px 10px no-repeat;
+  animation-delay: -520ms;
+  --sway: calc(var(--drag-x) * 0.11px);
+  --curl: calc(var(--drag-x) * 0.05deg);
+  --wiggle-rot: 2deg;
+}
+
+.tentacle-right {
+  right: 1px;
+  background:
+    linear-gradient(var(--pet-mid), var(--pet-dark)) 0 0 / 14px 34px no-repeat,
+    linear-gradient(var(--pet-dark), var(--pet-dark)) 0 28px / 33px 14px no-repeat,
+    linear-gradient(var(--pet-dark), var(--pet-dark)) 27px 36px / 15px 24px no-repeat,
+    linear-gradient(var(--pet-dark), var(--pet-dark)) 16px 50px / 26px 10px no-repeat;
+  animation-delay: -720ms;
+  --sway: calc(var(--drag-x) * 0.15px);
+  --curl: calc(var(--drag-x) * 0.12deg);
+  --wiggle-rot: 3deg;
+}
+
+.octopet-pixels {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.octopet-pixels .spark {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  background: color-mix(in srgb, var(--state) 65%, white);
+  opacity: 0;
+  animation: octopet-spark 2.1s steps(4, end) infinite;
+}
+
+.s1 { left: 31px; top: 61px; }
+.s2 { right: 29px; top: 42px; animation-delay: -650ms !important; }
+.s3 { right: 45px; top: 20px; animation-delay: -1250ms !important; }
+
+.octopet-label {
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  max-width: 160px;
+  transform: translateX(-50%);
+  padding: 7px 11px;
+  border: 2px solid rgba(115, 69, 34, .18);
+  background: var(--pet-label);
+  color: #352820;
+  font: 800 12px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: nowrap;
+  box-shadow: 0 5px 0 rgba(70, 38, 20, .10);
+  image-rendering: pixelated;
+}
+
+.octopet.is-hovered .octopet-head {
+  transform: translateY(-3px);
+}
+
+.octopet.is-hovered .octopet-eye.left {
+  transform: translateX(-2px);
+}
+
+.octopet.is-hovered .octopet-eye.right {
+  transform: translateX(2px);
+}
+
+.octopet.mood-debugging {
+  --state: #f59e0b;
+}
+
+.octopet.mood-debugging .prop-glasses {
+  display: block;
+  animation: octopet-scan 1.2s steps(3, end) infinite;
+}
+
+.octopet.mood-debugging .octopet-eye {
+  height: 16px;
+}
+
+.octopet.mood-breakpoint {
+  --state: #ef4444;
+  animation: octopet-breakpoint 440ms steps(2, end) infinite;
+}
+
+.octopet.mood-breakpoint .prop-alert {
+  display: block;
+  animation: octopet-alert-pop 440ms steps(2, end) infinite;
+}
+
+.octopet.mood-error {
+  --state: #a855f7;
+  animation: octopet-error 220ms steps(2, end) infinite;
+}
+
+.octopet.mood-error .prop-sweat {
+  display: block;
+  animation: octopet-sweat-drop 900ms steps(4, end) infinite;
+}
+
+.octopet.mood-writing {
+  --state: #22c55e;
+}
+
+.octopet.mood-writing .prop-book,
+.octopet.mood-writing .prop-pencil {
+  display: block;
+}
+
+.octopet.mood-writing .prop-pencil {
+  animation: octopet-write 500ms steps(3, end) infinite;
+}
+
+.octopet.mood-receiving {
+  --state: #06b6d4;
+}
+
+.octopet.mood-receiving .prop-book {
+  display: block;
+  animation: octopet-read 1.1s steps(2, end) infinite;
+}
+
+.octopet.mood-receiving .octopet-eye {
+  transform: translate(calc(var(--look-x) * 1px), 3px);
+}
+
+.octopet.mood-mcp {
+  --state: #3b82f6;
+}
+
+.octopet.mood-mcp .prop-cap {
+  display: block;
+  animation: octopet-cap-bob 1.6s steps(3, end) infinite;
+}
+
+.octopet.mood-dragging {
+  --state: #fb7185;
+}
+
+.octopet.mood-dragging .prop-antenna {
+  display: block;
+  animation: octopet-speed-lines 420ms steps(2, end) infinite;
+}
+
+.octopet.mood-dragging .octopet-head {
+  transform: translateX(calc(var(--drag-x) * 0.035px)) rotate(calc(var(--drag-x) * 0.03deg));
+}
+
+.octopet:not(.mood-wandering) .octopet-status-mark,
+.octopet:not(.mood-wandering) .spark {
+  opacity: 1;
+}
+
+.octopet.mood-debugging .octopet-status-mark {
+  animation: octopet-spin-pixel 1s steps(4, end) infinite;
+}
+
+.octopet.mood-writing .octopet-label,
+.octopet.mood-receiving .octopet-label,
+.octopet.mood-mcp .octopet-label {
+  border-color: color-mix(in srgb, var(--state) 38%, transparent);
+}
+
+@keyframes octopet-pop-in {
+  from { opacity: 0; transform: translate(34px, 38px) scale(.72); }
+  to { opacity: 1; transform: translateY(8px) scale(1); }
+}
+
+@keyframes octopet-idle {
+  0%, 100% { transform: translateY(8px); }
+  50% { transform: translateY(0); }
+}
+
+@keyframes octopet-shadow {
+  0%, 100% { transform: scaleX(1); opacity: .2; }
+  50% { transform: scaleX(.84); opacity: .12; }
+}
+
+@keyframes octopet-tentacle-step {
+  0%, 100% {
+    transform:
+      translateX(var(--sway))
+      translateY(var(--drop))
+      rotate(var(--curl));
+  }
+  50% {
+    transform:
+      translateX(var(--sway))
+      translateY(calc(var(--drop) + var(--wiggle-y)))
+      rotate(calc(var(--curl) + var(--wiggle-rot)));
+  }
+}
+
+@keyframes octopet-spark {
+  0% { opacity: 0; transform: translateY(10px); }
+  24% { opacity: .9; }
+  100% { opacity: 0; transform: translateY(-24px); }
+}
+
+@keyframes octopet-spin-pixel {
+  0% { clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%); }
+  25% { clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
+  50% { clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%); }
+  75% { clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
+  100% { clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%); }
+}
+
+@keyframes octopet-breakpoint {
+  from { transform: translateY(8px) scale(1); }
+  to { transform: translateY(-2px) scale(1.05); }
+}
+
+@keyframes octopet-error {
+  0%, 100% { transform: translate(0, 8px); }
+  50% { transform: translate(4px, 8px); }
+}
+
+@keyframes octopet-drag {
+  0%, 100% { transform: rotate(-3deg) scale(1.03); }
+  50% { transform: rotate(4deg) scale(1.04); }
+}
+
+@keyframes octopet-scan {
+  0%, 100% { transform: translate(calc(var(--look-x) * 1px), calc(var(--look-y) * 1px)); }
+  50% { transform: translate(calc(var(--look-x) * 1px + 2px), calc(var(--look-y) * 1px)); }
+}
+
+@keyframes octopet-alert-pop {
+  from { transform: translateY(0) scale(1); }
+  to { transform: translateY(-4px) scale(1.08); }
+}
+
+@keyframes octopet-sweat-drop {
+  0%, 100% { transform: translateY(0); opacity: .92; }
+  50% { transform: translateY(5px); opacity: 1; }
+}
+
+@keyframes octopet-write {
+  0%, 100% { transform: translate(0, 0) rotate(-18deg); }
+  50% { transform: translate(-5px, 4px) rotate(-24deg); }
+}
+
+@keyframes octopet-read {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(2px); }
+}
+
+@keyframes octopet-cap-bob {
+  0%, 100% { transform: translateY(0) rotate(calc(var(--look-x) * 3deg)); }
+  50% { transform: translateY(-2px) rotate(calc(var(--look-x) * 3deg)); }
+}
+
+@keyframes octopet-speed-lines {
+  0%, 100% { transform: translateX(0); opacity: .65; }
+  50% { transform: translateX(calc(var(--drag-x) * -0.08px)); opacity: 1; }
+}

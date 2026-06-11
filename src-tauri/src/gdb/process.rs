@@ -196,6 +196,11 @@ pub fn start_gdb_process(
     }
 
     {
+        let mut cfg = state.last_config.lock().map_err(|e| e.to_string())?;
+        *cfg = Some(config.clone());
+    }
+
+    {
         let mut ct = state
             .connected_to_target
             .lock()
@@ -223,6 +228,13 @@ pub fn start_gdb_process(
             .lock()
             .map_err(|e| e.to_string())?;
         pending.clear();
+    }
+    {
+        let mut accs = state
+            .pending_accumulators
+            .lock()
+            .map_err(|e| e.to_string())?;
+        accs.clear();
     }
 
     let pending_for_thread = state.pending_responses.clone();
@@ -329,17 +341,19 @@ pub fn start_gdb_process(
 
                         if let Some((token, result_class, _)) = parse_token_result(line_str) {
                             let accumulated = if let Ok(mut accs) = accumulators_for_thread.lock() {
-                                accs.remove(&token).unwrap_or_default()
+                                accs.remove(&token)
                             } else {
-                                Vec::new()
+                                None
                             };
-                            let response = if accumulated.is_empty() {
-                                line_str.clone()
-                            } else {
-                                accumulated.join("\n")
-                            };
-                            if let Ok(mut pending) = pending_for_thread.lock() {
-                                pending.insert(token, response);
+                            if let Some(accumulated) = accumulated {
+                                let response = if accumulated.is_empty() {
+                                    line_str.clone()
+                                } else {
+                                    accumulated.join("\n")
+                                };
+                                if let Ok(mut pending) = pending_for_thread.lock() {
+                                    pending.insert(token, response);
+                                }
                             }
 
                             if let Ok(mut ct) = connected_for_thread.lock() {

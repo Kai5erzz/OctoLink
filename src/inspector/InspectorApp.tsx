@@ -662,6 +662,35 @@ export function InspectorApp() {
     setSelectedSourceLocation({ file: relativePath, line: 1 });
   }, []);
 
+  const debugButton = (opts: {
+    icon: string;
+    label: string;
+    tip?: string;
+    onClick: () => void;
+    disabled?: boolean;
+    busyKey?: string;
+    tone?: "primary" | "danger" | "warning";
+  }) => {
+    const isBusy = opts.busyKey ? busyAction === opts.busyKey : false;
+    return (
+      <button
+        type="button"
+        className={[
+          "inspector-debug-icon-btn",
+          opts.tone ? `tone-${opts.tone}` : "",
+          isBusy ? "is-busy" : "",
+        ].filter(Boolean).join(" ")}
+        onClick={opts.onClick}
+        disabled={opts.disabled}
+        title={opts.tip ?? opts.label}
+        aria-label={opts.label}
+        data-tooltip={opts.tip ?? opts.label}
+      >
+        <span className="inspector-debug-icon" aria-hidden="true">{opts.icon}</span>
+      </button>
+    );
+  };
+
   // ── Render ──────────────────────────────────────────────────────────
   return (
     <div className="inspector-shell">
@@ -736,55 +765,56 @@ export function InspectorApp() {
       <div className="inspector-debug-controls">
         <span className="inspector-debug-controls-label">{t.debugControls}:</span>
         <span className="inspector-debug-control-section">{debugUi.runGroup}</span>
-        <button
-          className="btn-sm btn-accent"
-          onClick={handleContinue}
-          disabled={!!busyAction || !state.target.gdbRunning || state.target.targetRunning}
-          title={debugUi.continue}
-        >
-          {busyAction === "actionContinuing" ? debugUi.actionContinuing : debugUi.continue}
-        </button>
-        <button
-          className="btn-sm btn-secondary"
-          onClick={handleInterrupt}
-          disabled={!!busyAction || !state.target.gdbRunning}
-          title={debugUi.interruptTip}
-        >
-          {busyAction === "actionInterrupting" ? debugUi.actionInterrupting : debugUi.interrupt}
-        </button>
-        <button
-          className="btn-sm btn-secondary"
-          onClick={handleResetHalt}
-          disabled={!!busyAction || !state.target.gdbRunning}
-          title={debugUi.resetHalt}
-        >
-          {busyAction === "actionReseting" ? debugUi.actionReseting : debugUi.resetHalt}
-        </button>
+        {debugButton({
+          icon: "▶",
+          label: debugUi.continue,
+          onClick: handleContinue,
+          disabled: !!busyAction || !state.target.gdbRunning || state.target.targetRunning,
+          busyKey: "actionContinuing",
+          tone: "primary",
+        })}
+        {debugButton({
+          icon: "⏸",
+          label: debugUi.interrupt,
+          tip: debugUi.interruptTip,
+          onClick: handleInterrupt,
+          disabled: !!busyAction || !state.target.gdbRunning,
+          busyKey: "actionInterrupting",
+          tone: "warning",
+        })}
+        {debugButton({
+          icon: "↻",
+          label: debugUi.resetHalt,
+          onClick: handleResetHalt,
+          disabled: !!busyAction || !state.target.gdbRunning,
+          busyKey: "actionReseting",
+          tone: "danger",
+        })}
         <span className="inspector-debug-control-section">{debugUi.stepGroup}</span>
-        <button
-          className="btn-sm btn-secondary step-btn"
-          onClick={handleStep}
-          disabled={!!busyAction || !state.target.gdbRunning || state.target.targetRunning}
-          title={debugUi.stepIntoTip}
-        >
-          {busyAction === "actionStepInto" ? debugUi.actionStepInto : debugUi.stepInto}
-        </button>
-        <button
-          className="btn-sm btn-secondary step-btn"
-          onClick={handleNext}
-          disabled={!!busyAction || !state.target.gdbRunning || state.target.targetRunning}
-          title={debugUi.stepOverTip}
-        >
-          {busyAction === "actionStepOver" ? debugUi.actionStepOver : debugUi.stepOver}
-        </button>
-        <button
-          className="btn-sm btn-secondary step-btn"
-          onClick={handleStepOut}
-          disabled={!!busyAction || !state.target.gdbRunning || state.target.targetRunning}
-          title={debugUi.stepOutTip}
-        >
-          {busyAction === "actionStepOut" ? debugUi.actionStepOut : debugUi.stepOut}
-        </button>
+        {debugButton({
+          icon: "↘",
+          label: debugUi.stepInto,
+          tip: debugUi.stepIntoTip,
+          onClick: handleStep,
+          disabled: !!busyAction || !state.target.gdbRunning || state.target.targetRunning,
+          busyKey: "actionStepInto",
+        })}
+        {debugButton({
+          icon: "↷",
+          label: debugUi.stepOver,
+          tip: debugUi.stepOverTip,
+          onClick: handleNext,
+          disabled: !!busyAction || !state.target.gdbRunning || state.target.targetRunning,
+          busyKey: "actionStepOver",
+        })}
+        {debugButton({
+          icon: "↗",
+          label: debugUi.stepOut,
+          tip: debugUi.stepOutTip,
+          onClick: handleStepOut,
+          disabled: !!busyAction || !state.target.gdbRunning || state.target.targetRunning,
+          busyKey: "actionStepOut",
+        })}
         <span className="inspector-debug-controls-spacer" />
         {busyAction && (
           <span className="inspector-debug-controls-busy">
@@ -797,14 +827,12 @@ export function InspectorApp() {
             {lastActionResult}
           </span>
         )}
-        <button
-          className="btn-sm btn-secondary"
-          onClick={refreshAll}
-          disabled={!!busyAction}
-          title={debugUi.refresh}
-        >
-          {debugUi.refresh}
-        </button>
+        {debugButton({
+          icon: "⟳",
+          label: debugUi.refresh,
+          onClick: refreshAll,
+          disabled: !!busyAction,
+        })}
       </div>
 
       <div className="inspector-body">

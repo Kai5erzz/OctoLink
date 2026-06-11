@@ -1135,6 +1135,99 @@
   cursor: not-allowed;
 }
 
+.inspector-debug-icon-btn {
+  position: relative;
+  width: 32px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-2);
+  color: var(--text);
+  cursor: pointer;
+  padding: 0;
+  flex: 0 0 auto;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.1s ease, box-shadow 0.14s ease;
+}
+
+.inspector-debug-icon-btn:hover:not(:disabled) {
+  background: var(--surface-3);
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.08);
+}
+
+.inspector-debug-icon-btn:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.inspector-debug-icon-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.inspector-debug-icon-btn.tone-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.inspector-debug-icon-btn.tone-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.inspector-debug-icon-btn.tone-warning {
+  color: var(--warning);
+  border-color: color-mix(in srgb, var(--warning) 36%, var(--border));
+}
+
+.inspector-debug-icon-btn.tone-danger {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 36%, var(--border));
+}
+
+.inspector-debug-icon {
+  font-size: 17px;
+  line-height: 1;
+  font-family: "Segoe UI Symbol", "Cascadia Code", "JetBrains Mono", monospace;
+  font-weight: 800;
+}
+
+.inspector-debug-icon-btn.is-busy .inspector-debug-icon {
+  animation: inspector-busy-pulse 0.8s ease-in-out infinite;
+}
+
+.inspector-debug-icon-btn::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  transform: translateX(-50%) translateY(2px);
+  max-width: 280px;
+  width: max-content;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--text) 92%, #000);
+  color: var(--bg);
+  font-size: 11px;
+  line-height: 1.35;
+  font-weight: 500;
+  white-space: normal;
+  text-align: left;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.22);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease, transform 0.12s ease;
+  z-index: 50;
+}
+
+.inspector-debug-icon-btn:hover::after {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
 .inspector-debug-controls-spacer {
   flex: 1;
   min-width: 8px;

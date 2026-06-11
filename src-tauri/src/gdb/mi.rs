@@ -111,13 +111,25 @@ pub fn send_gdb_mi_command_wait(
     {
         let mut si = state.stdin.lock().map_err(|e| e.to_string())?;
         if let Some(ref mut stdin) = *si {
-            stdin
-                .write_all(full_cmd.as_bytes())
-                .map_err(|e| format!("Failed to write to GDB stdin: {}", e))?;
-            stdin
-                .flush()
-                .map_err(|e| format!("Failed to flush: {}", e))?;
+            if let Err(e) = stdin.write_all(full_cmd.as_bytes()) {
+                let _ = state
+                    .pending_accumulators
+                    .lock()
+                    .map(|mut a| a.remove(&token));
+                return Err(format!("Failed to write to GDB stdin: {}", e));
+            }
+            if let Err(e) = stdin.flush() {
+                let _ = state
+                    .pending_accumulators
+                    .lock()
+                    .map(|mut a| a.remove(&token));
+                return Err(format!("Failed to flush: {}", e));
+            }
         } else {
+            let _ = state
+                .pending_accumulators
+                .lock()
+                .map(|mut a| a.remove(&token));
             return Err("GDB stdin not available".to_string());
         }
     }

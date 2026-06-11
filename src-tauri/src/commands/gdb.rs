@@ -366,21 +366,33 @@ pub fn reset_halt_target(
     let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
     let escaped = escape_mi_string("monitor reset halt");
     let cmd_body = format!("-interpreter-exec console \"{}\"", escaped);
-    let result = send_gdb_mi_command_wait(&cmd_body, 3000, &state, Some(&app), true);
-    if let Ok(mut ts) = state.target_state.lock() {
-        *ts = "stopped".to_string();
-    }
+    let result = send_gdb_mi_command_wait(&cmd_body, 2000, &state, Some(&app), true);
     match result {
-        Ok((_token, raw)) => Ok(GdbCommandResult {
-            sent: true,
-            command: "monitor reset halt".to_string(),
-            message: format!("Reset halt sent. {}", raw.lines().next().unwrap_or("")),
-        }),
-        Err(e) => Ok(GdbCommandResult {
-            sent: true,
-            command: "monitor reset halt".to_string(),
-            message: format!("Reset halt sent (timeout/ack): {}", e),
-        }),
+        Ok((_token, raw)) => {
+            if let Ok(mut ts) = state.target_state.lock() {
+                *ts = "stopped".to_string();
+            }
+            Ok(GdbCommandResult {
+                sent: true,
+                command: "monitor reset halt".to_string(),
+                message: format!("Reset halt confirmed. {}", raw.lines().next().unwrap_or("")),
+            })
+        }
+        Err(e) => {
+            let target_state = state
+                .target_state
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_else(|_| "unknown".to_string());
+            Ok(GdbCommandResult {
+                sent: true,
+                command: "monitor reset halt".to_string(),
+                message: format!(
+                    "Reset halt sent but not confirmed before timeout: {}. Current state: {}. If GDB becomes unresponsive, use MCP gdb_recover_session or restart GDB.",
+                    e, target_state
+                ),
+            })
+        }
     }
 }
 

@@ -56,6 +56,8 @@ State-changing operations require `"confirm": true` in the arguments. Without it
 | Tool | Requires `confirm` |
 |------|:------------------:|
 | `get_debug_context`, `get_gdb_status`, `get_openocd_status`, `get_serial_status`, `list_serial_ports`, `get_offline_symbol_status` | No |
+| `gdb_health_check` | No |
+| `gdb_recover_session` | **Yes** |
 | `gdb_evaluate_expression`, `gdb_evaluate_expressions`, `gdb_read_expressions_safe` | No |
 | `read_memory_u32`, `read_memory_bytes` | No |
 | `gdb_list_breakpoints` | No |
@@ -63,7 +65,7 @@ State-changing operations require `"confirm": true` in the arguments. Without it
 | `write_gdb_variable` | **Yes** |
 | `gdb_set_breakpoint`, `gdb_delete_breakpoint` | **Yes** |
 | `target_continue` | **Yes** |
-| `target_step`, `target_next` | **Yes** |
+| `target_step`, `target_next`, `target_finish` | **Yes** |
 | `target_reset_halt`, `target_reset_run` | **Yes** |
 | `serial_open`, `serial_close`, `serial_write`, `serial_clear_counters` | **Yes** |
 | `debug_get_session_state`, `debug_get_source_context`, `debug_open_source_location`, `debug_clear_session_timeline` | No |
@@ -158,6 +160,7 @@ All target control tools require `confirm: true`. **Never call reset/continue wi
 | `target_reset_run` | Reset MCU, let it run | **Yes** |
 | `target_step` | Step into (one source line) | **Yes** |
 | `target_next` | Step over (one source line) | **Yes** |
+| `target_finish` | Step out of current function | **Yes** |
 
 **Before calling any confirm-required target control tool, tell the user:**
 - What the tool will do
@@ -174,7 +177,13 @@ Prefer structured fields over raw GDB text:
 - `warning`
 - `next_suggestion`
 
-If a command times out and the state is still not coherent, call `get_gdb_status` before trying another GDB command.
+If a command times out and the state is still not coherent, do not keep issuing GDB commands in a loop. Use:
+
+1. `gdb_health_check` - quick probe to see whether GDB/MI still responds.
+2. `gdb_recover_session` with `{ "confirm": true }` - restarts GDB with OctoLink's last GDB/ELF config and reconnects to OpenOCD.
+3. `debug_get_session_state` - refresh the Inspector state after recovery.
+
+Step tools (`target_step`, `target_next`, `target_finish`) return after GDB accepts the motion command. The final source location arrives through the next async stop event; call `debug_get_session_state` after the target stops.
 
 ---
 
@@ -552,4 +561,3 @@ Use this to verify what the agent actually did during a session, diagnose unexpe
 7. **Breakpoint hygiene.** Use `temporary: true` for one-shot. Clean up when done.
 8. **Confirm gate.** Always pass `confirm: true` for state-changing tools. Always tell the user first.
 9. **Resume carefully.** Only `target_continue` after the user confirms the target is ready.
-
