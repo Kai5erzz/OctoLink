@@ -2,8 +2,10 @@ import { useRef, useEffect, type Dispatch, type SetStateAction } from "react";
 import {
   configureGdbDisplayWatch,
   pollGdbDisplay,
+  recordTelemetrySamples,
   watchPoll,
   writeGdbVariable,
+  type TelemetryRecordInput,
 } from "./tauriApi";
 import { parseWatchNumericValue } from "./workspaceUtils";
 import { guessValueTypeFromSymbol } from "./variableUtils";
@@ -75,10 +77,15 @@ export function useWatchActions(d: WatchActionsDeps) {
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const lastChartUpdateRef = useRef(0);
   const chartPendingRef = useRef(false);
+  const telemetryQueueRef = useRef<TelemetryRecordInput[]>([]);
+  const telemetryFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Cleanup interval on unmount
   useEffect(() => {
-    return () => { if (intervalRef.current) clearInterval(intervalRef.current); };
+    return () => {
+      if (intervalRef.current) clearInterval(intervalRef.current);
+      flushTelemetryQueue();
+    };
   }, []);
 
   // ── Helpers ─────────────────────────────────────────────────────────────
@@ -100,6 +107,39 @@ export function useWatchActions(d: WatchActionsDeps) {
     }
   }
 
+  function flushTelemetryQueue() {
+    if (telemetryFlushTimerRef.current) {
+      clearTimeout(telemetryFlushTimerRef.current);
+      telemetryFlushTimerRef.current = null;
+    }
+    const batch = telemetryQueueRef.current.splice(0, 1024);
+    if (batch.length === 0) return;
+    void recordTelemetrySamples(batch).catch(() => {});
+    if (telemetryQueueRef.current.length > 0) scheduleTelemetryFlush();
+  }
+
+  function scheduleTelemetryFlush() {
+    if (telemetryQueueRef.current.length >= 256) {
+      flushTelemetryQueue();
+      return;
+    }
+    if (telemetryFlushTimerRef.current) return;
+    telemetryFlushTimerRef.current = setTimeout(flushTelemetryQueue, 250);
+  }
+
+  function enqueueGdbTelemetry(expression: string, value: number, rawValue: string, timestampMs: number) {
+    telemetryQueueRef.current.push({
+      source: "gdb",
+      key: expression,
+      label: expression,
+      value,
+      text: rawValue,
+      raw: rawValue,
+      timestampMs,
+    });
+    scheduleTelemetryFlush();
+  }
+
   function appendWatchSample(id: string, rawValue: string) {
     const n = parseWatchNumericValue(rawValue);
     if (n == null) return;
@@ -110,6 +150,8 @@ export function useWatchActions(d: WatchActionsDeps) {
       list.splice(0, list.length - d.chartMaxPoints);
     }
     d.watchHistoryRef.current[id] = list;
+    const watch = d.watchVars.find((v) => v.id === id);
+    if (watch) enqueueGdbTelemetry(watch.expression, n, rawValue, now);
     scheduleChartUpdate();
   }
 

@@ -134,10 +134,7 @@ pub async fn open_octo_pet(app: AppHandle) -> Result<(), String> {
         use tauri::WebviewUrl;
         use tauri::WebviewWindowBuilder;
 
-        let maybe_monitor = app_for_window
-            .primary_monitor()
-            .ok()
-            .flatten();
+        let maybe_monitor = app_for_window.primary_monitor().ok().flatten();
         let position = maybe_monitor.map(|monitor| {
             let size = monitor.size();
             let scale = monitor.scale_factor();
@@ -166,10 +163,7 @@ pub async fn open_octo_pet(app: AppHandle) -> Result<(), String> {
             builder = builder.position(pos.x, pos.y);
         }
 
-        builder
-            .build()
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        builder.build().map(|_| ()).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?

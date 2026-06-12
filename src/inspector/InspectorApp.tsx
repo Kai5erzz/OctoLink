@@ -11,6 +11,7 @@ import {
   resetHaltTarget,
   evaluateExpression,
   writeGdbVariable,
+  queryGdbMiCommand,
   inspectorSetBreakpoint,
   inspectorDeleteBreakpoint,
   inspectorStepInto,
@@ -357,7 +358,8 @@ export function InspectorApp() {
   });
   const [refreshInterval, setRefreshInterval] = useState<number>(() => {
     const saved = localStorage.getItem("octolink.inspector.refreshInterval");
-    return saved ? Number(saved) || 2000 : 2000;
+    const parsed = saved ? Number(saved) : 3000;
+    return Number.isFinite(parsed) ? Math.max(parsed, 1000) : 3000;
   });
   useEffect(() => {
     localStorage.setItem("octolink.inspector.autoRefresh", String(autoRefresh));
@@ -368,17 +370,31 @@ export function InspectorApp() {
 
   // ── Left panel tab: target / breakpoints / variables / files ─────────
   const [leftTab, setLeftTab] = useState<"target" | "breakpoints" | "variables" | "files">("target");
+  const [rightTab, setRightTab] = useState<"timeline" | "stack" | "registers" | "locals" | "disassembly" | "console" | "report">("timeline");
   const [fetchError, setFetchError] = useState<string | null>(null);
 
   // ── Debug action busy state (declared early so polling can reference it) ──
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [lastActionResult, setLastActionResult] = useState<string | null>(null);
   const [breakpointFlash, setBreakpointFlash] = useState<InspectorTimelineEvent | null>(null);
+  const [callStackRaw, setCallStackRaw] = useState("");
+  const [registerRaw, setRegisterRaw] = useState("");
+  const [localsRaw, setLocalsRaw] = useState("");
+  const [disassemblyRaw, setDisassemblyRaw] = useState("");
+  const [toolPaneBusy, setToolPaneBusy] = useState<string | null>(null);
+  const [consoleCommand, setConsoleCommand] = useState("-stack-info-frame");
+  const [consoleOutput, setConsoleOutput] = useState("");
   const busyText = busyAction ? ((debugUi as Record<string, string>)[busyAction] ?? busyAction) : null;
+  const lastBreakpointFlashIdRef = useRef<number | string | null>(null);
 
   // Derive latest breakpoint hit from timeline (replaces .find() in useEffect)
   const latestBreakpointHit = useMemo(
-    () => state.timeline.find((evt) => evt.type === "breakpoint_hit") ?? null,
+    () => {
+      for (let i = state.timeline.length - 1; i >= 0; i -= 1) {
+        if (state.timeline[i].type === "breakpoint_hit") return state.timeline[i];
+      }
+      return null;
+    },
     [state.timeline],
   );
 
@@ -400,6 +416,8 @@ export function InspectorApp() {
 
   useEffect(() => {
     if (!latestBreakpointHit) return;
+    if (lastBreakpointFlashIdRef.current === latestBreakpointHit.id) return;
+    lastBreakpointFlashIdRef.current = latestBreakpointHit.id;
     setBreakpointFlash(latestBreakpointHit);
     setLastActionResult(latestBreakpointHit.title);
     if (latestBreakpointHit.file && latestBreakpointHit.line) {
@@ -413,21 +431,23 @@ export function InspectorApp() {
   const refreshInFlight = useRef(false);
   const refreshPending = useRef(false);
 
-  const doRefresh = useCallback(async () => {
+  const doRefresh = useCallback(async (includeMcp = true) => {
     if (refreshInFlight.current) {
       refreshPending.current = true;
       return;
     }
     refreshInFlight.current = true;
     try {
-      let mcpRunning = false;
-      let mcpPort: number | null = null;
-      try {
-        const mcp = await getMcpStatus();
-        mcpRunning = mcp.running;
-        mcpPort = mcp.port ?? null;
-      } catch (mcpErr) {
-        console.warn("[Inspector] getMcpStatus failed", mcpErr);
+      let mcpRunning: boolean | null = null;
+      let mcpPort: number | null | undefined = undefined;
+      if (includeMcp) {
+        try {
+          const mcp = await getMcpStatus();
+          mcpRunning = mcp.running;
+          mcpPort = mcp.port ?? null;
+        } catch (mcpErr) {
+          console.warn("[Inspector] getMcpStatus failed", mcpErr);
+        }
       }
 
       const snapshot: DebugInspectorStateSnapshot = await getAgentDebugInspectorState();
@@ -473,8 +493,8 @@ export function InspectorApp() {
           setSelectedSourceLocation(null);
         }
         return {
-          mcpRunning,
-          mcpPort,
+          mcpRunning: mcpRunning ?? prev.mcpRunning,
+          mcpPort: mcpPort === undefined ? prev.mcpPort : mcpPort,
           target,
           breakpoints,
           variables,
@@ -500,13 +520,13 @@ export function InspectorApp() {
       // If a refresh was requested while we were busy, run one more
       if (refreshPending.current) {
         refreshPending.current = false;
-        setTimeout(() => void doRefresh(), 50);
+        setTimeout(() => void doRefresh(includeMcp), 25);
       }
     }
   }, []);
 
-  const refreshAll = useCallback(() => {
-    void doRefresh();
+  const refreshAll = useCallback((includeMcp = true) => {
+    void doRefresh(includeMcp);
   }, [doRefresh]);
 
   useEffect(() => { void doRefresh(); }, [doRefresh]);
@@ -524,12 +544,18 @@ export function InspectorApp() {
     let cleanupFn: (() => void) | null = null;
     // Debounce event-driven refreshes to avoid piling up
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-    listen("agent_debug_inspector_state_changed", () => {
+    listen<{ changes?: string[] }>("agent_debug_inspector_state_changed", (event) => {
       if (cancelled) return;
       if (debounceTimer) clearTimeout(debounceTimer);
+      const changes = event.payload?.changes ?? [];
+      const highPriority =
+        changes.includes("target") ||
+        changes.includes("source_location") ||
+        changes.includes("timeline") ||
+        changes.includes("breakpoints");
       debounceTimer = setTimeout(() => {
-        if (!cancelled) refreshAll();
-      }, 250);
+        if (!cancelled) refreshAll(!highPriority);
+      }, highPriority ? 25 : 350);
     })
       .then((unlisten) => {
         if (cancelled) unlisten();
@@ -661,6 +687,157 @@ export function InspectorApp() {
     // Use sourceRoot + relativePath to construct full path for the code reader
     setSelectedSourceLocation({ file: relativePath, line: 1 });
   }, []);
+
+  const refreshCallStack = useCallback(async () => {
+    setToolPaneBusy("stack");
+    try {
+      const raw = await queryGdbMiCommand("-stack-list-frames 0 16", 3500);
+      setCallStackRaw(raw);
+    } catch (err) {
+      setCallStackRaw(String(err));
+    } finally {
+      setToolPaneBusy(null);
+    }
+  }, []);
+
+  const refreshRegisters = useCallback(async () => {
+    setToolPaneBusy("registers");
+    try {
+      const raw = await queryGdbMiCommand("-data-list-register-values x", 3500);
+      setRegisterRaw(raw);
+    } catch (err) {
+      setRegisterRaw(String(err));
+    } finally {
+      setToolPaneBusy(null);
+    }
+  }, []);
+
+  const refreshLocals = useCallback(async () => {
+    setToolPaneBusy("locals");
+    try {
+      const raw = await queryGdbMiCommand("-stack-list-variables --simple-values", 3500);
+      setLocalsRaw(raw);
+    } catch (err) {
+      setLocalsRaw(String(err));
+    } finally {
+      setToolPaneBusy(null);
+    }
+  }, []);
+
+  const refreshDisassembly = useCallback(async () => {
+    setToolPaneBusy("disassembly");
+    try {
+      const file = state.target.currentFile;
+      const line = state.target.currentLine;
+      let cmd: string;
+      if (file && line) {
+        cmd = `-data-disassemble -f ${quoteMiArg(file)} -l ${line} -n 32 -- 0`;
+      } else {
+        setDisassemblyRaw("");
+        setToolPaneBusy(null);
+        return;
+      }
+      const raw = await queryGdbMiCommand(cmd, 5000);
+      setDisassemblyRaw(raw);
+    } catch (err) {
+      setDisassemblyRaw(String(err));
+    } finally {
+      setToolPaneBusy(null);
+    }
+  }, [state.target.currentFile, state.target.currentLine]);
+
+  const runConsoleCommand = useCallback(async () => {
+    const command = consoleCommand.trim();
+    if (!command) return;
+    setToolPaneBusy("console");
+    try {
+      if (command.startsWith("-")) {
+        const raw = await queryGdbMiCommand(command, 5000);
+        setConsoleOutput(raw);
+      } else {
+        const result = await evaluateExpression({ expression: command, timeout_ms: 5000 });
+        setConsoleOutput(JSON.stringify(result, null, 2));
+      }
+    } catch (err) {
+      setConsoleOutput(String(err));
+    } finally {
+      setToolPaneBusy(null);
+    }
+  }, [consoleCommand]);
+
+  const sessionReportMarkdown = useMemo(() => {
+    const target = state.target;
+    const timeline = state.timeline.slice(0, 30)
+      .map((evt) => `- ${new Date(evt.timestamp).toLocaleTimeString()} [${evt.success === false ? "FAIL" : "OK"}] ${evt.title}${evt.detail ? ` - ${evt.detail}` : ""}`)
+      .join("\n");
+    const breakpoints = state.breakpoints
+      .map((bp) => `- #${bp.id} ${bp.enabled ? "enabled" : "disabled"} ${bp.file ?? bp.function ?? bp.address ?? "unknown"}${bp.line ? `:${bp.line}` : ""} hits=${bp.hitCount}`)
+      .join("\n");
+    const variables = state.variables
+      .map((v) => `- \`${v.expression}\` = ${v.value ?? "?"}${v.error ? ` (${v.error})` : ""}`)
+      .join("\n");
+    return [
+      "# OctoLink Debug Session Report",
+      "",
+      `Generated: ${new Date().toLocaleString()}`,
+      "",
+      "## Target",
+      "",
+      `- GDB: ${target.gdbRunning ? "running" : "stopped"}`,
+      `- Target: ${target.targetRunning ? "running" : "stopped"}`,
+      `- Function: ${target.currentFunction ?? "-"}`,
+      `- File: ${target.currentFile ?? "-"}`,
+      `- Line: ${target.currentLine ?? "-"}`,
+      `- PC: ${target.pc ?? "-"}`,
+      `- Stop reason: ${target.stopReason ?? "-"}`,
+      `- ELF: ${target.elfPath ?? "-"}`,
+      "",
+      "## Breakpoints",
+      "",
+      breakpoints || "- None",
+      "",
+      "## Variables",
+      "",
+      variables || "- None",
+      "",
+      "## Recent Timeline",
+      "",
+      timeline || "- None",
+      "",
+      "## Call Stack Raw",
+      "",
+      "```text",
+      callStackRaw || "Not captured",
+      "```",
+      "",
+      "## Registers Raw",
+      "",
+      "```text",
+      registerRaw || "Not captured",
+      "```",
+      "",
+      "## Locals Raw",
+      "",
+      "```text",
+      localsRaw || "Not captured",
+      "```",
+      "",
+      "## Disassembly Raw",
+      "",
+      "```text",
+      disassemblyRaw || "Not captured",
+      "```",
+    ].join("\n");
+  }, [state, callStackRaw, registerRaw, localsRaw, disassemblyRaw]);
+
+  const copySessionReport = useCallback(async () => {
+    try {
+      await navigator.clipboard.writeText(sessionReportMarkdown);
+      setLastActionResult("Debug report copied");
+    } catch (err) {
+      setLastActionResult(String(err));
+    }
+  }, [sessionReportMarkdown]);
 
   const debugButton = (opts: {
     icon: string;
@@ -926,16 +1103,129 @@ export function InspectorApp() {
 
         {/* ── Right: Timeline ── */}
         <div className="inspector-right">
-          <AgentTimelinePanel
-            t={t}
-            events={state.timeline}
-            onClear={handleClearTimeline}
-            onEventClick={(evt) => {
-              if (evt.file && evt.line) {
-                setSelectedSourceLocation({ file: evt.file, line: evt.line });
-              }
-            }}
-          />
+          <div className="inspector-tool-tabs">
+            {[
+              ["timeline", "Timeline"],
+              ["stack", "Call Stack"],
+              ["registers", "Registers"],
+              ["locals", "Locals"],
+              ["disassembly", "Disassembly"],
+              ["console", "Console"],
+              ["report", "Report"],
+            ].map(([id, label]) => (
+              <button
+                key={id}
+                className={`inspector-tool-tab${rightTab === id ? " active" : ""}`}
+                onClick={() => setRightTab(id as typeof rightTab)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="inspector-tool-content">
+            {rightTab === "timeline" && (
+              <AgentTimelinePanel
+                t={t}
+                events={state.timeline}
+                onClear={handleClearTimeline}
+                onEventClick={(evt) => {
+                  if (evt.file && evt.line) {
+                    setSelectedSourceLocation({ file: evt.file, line: evt.line });
+                  }
+                }}
+              />
+            )}
+            {rightTab === "stack" && (
+              <section className="inspector-raw-panel">
+                <div className="inspector-raw-panel-header">
+                  <strong>Call Stack</strong>
+                  <button className="btn-sm btn-secondary" onClick={refreshCallStack} disabled={toolPaneBusy === "stack"}>
+                    {toolPaneBusy === "stack" ? "Loading..." : "Refresh"}
+                  </button>
+                </div>
+                <pre className="inspector-raw-output">{callStackRaw || "No stack captured yet."}</pre>
+              </section>
+            )}
+            {rightTab === "registers" && (
+              <section className="inspector-raw-panel">
+                <div className="inspector-raw-panel-header">
+                  <strong>Registers</strong>
+                  <button className="btn-sm btn-secondary" onClick={refreshRegisters} disabled={toolPaneBusy === "registers"}>
+                    {toolPaneBusy === "registers" ? "Loading..." : "Refresh"}
+                  </button>
+                </div>
+                <pre className="inspector-raw-output">{registerRaw || "No registers captured yet."}</pre>
+              </section>
+            )}
+            {rightTab === "locals" && (
+              <section className="inspector-raw-panel">
+                <div className="inspector-raw-panel-header">
+                  <strong>Locals</strong>
+                  <button className="btn-sm btn-secondary" onClick={refreshLocals} disabled={toolPaneBusy === "locals"}>
+                    {toolPaneBusy === "locals" ? "Loading..." : "Refresh"}
+                  </button>
+                </div>
+                <p className="inspector-console-hint">Stack variables via <code>-stack-list-variables --simple-values</code>. Target must be halted.</p>
+                <pre className="inspector-raw-output">{localsRaw || "Click Refresh to list local variables."}</pre>
+              </section>
+            )}
+            {rightTab === "disassembly" && (
+              <section className="inspector-raw-panel">
+                <div className="inspector-raw-panel-header">
+                  <strong>Disassembly</strong>
+                  <button
+                    className="btn-sm btn-secondary"
+                    onClick={refreshDisassembly}
+                    disabled={toolPaneBusy === "disassembly" || !state.target.currentFile || !state.target.currentLine}
+                  >
+                    {toolPaneBusy === "disassembly" ? "Loading..." : "Refresh"}
+                  </button>
+                </div>
+                {state.target.currentFile && state.target.currentLine ? (
+                  <>
+                    <p className="inspector-console-hint">
+                      Disassembles 32 instructions around <code>{shortPath(state.target.currentFile)}:{state.target.currentLine}</code> (mixed source + asm).
+                    </p>
+                    <pre className="inspector-raw-output">{disassemblyRaw || "Click Refresh to disassemble around the current location."}</pre>
+                  </>
+                ) : (
+                  <p className="inspector-console-hint">
+                    No current source location available. Stop the target at a breakpoint or select a source location first, then return here.
+                  </p>
+                )}
+              </section>
+            )}
+            {rightTab === "console" && (
+              <section className="inspector-console-panel">
+                <div className="inspector-console-row">
+                  <input
+                    className="inspector-console-input"
+                    value={consoleCommand}
+                    onChange={(e) => setConsoleCommand(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void runConsoleCommand();
+                    }}
+                    placeholder="-stack-info-frame or uwTick"
+                    spellCheck={false}
+                  />
+                  <button className="btn-sm btn-primary" onClick={runConsoleCommand} disabled={toolPaneBusy === "console"}>
+                    {toolPaneBusy === "console" ? "Running..." : "Run"}
+                  </button>
+                </div>
+                <p className="inspector-console-hint">Use MI commands starting with "-" or plain GDB expressions.</p>
+                <pre className="inspector-raw-output">{consoleOutput || "No command output yet."}</pre>
+              </section>
+            )}
+            {rightTab === "report" && (
+              <section className="inspector-report-panel">
+                <div className="inspector-raw-panel-header">
+                  <strong>Session Report</strong>
+                  <button className="btn-sm btn-secondary" onClick={copySessionReport}>Copy Markdown</button>
+                </div>
+                <textarea className="inspector-report-textarea" value={sessionReportMarkdown} readOnly />
+              </section>
+            )}
+          </div>
         </div>
       </div>
     </div>
@@ -957,6 +1247,10 @@ function shortPath(path: string): string {
   const parts = normalized.split("/").filter(Boolean);
   if (parts.length <= 3) return normalized;
   return parts.slice(-3).join("/");
+}
+
+function quoteMiArg(value: string): string {
+  return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
 function upsertInspectorVariable(

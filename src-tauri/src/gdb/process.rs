@@ -1,3 +1,4 @@
+use serde_json::json;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -5,7 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::state::{DebugInspectorState, GdbProcessState, InspectorTargetSummary};
+use crate::state::{
+    DebugInspectorState, GdbProcessState, InspectorBreakpointInfo, InspectorTargetSummary,
+};
 use crate::types::{GdbConfig, GdbLogEvent, GdbStatus};
 use crate::utils::mi::parse_token_result;
 use crate::utils::process::check_child_alive;
@@ -41,7 +44,10 @@ fn update_inspector_from_async_stop(app: &AppHandle, raw: &str) {
     let reason = parse_stop_reason(raw).unwrap_or_else(|| "stopped".to_string());
 
     let elf_path = {
-        let summary = inspector.target_summary.lock().unwrap_or_else(|e| e.into_inner());
+        let summary = inspector
+            .target_summary
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         summary.elf_path.clone()
     };
     let summary = InspectorTargetSummary {
@@ -74,7 +80,11 @@ fn update_inspector_from_async_stop(app: &AppHandle, raw: &str) {
         _ => "unknown".to_string(),
     };
     let summary_text = match reason.as_str() {
-        "breakpoint-hit" => format!("Breakpoint #{} hit @ {}", bp.as_deref().unwrap_or("?"), location),
+        "breakpoint-hit" => format!(
+            "Breakpoint #{} hit @ {}",
+            bp.as_deref().unwrap_or("?"),
+            location
+        ),
         "end-stepping-range" => format!("Step stopped @ {}", location),
         "function-finished" => format!("Step out stopped @ {}", location),
         "signal-received" => format!("Interrupted @ {}", location),
@@ -89,7 +99,10 @@ fn update_inspector_from_async_stop(app: &AppHandle, raw: &str) {
         line.map(|v| v.to_string()).unwrap_or_default()
     );
     let should_record = {
-        let mut last = inspector.last_recorded_stop_reason.lock().unwrap_or_else(|e| e.into_inner());
+        let mut last = inspector
+            .last_recorded_stop_reason
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if last.as_deref() == Some(dedupe_key.as_str()) {
             false
         } else {
@@ -115,6 +128,26 @@ fn update_inspector_from_async_stop(app: &AppHandle, raw: &str) {
             file,
             line,
         );
+        let pet_label = match reason.as_str() {
+            "breakpoint-hit" => format!("hit #{}", bp.as_deref().unwrap_or("?")),
+            "end-stepping-range" => "step stopped".to_string(),
+            "function-finished" => "step out done".to_string(),
+            "signal-received" => "target paused".to_string(),
+            _ => "target stopped".to_string(),
+        };
+        let pet_mood = match reason.as_str() {
+            "breakpoint-hit" => "breakpoint",
+            "end-stepping-range" | "function-finished" => "stepping",
+            _ => "debugging",
+        };
+        let _ = app.emit(
+            "octopet-status",
+            json!({
+                "mood": pet_mood,
+                "label": pet_label,
+                "ttlMs": 3400,
+            }),
+        );
     }
 }
 
@@ -135,15 +168,71 @@ fn update_inspector_breakpoint_modified(app: &AppHandle, raw: &str) {
     let addr = extract_mi_value(raw, "addr");
     let enabled = extract_mi_value(raw, "enabled").map(|v| v != "n");
 
-    let mut bps = inspector.breakpoints.lock().unwrap_or_else(|e| e.into_inner());
+    let mut bps = inspector
+        .breakpoints
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if let Some(bp) = bps.iter_mut().find(|bp| bp.id == number) {
-        if let Some(v) = hit_count { bp.hit_count = v; }
-        if file.is_some() { bp.file = file; }
-        if line.is_some() { bp.line = line; }
-        if func.is_some() { bp.function = func; }
-        if addr.is_some() { bp.address = addr; }
-        if let Some(v) = enabled { bp.enabled = v; }
+        if let Some(v) = hit_count {
+            bp.hit_count = v;
+        }
+        if file.is_some() {
+            bp.file = file;
+        }
+        if line.is_some() {
+            bp.line = line;
+        }
+        if func.is_some() {
+            bp.function = func;
+        }
+        if addr.is_some() {
+            bp.address = addr;
+        }
+        if let Some(v) = enabled {
+            bp.enabled = v;
+        }
+        return;
     }
+
+    if let (Some(ref created_file), Some(created_line)) = (&file, line) {
+        if let Some(pos) = bps.iter().position(|bp| {
+            bp.id.starts_with("pending:")
+                && bp
+                    .file
+                    .as_deref()
+                    .map(|pending_file| breakpoint_paths_match(pending_file, created_file))
+                    .unwrap_or(false)
+                && bp.line == Some(created_line)
+        }) {
+            bps.remove(pos);
+        }
+    }
+
+    bps.push(InspectorBreakpointInfo {
+        id: number,
+        bp_type: "breakpoint".to_string(),
+        enabled: enabled.unwrap_or(true),
+        address: addr,
+        function: func,
+        file,
+        line,
+        condition: None,
+        hit_count: hit_count.unwrap_or(0),
+    });
+}
+
+fn breakpoint_paths_match(left: &str, right: &str) -> bool {
+    let normalize = |value: &str| {
+        value
+            .replace('\\', "/")
+            .trim_start_matches("./")
+            .to_lowercase()
+    };
+    let left = normalize(left);
+    let right = normalize(right);
+    left == right
+        || left.ends_with(&format!("/{}", right))
+        || right.ends_with(&format!("/{}", left))
 }
 
 pub fn start_gdb_process(
@@ -163,7 +252,8 @@ pub fn start_gdb_process(
         }
     }
 
-    let gdb_exe = config.gdb_path
+    let gdb_exe = config
+        .gdb_path
         .as_ref()
         .filter(|p| !p.trim().is_empty())
         .map(|p| p.trim().to_string())
@@ -223,10 +313,7 @@ pub fn start_gdb_process(
         *tok = 1001;
     }
     {
-        let mut pending = state
-            .pending_responses
-            .lock()
-            .map_err(|e| e.to_string())?;
+        let mut pending = state.pending_responses.lock().map_err(|e| e.to_string())?;
         pending.clear();
     }
     {
@@ -271,14 +358,23 @@ pub fn start_gdb_process(
                             if let Ok(mut ts) = target_state_for_thread.lock() {
                                 *ts = "running".to_string();
                             }
+                            if let Ok(mut ls) = last_stop_reason_for_thread.lock() {
+                                *ls = None;
+                            }
                             if let Some(inspector) = app_clone.try_state::<DebugInspectorState>() {
                                 {
-                                    let mut summary = inspector.target_summary.lock().unwrap_or_else(|e| e.into_inner());
+                                    let mut summary = inspector
+                                        .target_summary
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner());
                                     summary.gdb_running = true;
                                     summary.target_state = "running".to_string();
                                     summary.stop_reason = None;
                                 }
-                                let mut last = inspector.last_recorded_stop_reason.lock().unwrap_or_else(|e| e.into_inner());
+                                let mut last = inspector
+                                    .last_recorded_stop_reason
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner());
                                 *last = None;
                             }
                             if let Ok(mut seq) = running_seq_for_thread.lock() {
@@ -319,7 +415,9 @@ pub fn start_gdb_process(
                                 }
                             }
                         }
-                        if line_str.starts_with("=breakpoint-modified") {
+                        if line_str.starts_with("=breakpoint-modified")
+                            || line_str.starts_with("=breakpoint-created")
+                        {
                             update_inspector_breakpoint_modified(&app_clone, line_str);
                             // Throttle emit to avoid flooding frontend during rapid stepping
                             let now = timestamp_ms() as u64;
@@ -448,7 +546,10 @@ pub fn stop_gdb_process(state: &GdbProcessState) -> Result<GdbStatus, String> {
             *ec = exit_code;
         }
         {
-            let mut ct = state.connected_to_target.lock().map_err(|e| e.to_string())?;
+            let mut ct = state
+                .connected_to_target
+                .lock()
+                .map_err(|e| e.to_string())?;
             *ct = false;
         }
         {
@@ -514,7 +615,10 @@ pub fn get_gdb_status_from_state(state: &GdbProcessState) -> GdbStatus {
             let exit_code = child.wait().ok().and_then(|s| s.code());
             *guard = None;
             {
-                let mut ec = state.last_exit_code.lock().unwrap_or_else(|e| e.into_inner());
+                let mut ec = state
+                    .last_exit_code
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 *ec = exit_code;
             }
             {

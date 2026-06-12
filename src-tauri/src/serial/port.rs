@@ -36,16 +36,36 @@ pub fn map_flow_control(fc: &str) -> serialport::FlowControl {
 }
 
 pub fn make_serial_status(state: &SerialPortState) -> SerialStatus {
-    let port_name = state.port_name.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let port_name = state
+        .port_name
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let baud_rate = *state.baud_rate.lock().unwrap_or_else(|e| e.into_inner());
     let rx_bytes = *state.rx_bytes.lock().unwrap_or_else(|e| e.into_inner());
     let tx_bytes = *state.tx_bytes.lock().unwrap_or_else(|e| e.into_inner());
-    let last_error = state.last_error.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let last_error = state
+        .last_error
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let running = state.running.load(Ordering::SeqCst);
     let message = if running {
-        format!("Serial port {} open at {} baud", port_name.as_deref().unwrap_or("?"), baud_rate.unwrap_or(0))
+        format!(
+            "Serial port {} open at {} baud",
+            port_name.as_deref().unwrap_or("?"),
+            baud_rate.unwrap_or(0)
+        )
     } else {
         "Serial port closed".to_string()
     };
-    SerialStatus { open: running, port_name, baud_rate, rx_bytes, tx_bytes, last_error, message }
+    SerialStatus {
+        open: running,
+        port_name,
+        baud_rate,
+        rx_bytes,
+        tx_bytes,
+        last_error,
+        message,
+    }
 }

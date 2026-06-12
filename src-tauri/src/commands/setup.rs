@@ -30,13 +30,18 @@ pub fn setup_claude_octolink_project(
             port: 0,
             config_name: String::new(),
             files_generated: vec![],
-            error: Some(format!("Project path does not exist: {}", request.project_path)),
+            error: Some(format!(
+                "Project path does not exist: {}",
+                request.project_path
+            )),
         });
     }
 
     let port = request.port.unwrap_or(48731);
     let mcp_host = request.mcp_host.unwrap_or_else(|| "127.0.0.1".to_string());
-    let config_name = request.config_name.unwrap_or_else(|| "octolink".to_string());
+    let config_name = request
+        .config_name
+        .unwrap_or_else(|| "octolink".to_string());
 
     // Resolve proxy path. Packaged builds use the bundled resource; dev builds
     // fall back to target/debug or target/release.
@@ -96,8 +101,7 @@ pub fn setup_claude_octolink_project(
 
     // ── 3. docs/octolink-mcp-skill.md (human-readable skill copy) ───────
     let docs_dir = project.join("docs");
-    fs::create_dir_all(&docs_dir)
-        .map_err(|e| format!("Failed to create docs dir: {e}"))?;
+    fs::create_dir_all(&docs_dir).map_err(|e| format!("Failed to create docs dir: {e}"))?;
     let docs_skill_path = docs_dir.join("octolink-mcp-skill.md");
     fs::write(&docs_skill_path, SKILL_SOURCE)
         .map_err(|e| format!("Failed to write docs/octolink-mcp-skill.md: {e}"))?;
@@ -178,10 +182,9 @@ The full OctoLink MCP skill is available at:
 }
 
 fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), String> {
-    let json = serde_json::to_string_pretty(value)
-        .map_err(|e| format!("JSON serialize error: {e}"))?;
-    fs::write(path, json)
-        .map_err(|e| format!("Failed to write {}: {e}", path.display()))
+    let json =
+        serde_json::to_string_pretty(value).map_err(|e| format!("JSON serialize error: {e}"))?;
+    fs::write(path, json).map_err(|e| format!("Failed to write {}: {e}", path.display()))
 }
 
 fn resolve_default_proxy_path(app: &tauri::AppHandle) -> Option<PathBuf> {
@@ -207,8 +210,18 @@ fn resolve_default_proxy_path(app: &tauri::AppHandle) -> Option<PathBuf> {
     }
 
     if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("src-tauri").join("target").join("release").join(PROXY_EXE));
-        candidates.push(cwd.join("src-tauri").join("target").join("debug").join(PROXY_EXE));
+        candidates.push(
+            cwd.join("src-tauri")
+                .join("target")
+                .join("release")
+                .join(PROXY_EXE),
+        );
+        candidates.push(
+            cwd.join("src-tauri")
+                .join("target")
+                .join("debug")
+                .join(PROXY_EXE),
+        );
         candidates.push(cwd.join("src-tauri").join("resources").join(PROXY_EXE));
     }
 

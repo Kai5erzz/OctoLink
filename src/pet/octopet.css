@@ -44,8 +44,33 @@
 }
 
 .octopet.is-entering {
-  animation: octopet-pop-in 520ms steps(7, end) both,
-    octopet-idle 1.9s steps(4, end) 520ms infinite;
+  animation: octopet-tv-shell 620ms steps(8, end) both,
+    octopet-idle 1.9s steps(4, end) 620ms infinite;
+}
+
+.octopet.is-entering::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 72px;
+  width: 150px;
+  height: 6px;
+  background:
+    linear-gradient(90deg, transparent, #fff7ed 14%, #ff7a3d 50%, #fff7ed 86%, transparent);
+  box-shadow:
+    0 0 0 2px rgba(255, 104, 71, .18),
+    0 0 18px rgba(255, 104, 71, .75);
+  transform: translateX(-50%) scaleX(0);
+  image-rendering: pixelated;
+  z-index: 20;
+  animation: octopet-tv-line 620ms steps(8, end) both;
+}
+
+.octopet.is-entering .octopet-pixel,
+.octopet.is-entering .octopet-shadow,
+.octopet.is-entering .octopet-label,
+.octopet.is-entering .octopet-pixels {
+  animation: octopet-tv-content 620ms steps(8, end) both;
 }
 
 .octopet:hover,
@@ -318,6 +343,60 @@
 .prop-antenna span:first-child { top: 0; }
 .prop-antenna span:last-child { top: 20px; }
 
+.prop-wrench {
+  left: 84px;
+  top: 71px;
+  width: 42px;
+  height: 36px;
+  background:
+    linear-gradient(#475569, #475569) 6px 15px / 26px 7px no-repeat,
+    linear-gradient(#64748b, #64748b) 28px 8px / 11px 18px no-repeat,
+    linear-gradient(#94a3b8, #94a3b8) 0 12px / 9px 13px no-repeat,
+    linear-gradient(#334155, #334155) 33px 2px / 7px 7px no-repeat,
+    linear-gradient(#334155, #334155) 33px 25px / 7px 7px no-repeat;
+  transform-origin: 9px 18px;
+}
+
+.prop-flag {
+  right: 1px;
+  top: 22px;
+  width: 32px;
+  height: 48px;
+  background:
+    linear-gradient(#334155, #334155) 4px 0 / 4px 48px no-repeat,
+    linear-gradient(#f97316, #f97316) 8px 3px / 22px 16px no-repeat,
+    linear-gradient(#fff7ed, #fff7ed) 11px 8px / 10px 4px no-repeat;
+  transform-origin: 6px 44px;
+}
+
+.prop-chip {
+  left: 23px;
+  top: 78px;
+  width: 58px;
+  height: 34px;
+  background:
+    linear-gradient(#0f172a, #0f172a) 9px 6px / 40px 22px no-repeat,
+    linear-gradient(#22d3ee, #22d3ee) 16px 12px / 10px 4px no-repeat,
+    linear-gradient(#38bdf8, #38bdf8) 31px 19px / 12px 4px no-repeat,
+    linear-gradient(#64748b, #64748b) 0 10px / 58px 4px no-repeat,
+    linear-gradient(#64748b, #64748b) 0 22px / 58px 4px no-repeat;
+}
+
+.prop-chip span {
+  position: absolute;
+  top: 3px;
+  width: 4px;
+  height: 28px;
+  background:
+    linear-gradient(#94a3b8, #94a3b8) 0 0 / 4px 4px no-repeat,
+    linear-gradient(#94a3b8, #94a3b8) 0 8px / 4px 4px no-repeat,
+    linear-gradient(#94a3b8, #94a3b8) 0 16px / 4px 4px no-repeat,
+    linear-gradient(#94a3b8, #94a3b8) 0 24px / 4px 4px no-repeat;
+}
+
+.prop-chip span:first-child { left: 2px; }
+.prop-chip span:last-child { right: 2px; }
+
 .octopet-tentacle {
   position: absolute;
   top: 74px;
@@ -409,7 +488,7 @@
   position: absolute;
   left: 50%;
   bottom: 2px;
-  max-width: 160px;
+  max-width: 176px;
   transform: translateX(-50%);
   padding: 7px 11px;
   border: 2px solid rgba(115, 69, 34, .18);
@@ -417,6 +496,8 @@
   color: #352820;
   font: 800 12px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   box-shadow: 0 5px 0 rgba(70, 38, 20, .10);
   image-rendering: pixelated;
 }
@@ -501,6 +582,47 @@
   animation: octopet-cap-bob 1.6s steps(3, end) infinite;
 }
 
+.octopet.mood-stepping {
+  --state: #f97316;
+}
+
+.octopet.mood-stepping .prop-flag {
+  display: block;
+  animation: octopet-flag-wave 520ms steps(3, end) infinite;
+}
+
+.octopet.mood-stepping .octopet-tentacle {
+  --wiggle-y: 5px;
+}
+
+.octopet.mood-resetting {
+  --state: #64748b;
+  animation: octopet-reset 520ms steps(3, end) infinite;
+}
+
+.octopet.mood-resetting .prop-wrench {
+  display: block;
+  animation: octopet-wrench 520ms steps(3, end) infinite;
+}
+
+.octopet.mood-reading {
+  --state: #14b8a6;
+}
+
+.octopet.mood-reading .prop-chip {
+  display: block;
+  animation: octopet-chip-pulse 760ms steps(3, end) infinite;
+}
+
+.octopet.mood-serial {
+  --state: #0ea5e9;
+}
+
+.octopet.mood-serial .prop-antenna {
+  display: block;
+  animation: octopet-speed-lines 420ms steps(2, end) infinite;
+}
+
 .octopet.mood-dragging {
   --state: #fb7185;
 }
@@ -525,13 +647,33 @@
 
 .octopet.mood-writing .octopet-label,
 .octopet.mood-receiving .octopet-label,
-.octopet.mood-mcp .octopet-label {
+.octopet.mood-mcp .octopet-label,
+.octopet.mood-stepping .octopet-label,
+.octopet.mood-resetting .octopet-label,
+.octopet.mood-reading .octopet-label,
+.octopet.mood-serial .octopet-label {
   border-color: color-mix(in srgb, var(--state) 38%, transparent);
 }
 
-@keyframes octopet-pop-in {
-  from { opacity: 0; transform: translate(34px, 38px) scale(.72); }
-  to { opacity: 1; transform: translateY(8px) scale(1); }
+@keyframes octopet-tv-shell {
+  0% { opacity: 1; transform: translateY(8px) scaleX(.04) scaleY(.02); filter: brightness(2.2); }
+  38% { opacity: 1; transform: translateY(8px) scaleX(1.08) scaleY(.04); filter: brightness(2); }
+  64% { opacity: 1; transform: translateY(8px) scaleX(1) scaleY(.62); filter: brightness(1.35); }
+  100% { opacity: 1; transform: translateY(8px) scale(1); filter: brightness(1); }
+}
+
+@keyframes octopet-tv-line {
+  0% { opacity: 0; transform: translateX(-50%) scaleX(0); }
+  18% { opacity: 1; transform: translateX(-50%) scaleX(.18); }
+  44% { opacity: 1; transform: translateX(-50%) scaleX(1.12); }
+  72% { opacity: .65; transform: translateX(-50%) scaleX(.92) scaleY(2.8); }
+  100% { opacity: 0; transform: translateX(-50%) scaleX(1) scaleY(9); }
+}
+
+@keyframes octopet-tv-content {
+  0%, 42% { opacity: 0; transform: scaleY(.02); filter: brightness(2); }
+  63% { opacity: .75; transform: scaleY(.62); filter: brightness(1.5); }
+  100% { opacity: 1; transform: scaleY(1); filter: brightness(1); }
 }
 
 @keyframes octopet-idle {
@@ -621,4 +763,25 @@
 @keyframes octopet-speed-lines {
   0%, 100% { transform: translateX(0); opacity: .65; }
   50% { transform: translateX(calc(var(--drag-x) * -0.08px)); opacity: 1; }
+}
+
+@keyframes octopet-flag-wave {
+  0%, 100% { transform: rotate(-4deg); }
+  50% { transform: rotate(5deg) translateY(-2px); }
+}
+
+@keyframes octopet-reset {
+  0%, 100% { transform: translateY(8px) rotate(0); }
+  33% { transform: translateY(5px) rotate(-4deg); }
+  66% { transform: translateY(7px) rotate(4deg); }
+}
+
+@keyframes octopet-wrench {
+  0%, 100% { transform: rotate(-18deg); }
+  50% { transform: rotate(24deg) translateY(-2px); }
+}
+
+@keyframes octopet-chip-pulse {
+  0%, 100% { filter: brightness(1); transform: translateY(0); }
+  50% { filter: brightness(1.45); transform: translateY(-2px); }
 }

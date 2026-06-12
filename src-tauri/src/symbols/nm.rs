@@ -24,7 +24,11 @@ pub fn resolve_nm_exe_path(nm_path: Option<&str>, gdb_path: Option<&str>) -> Str
     if let Some(gdb) = gdb_path {
         let path = std::path::Path::new(gdb);
         if let Some(parent) = path.parent() {
-            let nm_name = if cfg!(windows) { "arm-none-eabi-nm.exe" } else { "arm-none-eabi-nm" };
+            let nm_name = if cfg!(windows) {
+                "arm-none-eabi-nm.exe"
+            } else {
+                "arm-none-eabi-nm"
+            };
             return parent.join(nm_name).to_string_lossy().to_string();
         }
     }

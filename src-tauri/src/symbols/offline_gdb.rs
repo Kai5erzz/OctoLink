@@ -122,9 +122,7 @@ pub fn send_offline_mi_command(
     si_ref
         .write_all(full_cmd.as_bytes())
         .map_err(|e| format!("Write error: {}", e))?;
-    si_ref
-        .flush()
-        .map_err(|e| format!("Flush error: {}", e))?;
+    si_ref.flush().map_err(|e| format!("Flush error: {}", e))?;
 
     let mut pending = state.pending.lock().map_err(|e| e.to_string())?;
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);

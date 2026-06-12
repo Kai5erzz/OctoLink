@@ -235,7 +235,7 @@
 .inspector-body {
   flex: 1;
   display: grid;
-  grid-template-columns: 260px 1fr 300px;
+  grid-template-columns: 260px 1fr 360px;
   gap: 0;
   min-height: 0;
   overflow: hidden;
@@ -647,6 +647,14 @@
   min-height: 1.7em;
   transition: background 0.1s;
 }
+.inspector-code-window-note {
+  padding: 8px 16px 8px 72px;
+  color: var(--text-muted);
+  background: var(--surface-2);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+}
 .inspector-code-row:hover {
   background: var(--surface-2);
 }
@@ -740,6 +748,130 @@
   border-left: 1px solid var(--border);
   background: var(--surface);
   overflow: hidden;
+}
+
+.inspector-tool-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  flex-shrink: 0;
+  overflow-x: auto;
+}
+
+.inspector-tool-tab {
+  min-width: 68px;
+  height: 34px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  letter-spacing: 0;
+}
+
+.inspector-tool-tab:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.inspector-tool-tab.active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+
+.inspector-tool-content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.inspector-raw-panel,
+.inspector-console-panel,
+.inspector-report-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 10px;
+  gap: 8px;
+}
+
+.inspector-raw-panel-header {
+  min-height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.inspector-raw-panel-header strong {
+  font-size: 12px;
+  color: var(--text);
+}
+
+.inspector-raw-output {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--code-bg, var(--surface-2));
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.45;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.inspector-console-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.inspector-console-input {
+  min-width: 0;
+  height: 32px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text);
+  padding: 0 10px;
+  font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
+  font-size: 12px;
+}
+
+.inspector-console-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.inspector-report-textarea {
+  flex: 1;
+  min-height: 0;
+  resize: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text);
+  padding: 10px;
+  font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
+  font-size: 11px;
+  line-height: 1.45;
 }
 
 .inspector-timeline-panel {
@@ -1590,4 +1722,23 @@
 }
 .inspector-variable-val-input {
   max-width: 100px;
+}
+
+/* Lightweight mode: the Inspector updates frequently while agents debug.
+   Avoid animation/transition/shadow work on hot UI paths. */
+.inspector-shell *,
+.inspector-shell *::before,
+.inspector-shell *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+
+.inspector-shell .inspector-hit-banner,
+.inspector-shell .inspector-tooltip,
+.inspector-shell .inspector-control-btn:hover,
+.inspector-shell .inspector-breakpoint-hit-card,
+.inspector-shell .inspector-code-current-line {
+  box-shadow: none !important;
+  transform: none !important;
 }

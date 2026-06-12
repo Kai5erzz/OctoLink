@@ -82,10 +82,7 @@ pub fn configure_gdb_display_watch(
     }
 
     {
-        let mut map = state
-            .display_watch_map
-            .lock()
-            .map_err(|e| e.to_string())?;
+        let mut map = state.display_watch_map.lock().map_err(|e| e.to_string())?;
         map.clear();
         for item in &display_map {
             map.insert(item.index, item.expression.clone());
@@ -185,7 +182,8 @@ pub fn read_text_file(path: String) -> Result<String, String> {
 #[tauri::command]
 pub fn write_text_file(path: String, contents: String) -> Result<(), String> {
     if let Some(parent) = std::path::Path::new(&path).parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create directory: {}", e))?;
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create directory: {}", e))?;
     }
     std::fs::write(&path, &contents).map_err(|e| format!("Failed to write {}: {}", path, e))
 }
@@ -193,9 +191,17 @@ pub fn write_text_file(path: String, contents: String) -> Result<(), String> {
 #[tauri::command]
 pub fn get_file_fingerprint(path: String) -> Result<FileFingerprint, String> {
     let meta = std::fs::metadata(&path).map_err(|e| format!("Cannot read file: {}", e))?;
-    let modified = meta.modified().map_err(|e| format!("Cannot read mtime: {}", e))?;
-    let ms = modified.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
-    Ok(FileFingerprint { size: meta.len(), modified_ms: ms })
+    let modified = meta
+        .modified()
+        .map_err(|e| format!("Cannot read mtime: {}", e))?;
+    let ms = modified
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    Ok(FileFingerprint {
+        size: meta.len(),
+        modified_ms: ms,
+    })
 }
 
 // ── ELF Symbol Browser ────────────────────────────────────────────────────
@@ -239,7 +245,12 @@ pub fn list_elf_symbols(request: ListElfSymbolsRequest) -> Result<ListElfSymbols
     let include_functions = request.include_functions.unwrap_or(false);
     let max_symbols = request.max_symbols.unwrap_or(5000);
 
-    let args = vec!["--defined-only", "--print-size", "--numeric-sort", &elf_path];
+    let args = vec![
+        "--defined-only",
+        "--print-size",
+        "--numeric-sort",
+        &elf_path,
+    ];
     let cmd_str = format!("{} {}", nm_exe, args.join(" "));
 
     let output = Command::new(&nm_exe)
@@ -271,7 +282,11 @@ pub fn list_elf_symbols(request: ListElfSymbolsRequest) -> Result<ListElfSymbols
             raw_count: 0,
             elapsed_ms: start.elapsed().as_millis(),
             command: cmd_str,
-            error: Some(format!("nm failed (exit {}): {}", output.status.code().unwrap_or(-1), stderr.trim())),
+            error: Some(format!(
+                "nm failed (exit {}): {}",
+                output.status.code().unwrap_or(-1),
+                stderr.trim()
+            )),
         });
     }
 
@@ -289,9 +304,19 @@ pub fn list_elf_symbols(request: ListElfSymbolsRequest) -> Result<ListElfSymbols
         let parts: Vec<&str> = line.split_whitespace().collect();
         let (address, size, symbol_type, name) = if parts.len() >= 4 {
             let sz = u64::from_str_radix(parts[1], 16).ok();
-            (parts[0].to_string(), sz, parts[2].to_string(), parts[3..].join(" "))
+            (
+                parts[0].to_string(),
+                sz,
+                parts[2].to_string(),
+                parts[3..].join(" "),
+            )
         } else if parts.len() == 3 {
-            (parts[0].to_string(), None, parts[1].to_string(), parts[2].to_string())
+            (
+                parts[0].to_string(),
+                None,
+                parts[1].to_string(),
+                parts[2].to_string(),
+            )
         } else {
             continue;
         };
@@ -366,10 +391,20 @@ pub(crate) fn classify_gdb_type(type_name: &str) -> (Option<String>, bool, bool)
     if clean == "uint16_t" || clean == "unsigned short" || clean == "unsigned short int" {
         return (Some("u16".to_string()), true, false);
     }
-    if clean == "int32_t" || clean == "int" || clean == "long" || clean == "signed int" || clean == "long int" {
+    if clean == "int32_t"
+        || clean == "int"
+        || clean == "long"
+        || clean == "signed int"
+        || clean == "long int"
+    {
         return (Some("i32".to_string()), true, false);
     }
-    if clean == "uint32_t" || clean == "unsigned int" || clean == "unsigned long" || clean == "unsigned" || clean == "unsigned long int" {
+    if clean == "uint32_t"
+        || clean == "unsigned int"
+        || clean == "unsigned long"
+        || clean == "unsigned"
+        || clean == "unsigned long int"
+    {
         return (Some("u32".to_string()), true, false);
     }
     if clean == "int64_t" || clean == "long long" || clean == "signed long long" {
@@ -407,7 +442,10 @@ pub(crate) fn parse_gdb_type_from_console(raw: &str) -> Option<String> {
         } else {
             line
         };
-        let content = content.trim_end_matches("\\n\"").trim_end_matches('"').trim();
+        let content = content
+            .trim_end_matches("\\n\"")
+            .trim_end_matches('"')
+            .trim();
 
         if let Some(pos) = content.find("type = ") {
             let type_str = &content[pos + 7..];
@@ -453,12 +491,17 @@ pub fn gdb_query_type(
             if tn.is_some() {
                 (raw, tn, true, None)
             } else if raw.contains("^error") {
-                let msg = extract_mi_string_field(&raw, "msg").unwrap_or_else(|| "whatis failed".to_string());
+                let msg = extract_mi_string_field(&raw, "msg")
+                    .unwrap_or_else(|| "whatis failed".to_string());
                 (raw, None, false, Some(msg))
             } else {
                 let tn = parse_gdb_type_from_console(&raw);
                 let has_type = tn.is_some();
-                let err = if has_type { None } else { Some("Could not parse type from output".to_string()) };
+                let err = if has_type {
+                    None
+                } else {
+                    Some("Could not parse type from output".to_string())
+                };
                 (raw, tn, has_type, err)
             }
         }
@@ -508,7 +551,10 @@ fn decode_gdb_escaped_string(s: &str) -> String {
                 Some('r') => out.push('\r'),
                 Some('"') => out.push('"'),
                 Some('\\') => out.push('\\'),
-                Some(other) => { out.push('\\'); out.push(other); }
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
                 None => out.push('\\'),
             }
         } else {
@@ -537,11 +583,7 @@ pub(crate) fn decode_gdb_console_text(raw: &str) -> String {
 
 fn extract_last_identifier(decl: &str) -> String {
     let s = decl.trim().trim_end_matches(';').trim();
-    let s = if s.starts_with('}') {
-        s[1..].trim()
-    } else {
-        s
-    };
+    let s = if s.starts_with('}') { s[1..].trim() } else { s };
     let s = if let Some(eq_pos) = s.rfind('=') {
         let before_eq = &s[..eq_pos];
         if !before_eq.contains('{') && !before_eq.contains('[') {
@@ -784,13 +826,18 @@ pub fn gdb_list_global_variables(
         }
 
         let source_path = current_source_path.clone().unwrap_or_default();
-        let source_file = current_source_basename.clone()
+        let source_file = current_source_basename
+            .clone()
             .unwrap_or_else(|| basename_path(&source_path));
 
         variables.push(GdbVariableSymbol {
             name: name.clone(),
             source_file,
-            source_path: if source_path.is_empty() { None } else { Some(source_path) },
+            source_path: if source_path.is_empty() {
+                None
+            } else {
+                Some(source_path)
+            },
             declaration: decl.to_string(),
             type_text: None,
             expression: name,
@@ -840,7 +887,11 @@ fn has_top_level_braces(text: &str) -> bool {
     false
 }
 
-fn parse_struct_children_with_access(ptype_text: &str, parent_expr: &str, force_pointer_access: bool) -> Vec<GdbExpressionChild> {
+fn parse_struct_children_with_access(
+    ptype_text: &str,
+    parent_expr: &str,
+    force_pointer_access: bool,
+) -> Vec<GdbExpressionChild> {
     let mut children = Vec::new();
     let pointer_parent = force_pointer_access || ptype_text.trim().contains('*');
 
@@ -880,7 +931,10 @@ fn parse_struct_children_with_access(ptype_text: &str, parent_expr: &str, force_
 
         let lower = line.to_lowercase();
         let is_array_field = line.contains('[');
-        let is_struct_field = lower.starts_with("struct ") || lower.starts_with("union ") || lower.starts_with("class ") || line.starts_with('}');
+        let is_struct_field = lower.starts_with("struct ")
+            || lower.starts_with("union ")
+            || lower.starts_with("class ")
+            || line.starts_with('}');
 
         let (vt, drawable, expandable) = if is_array_field || is_struct_field {
             (None, false, true)
@@ -951,7 +1005,12 @@ fn brace_depth_at(text: &str, byte_pos: usize) -> i32 {
     depth
 }
 
-fn parse_array_children(parent_expr: &str, len: usize, max_array: usize, element_type: Option<&str>) -> Vec<GdbExpressionChild> {
+fn parse_array_children(
+    parent_expr: &str,
+    len: usize,
+    max_array: usize,
+    element_type: Option<&str>,
+) -> Vec<GdbExpressionChild> {
     let mut children = Vec::new();
     let count = len.min(max_array);
     let element_type = element_type.map(str::trim).filter(|s| !s.is_empty());
@@ -969,7 +1028,11 @@ fn parse_array_children(parent_expr: &str, len: usize, max_array: usize, element
             && !structural
             && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
             && (lower.ends_with("_t") || lower.contains("obj") || lower.contains("object"));
-        (vt, d && !structural && !unknown_typedef, e || structural || unknown_typedef)
+        (
+            vt,
+            d && !structural && !unknown_typedef,
+            e || structural || unknown_typedef,
+        )
     } else {
         (None, true, true)
     };
@@ -1021,12 +1084,20 @@ fn parse_top_level_array_type(ptype_text: &str) -> Option<(usize, String)> {
     Some((len, element_type.trim().to_string()))
 }
 
-pub(crate) fn parse_ptype_children(raw_ptype: &str, parent_expr: &str, max_array: usize) -> Vec<GdbExpressionChild> {
+pub(crate) fn parse_ptype_children(
+    raw_ptype: &str,
+    parent_expr: &str,
+    max_array: usize,
+) -> Vec<GdbExpressionChild> {
     let ptype_text = decode_gdb_console_text(raw_ptype);
     parse_ptype_children_from_text(&ptype_text, parent_expr, max_array)
 }
 
-fn parse_ptype_children_from_text(ptype_text: &str, parent_expr: &str, max_array: usize) -> Vec<GdbExpressionChild> {
+fn parse_ptype_children_from_text(
+    ptype_text: &str,
+    parent_expr: &str,
+    max_array: usize,
+) -> Vec<GdbExpressionChild> {
     let text = ptype_text.trim();
     if text.is_empty() {
         return vec![];
@@ -1040,7 +1111,11 @@ fn parse_ptype_children_from_text(ptype_text: &str, parent_expr: &str, max_array
     vec![]
 }
 
-fn parse_pointer_target_children_from_text(ptype_text: &str, parent_expr: &str, max_array: usize) -> Vec<GdbExpressionChild> {
+fn parse_pointer_target_children_from_text(
+    ptype_text: &str,
+    parent_expr: &str,
+    max_array: usize,
+) -> Vec<GdbExpressionChild> {
     let text = ptype_text.trim();
     if text.is_empty() {
         return vec![];
@@ -1054,7 +1129,11 @@ fn parse_pointer_target_children_from_text(ptype_text: &str, parent_expr: &str, 
     vec![]
 }
 
-fn parse_array_children_from_type_name(type_name: Option<&str>, parent_expr: &str, max_array: usize) -> Vec<GdbExpressionChild> {
+fn parse_array_children_from_type_name(
+    type_name: Option<&str>,
+    parent_expr: &str,
+    max_array: usize,
+) -> Vec<GdbExpressionChild> {
     if let Some(type_name) = type_name {
         if let Some((len, element_type)) = parse_top_level_array_type(type_name) {
             return parse_array_children(parent_expr, len, max_array, Some(&element_type));
@@ -1125,9 +1204,15 @@ pub fn gdb_expand_expression(
     if children.is_empty() && is_pointer_type_name(type_name.as_deref()) {
         let escaped_deref_ptype = escape_mi_string(&format!("ptype *({})", expr));
         let cmd_deref_ptype = format!("-interpreter-exec console \"{}\"", escaped_deref_ptype);
-        if let Ok((_token, raw)) = send_gdb_mi_command_wait(&cmd_deref_ptype, 4000, &state, Some(&app), false) {
+        if let Ok((_token, raw)) =
+            send_gdb_mi_command_wait(&cmd_deref_ptype, 4000, &state, Some(&app), false)
+        {
             let decoded = decode_gdb_console_text(&raw);
-            let cleaned = if decoded.trim().is_empty() { raw.clone() } else { decoded };
+            let cleaned = if decoded.trim().is_empty() {
+                raw.clone()
+            } else {
+                decoded
+            };
             let deref_children = parse_pointer_target_children_from_text(&cleaned, expr, max_array);
             if !deref_children.is_empty() {
                 children = deref_children;
@@ -1150,7 +1235,9 @@ pub fn gdb_expand_expression(
 
 fn decode_gdb_text_auto(raw: &str) -> String {
     let mi = decode_gdb_console_text(raw);
-    if !mi.trim().is_empty() { return mi; }
+    if !mi.trim().is_empty() {
+        return mi;
+    }
     raw.to_string()
 }
 
@@ -1164,7 +1251,9 @@ fn parse_batch_info_variables(raw: &str) -> (Vec<GdbVariableSymbol>, Vec<String>
     let decoded = decode_gdb_text_auto(raw);
     for subline in decoded.lines() {
         let subline = subline.trim();
-        if subline.is_empty() { continue; }
+        if subline.is_empty() {
+            continue;
+        }
         if pending_file_prefix {
             pending_file_prefix = false;
             if subline.ends_with(':') {
@@ -1183,20 +1272,39 @@ fn parse_batch_info_variables(raw: &str) -> (Vec<GdbVariableSymbol>, Vec<String>
             source_files_set.insert(basename_path(&file_path));
             continue;
         }
-        if subline == "File" { pending_file_prefix = true; continue; }
-        if should_skip_info_variables_line(subline) { continue; }
+        if subline == "File" {
+            pending_file_prefix = true;
+            continue;
+        }
+        if should_skip_info_variables_line(subline) {
+            continue;
+        }
         let decl = if let Some(colon_pos) = subline.find(':') {
             let prefix = subline[..colon_pos].trim();
-            if prefix.chars().all(|c| c.is_ascii_digit()) { subline[colon_pos + 1..].trim() } else { subline }
-        } else { subline };
+            if prefix.chars().all(|c| c.is_ascii_digit()) {
+                subline[colon_pos + 1..].trim()
+            } else {
+                subline
+            }
+        } else {
+            subline
+        };
         let decl = decl.trim();
-        if decl.is_empty() || !looks_like_variable_declaration(decl) { continue; }
-        if is_function_declaration(decl) { continue; }
+        if decl.is_empty() || !looks_like_variable_declaration(decl) {
+            continue;
+        }
+        if is_function_declaration(decl) {
+            continue;
+        }
         let name = extract_last_identifier(decl);
-        if name.is_empty() || name.starts_with('$') || name.starts_with('.') { continue; }
+        if name.is_empty() || name.starts_with('$') || name.starts_with('.') {
+            continue;
+        }
         variables.push(GdbVariableSymbol {
             name: name.clone(),
-            source_file: current_source_basename.clone().unwrap_or_else(|| "unknown".to_string()),
+            source_file: current_source_basename
+                .clone()
+                .unwrap_or_else(|| "unknown".to_string()),
             source_path: current_source_path.clone(),
             declaration: decl.to_string(),
             type_text: None,
@@ -1210,23 +1318,50 @@ fn parse_batch_info_variables(raw: &str) -> (Vec<GdbVariableSymbol>, Vec<String>
 }
 
 #[tauri::command]
-pub fn offline_gdb_list_variables(req: OfflineListRequest) -> Result<GdbListVariablesResult, String> {
-    let gdb_exe = req.gdb_path.as_deref().unwrap_or("arm-none-eabi-gdb").to_string();
+pub fn offline_gdb_list_variables(
+    req: OfflineListRequest,
+) -> Result<GdbListVariablesResult, String> {
+    let gdb_exe = req
+        .gdb_path
+        .as_deref()
+        .unwrap_or("arm-none-eabi-gdb")
+        .to_string();
     let start = std::time::Instant::now();
-    let out = run_offline_gdb_batch_out(&gdb_exe, &req.elf_path, &["set pagination off", "set print elements 0", "info variables"], 25)?;
+    let out = run_offline_gdb_batch_out(
+        &gdb_exe,
+        &req.elf_path,
+        &[
+            "set pagination off",
+            "set print elements 0",
+            "info variables",
+        ],
+        25,
+    )?;
     let raw = out.combined.clone();
     let (variables, source_files) = parse_batch_info_variables(&raw);
     let has_vars = !variables.is_empty();
     let diag = OfflineGdbDiagnostics {
-        command_display: out.command_display, gdb_path: gdb_exe, elf_path: req.elf_path.clone(),
-        exit_code: out.exit_code, timed_out: out.timed_out,
-        stdout_head: head_str(&out.stdout, 2000), stderr_head: head_str(&out.stderr, 2000),
-        stdout_len: out.stdout.len(), stderr_len: out.stderr.len(),
+        command_display: out.command_display,
+        gdb_path: gdb_exe,
+        elf_path: req.elf_path.clone(),
+        exit_code: out.exit_code,
+        timed_out: out.timed_out,
+        stdout_head: head_str(&out.stdout, 2000),
+        stderr_head: head_str(&out.stderr, 2000),
+        stdout_len: out.stdout.len(),
+        stderr_len: out.stderr.len(),
     };
     Ok(GdbListVariablesResult {
-        success: has_vars, variables, source_files,
-        raw_response: raw, elapsed_ms: start.elapsed().as_millis(),
-        error: if has_vars { None } else { Some("Offline GDB produced no variables".into()) },
+        success: has_vars,
+        variables,
+        source_files,
+        raw_response: raw,
+        elapsed_ms: start.elapsed().as_millis(),
+        error: if has_vars {
+            None
+        } else {
+            Some("Offline GDB produced no variables".into())
+        },
         diagnostics: Some(diag),
     })
 }
@@ -1239,23 +1374,41 @@ pub fn offline_gdb_query_type(req: OfflineQueryRequest) -> Result<GdbTypeInfo, S
     let decoded = decode_gdb_console_text(&raw);
     let cleaned = decoded.trim().to_string();
     let type_name = parse_gdb_type_from_console(&raw);
-    let (value_type_hint, drawable, expandable) = if let Some(ref tn) = type_name { classify_gdb_type(tn) } else { (None, false, false) };
+    let (value_type_hint, drawable, expandable) = if let Some(ref tn) = type_name {
+        classify_gdb_type(tn)
+    } else {
+        (None, false, false)
+    };
     Ok(GdbTypeInfo {
-        expression: req.expression.clone(), success: true, type_name, raw_whatis: cleaned, raw_ptype: None,
-        value_type_hint, drawable, expandable, error: None,
+        expression: req.expression.clone(),
+        success: true,
+        type_name,
+        raw_whatis: cleaned,
+        raw_ptype: None,
+        value_type_hint,
+        drawable,
+        expandable,
+        error: None,
     })
 }
 
 #[tauri::command]
-pub fn offline_gdb_expand_expression(req: OfflineExpandRequest) -> Result<GdbExpandExpressionResult, String> {
+pub fn offline_gdb_expand_expression(
+    req: OfflineExpandRequest,
+) -> Result<GdbExpandExpressionResult, String> {
     let gdb_exe = req.gdb_path.as_deref().unwrap_or("arm-none-eabi-gdb");
     let whatis_cmd = format!("whatis {}", req.expression);
-    let raw_whatis = run_offline_gdb_batch(gdb_exe, &req.elf_path, &["set pagination off", &whatis_cmd], 15).ok();
-    let type_name_from_whatis = raw_whatis
-        .as_deref()
-        .and_then(parse_gdb_type_from_console);
+    let raw_whatis = run_offline_gdb_batch(
+        gdb_exe,
+        &req.elf_path,
+        &["set pagination off", &whatis_cmd],
+        15,
+    )
+    .ok();
+    let type_name_from_whatis = raw_whatis.as_deref().and_then(parse_gdb_type_from_console);
     let cmd = format!("ptype {}", req.expression);
-    let raw_ptype = run_offline_gdb_batch(gdb_exe, &req.elf_path, &["set pagination off", &cmd], 15)?;
+    let raw_ptype =
+        run_offline_gdb_batch(gdb_exe, &req.elf_path, &["set pagination off", &cmd], 15)?;
     let decoded = decode_gdb_console_text(&raw_ptype);
     let cleaned = if decoded.trim().is_empty() {
         raw_ptype.clone()
@@ -1264,7 +1417,8 @@ pub fn offline_gdb_expand_expression(req: OfflineExpandRequest) -> Result<GdbExp
     };
     let type_name = type_name_from_whatis.or_else(|| parse_gdb_type_from_console(&raw_ptype));
     let max_array = req.max_array_items.unwrap_or(16);
-    let array_children = parse_array_children_from_type_name(type_name.as_deref(), &req.expression, max_array);
+    let array_children =
+        parse_array_children_from_type_name(type_name.as_deref(), &req.expression, max_array);
     let mut children = if !array_children.is_empty() {
         array_children
     } else {
@@ -1273,14 +1427,20 @@ pub fn offline_gdb_expand_expression(req: OfflineExpandRequest) -> Result<GdbExp
     let mut result_raw_ptype = cleaned;
     if children.is_empty() && is_pointer_type_name(type_name.as_deref()) {
         let deref_cmd = format!("ptype *({})", req.expression);
-        if let Ok(raw_deref_ptype) = run_offline_gdb_batch(gdb_exe, &req.elf_path, &["set pagination off", &deref_cmd], 15) {
+        if let Ok(raw_deref_ptype) = run_offline_gdb_batch(
+            gdb_exe,
+            &req.elf_path,
+            &["set pagination off", &deref_cmd],
+            15,
+        ) {
             let decoded = decode_gdb_console_text(&raw_deref_ptype);
             let cleaned_deref = if decoded.trim().is_empty() {
                 raw_deref_ptype.clone()
             } else {
                 decoded.trim().to_string()
             };
-            let deref_children = parse_pointer_target_children_from_text(&cleaned_deref, &req.expression, max_array);
+            let deref_children =
+                parse_pointer_target_children_from_text(&cleaned_deref, &req.expression, max_array);
             if !deref_children.is_empty() {
                 children = deref_children;
                 result_raw_ptype = cleaned_deref;
@@ -1288,33 +1448,66 @@ pub fn offline_gdb_expand_expression(req: OfflineExpandRequest) -> Result<GdbExp
         }
     }
     Ok(GdbExpandExpressionResult {
-        success: true, expression: req.expression.clone(), type_name, children, raw_ptype: result_raw_ptype, error: None,
+        success: true,
+        expression: req.expression.clone(),
+        type_name,
+        children,
+        raw_ptype: result_raw_ptype,
+        error: None,
     })
 }
 
 // ── NM Fallback ───────────────────────────────────────────────────────────
 
 #[tauri::command]
-pub fn offline_nm_list_variables(req: OfflineNmListRequest) -> Result<GdbListVariablesResult, String> {
+pub fn offline_nm_list_variables(
+    req: OfflineNmListRequest,
+) -> Result<GdbListVariablesResult, String> {
     let nm_exe = resolve_nm_exe_path(req.nm_path.as_deref(), req.gdb_path.as_deref());
     let start = std::time::Instant::now();
-    if req.elf_path.is_empty() { return Err("ELF path is empty".into()); }
-    if !std::path::Path::new(&req.elf_path).exists() { return Err(format!("ELF not found: {}", req.elf_path)); }
+    if req.elf_path.is_empty() {
+        return Err("ELF path is empty".into());
+    }
+    if !std::path::Path::new(&req.elf_path).exists() {
+        return Err(format!("ELF not found: {}", req.elf_path));
+    }
     let mut cmd = Command::new(&nm_exe);
-    cmd.arg("-S").arg("--defined-only").arg("--demangle").arg(&req.elf_path);
+    cmd.arg("-S")
+        .arg("--defined-only")
+        .arg("--demangle")
+        .arg(&req.elf_path);
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| format!("Failed to start nm: {}", e))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to start nm: {}", e))?;
     let timeout = std::time::Duration::from_secs(15);
     let beg = std::time::Instant::now();
     let mut timed_out = false;
     let (stdout, stderr, exit_code) = loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let output = child.wait_with_output().map_err(|e| format!("wait: {}", e))?;
-                break (String::from_utf8_lossy(&output.stdout).to_string(), String::from_utf8_lossy(&output.stderr).to_string(), status.code());
+                let output = child
+                    .wait_with_output()
+                    .map_err(|e| format!("wait: {}", e))?;
+                break (
+                    String::from_utf8_lossy(&output.stdout).to_string(),
+                    String::from_utf8_lossy(&output.stderr).to_string(),
+                    status.code(),
+                );
             }
-            Ok(None) => { if beg.elapsed() > timeout { let _ = child.kill(); timed_out = true; let _ = child.wait(); break (String::new(), "nm timed out".into(), None); } std::thread::sleep(std::time::Duration::from_millis(50)); }
-            Err(e) => { let _ = child.kill(); return Err(format!("nm error: {}", e)); }
+            Ok(None) => {
+                if beg.elapsed() > timeout {
+                    let _ = child.kill();
+                    timed_out = true;
+                    let _ = child.wait();
+                    break (String::new(), "nm timed out".into(), None);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                return Err(format!("nm error: {}", e));
+            }
         }
     };
     let combined = format!("{}\n{}", stdout, stderr);
@@ -1322,10 +1515,21 @@ pub fn offline_nm_list_variables(req: OfflineNmListRequest) -> Result<GdbListVar
     let _timed_out = timed_out;
     for line in stdout.lines() {
         let line = line.trim();
-        if line.is_empty() { continue; }
+        if line.is_empty() {
+            continue;
+        }
         let parts: Vec<&str> = line.splitn(4, ' ').collect();
-        if parts.len() < 2 { continue; }
-        let (_addr, sym_type, name) = if parts.len() >= 4 && parts[2].len() == 1 && parts[2].chars().next().map(|c| c.is_ascii_alphabetic()).unwrap_or(false) {
+        if parts.len() < 2 {
+            continue;
+        }
+        let (_addr, sym_type, name) = if parts.len() >= 4
+            && parts[2].len() == 1
+            && parts[2]
+                .chars()
+                .next()
+                .map(|c| c.is_ascii_alphabetic())
+                .unwrap_or(false)
+        {
             (parts[0], parts[2], parts[3])
         } else if parts.len() >= 3 {
             (parts[0], parts[1], parts[2])
@@ -1333,28 +1537,59 @@ pub fn offline_nm_list_variables(req: OfflineNmListRequest) -> Result<GdbListVar
             (parts[0], "", parts[1])
         };
         let name = name.trim();
-        if name.is_empty() || name.starts_with("__") || name.starts_with("_e") || name.starts_with("_s") { continue; }
+        if name.is_empty()
+            || name.starts_with("__")
+            || name.starts_with("_e")
+            || name.starts_with("_s")
+        {
+            continue;
+        }
         let s_type = sym_type.trim().to_uppercase();
-        let is_var = matches!(s_type.as_str(), "B"|"b"|"D"|"d"|"R"|"r"|"S"|"s"|"C"|"c");
-        if !is_var { continue; }
+        let is_var = matches!(
+            s_type.as_str(),
+            "B" | "b" | "D" | "d" | "R" | "r" | "S" | "s" | "C" | "c"
+        );
+        if !is_var {
+            continue;
+        }
         variables.push(GdbVariableSymbol {
-            name: name.to_string(), source_file: "nm".into(), source_path: None,
-            declaration: format!("{} {}", sym_type, name), type_text: None, expression: name.to_string(),
-            is_static: sym_type.chars().next().map(|c| c.is_lowercase()).unwrap_or(false), is_function: false,
+            name: name.to_string(),
+            source_file: "nm".into(),
+            source_path: None,
+            declaration: format!("{} {}", sym_type, name),
+            type_text: None,
+            expression: name.to_string(),
+            is_static: sym_type
+                .chars()
+                .next()
+                .map(|c| c.is_lowercase())
+                .unwrap_or(false),
+            is_function: false,
         });
     }
     let has_vars = !variables.is_empty();
     let diag = OfflineGdbDiagnostics {
         command_display: format!("{} -S --defined-only --demangle {}", nm_exe, req.elf_path),
-        gdb_path: nm_exe, elf_path: req.elf_path.clone(),
-        exit_code, timed_out,
-        stdout_head: head_str(&stdout, 2000), stderr_head: head_str(&stderr, 2000),
-        stdout_len: stdout.len(), stderr_len: stderr.len(),
+        gdb_path: nm_exe,
+        elf_path: req.elf_path.clone(),
+        exit_code,
+        timed_out,
+        stdout_head: head_str(&stdout, 2000),
+        stderr_head: head_str(&stderr, 2000),
+        stdout_len: stdout.len(),
+        stderr_len: stderr.len(),
     };
     Ok(GdbListVariablesResult {
-        success: has_vars, variables, source_files: vec!["nm".into()],
-        raw_response: combined, elapsed_ms: start.elapsed().as_millis(),
-        error: if has_vars { None } else { Some("nm found no variables".into()) },
+        success: has_vars,
+        variables,
+        source_files: vec!["nm".into()],
+        raw_response: combined,
+        elapsed_ms: start.elapsed().as_millis(),
+        error: if has_vars {
+            None
+        } else {
+            Some("nm found no variables".into())
+        },
         diagnostics: Some(diag),
     })
 }
@@ -1378,7 +1613,11 @@ type = struct SensorSample {
         assert_eq!(children[0].child_kind, "array_item");
         assert!(children[0].expandable);
         assert!(!children[0].drawable);
-        assert!(children[0].type_name.as_deref().unwrap_or("").contains("struct SensorSample"));
+        assert!(children[0]
+            .type_name
+            .as_deref()
+            .unwrap_or("")
+            .contains("struct SensorSample"));
     }
 
     #[test]
@@ -1396,7 +1635,11 @@ type = struct SensorSample [2] {
         assert_eq!(children[0].child_kind, "array_item");
         assert!(children[0].expandable);
         assert!(!children[0].drawable);
-        assert!(children[0].type_name.as_deref().unwrap_or("").contains("struct SensorSample"));
+        assert!(children[0]
+            .type_name
+            .as_deref()
+            .unwrap_or("")
+            .contains("struct SensorSample"));
     }
 
     #[test]
@@ -1419,7 +1662,10 @@ type = struct Packet {
 }
 "#;
         let children = parse_ptype_children_from_text(ptype, "packet", 16);
-        let payload = children.iter().find(|child| child.name == "payload").unwrap();
+        let payload = children
+            .iter()
+            .find(|child| child.name == "payload")
+            .unwrap();
         let state = children.iter().find(|child| child.name == "state").unwrap();
         assert!(payload.expandable);
         assert!(!payload.drawable);
@@ -1450,7 +1696,8 @@ type = struct Packet {
 
     #[test]
     fn falls_back_to_struct_array_children_from_type_name() {
-        let children = parse_array_children_from_type_name(Some("struct Packet [2]"), "packets", 16);
+        let children =
+            parse_array_children_from_type_name(Some("struct Packet [2]"), "packets", 16);
         assert_eq!(children.len(), 2);
         assert_eq!(children[1].expression, "packets[1]");
         assert!(children[1].expandable);
@@ -1470,10 +1717,17 @@ type = struct Packet {
 
     #[test]
     fn keeps_typedef_pointer_array_items_expandable() {
-        let children = parse_array_children_from_type_name(Some("dji_motor_object_t * [3]"), "shoot_motor", 16);
+        let children = parse_array_children_from_type_name(
+            Some("dji_motor_object_t * [3]"),
+            "shoot_motor",
+            16,
+        );
         assert_eq!(children.len(), 3);
         assert_eq!(children[2].expression, "shoot_motor[2]");
-        assert_eq!(children[2].type_name.as_deref(), Some("dji_motor_object_t *"));
+        assert_eq!(
+            children[2].type_name.as_deref(),
+            Some("dji_motor_object_t *")
+        );
         assert_eq!(children[2].value_type_hint.as_deref(), Some("u32"));
         assert!(children[2].drawable);
         assert!(children[2].expandable);
@@ -1499,7 +1753,14 @@ type = struct dji_motor_object {
         let children = parse_ptype_children_from_text(ptype, "shoot_motor", 16);
         assert_eq!(children.len(), 3);
         assert_eq!(children[2].expression, "shoot_motor[2]");
-        assert_eq!(children[2].type_name.as_deref().unwrap_or("").contains("struct dji_motor_object"), true);
+        assert_eq!(
+            children[2]
+                .type_name
+                .as_deref()
+                .unwrap_or("")
+                .contains("struct dji_motor_object"),
+            true
+        );
         assert!(children[2].type_name.as_deref().unwrap_or("").contains('*'));
         assert!(children[2].expandable);
     }

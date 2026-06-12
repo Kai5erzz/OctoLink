@@ -16,14 +16,24 @@ pub fn wait_for_new_running(
 ) -> Result<u64, String> {
     let deadline = SystemTime::now() + Duration::from_millis(timeout_ms);
     while SystemTime::now() < deadline {
-        let seq = *state.target_running_seq.lock().unwrap_or_else(|e| e.into_inner());
+        let seq = *state
+            .target_running_seq
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if seq > seq_before {
             return Ok(seq);
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    let seq = *state.target_running_seq.lock().unwrap_or_else(|e| e.into_inner());
-    let ts = state.target_state.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let seq = *state
+        .target_running_seq
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let ts = state
+        .target_state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     Err(format!(
         "Timeout waiting for new *running (seq before={}, now={}, state='{}')",
         seq_before, seq, ts
@@ -38,14 +48,24 @@ pub fn wait_for_new_stopped(
 ) -> Result<u64, String> {
     let deadline = SystemTime::now() + Duration::from_millis(timeout_ms);
     while SystemTime::now() < deadline {
-        let seq = *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
+        let seq = *state
+            .target_stopped_seq
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if seq > seq_before {
             return Ok(seq);
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    let seq = *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
-    let ts = state.target_state.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let seq = *state
+        .target_stopped_seq
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let ts = state
+        .target_state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     Err(format!(
         "Timeout waiting for new *stopped (seq before={}, now={}, state='{}')",
         seq_before, seq, ts
@@ -102,7 +122,10 @@ pub fn continue_target_inner(
     state: &GdbProcessState,
     emit_debug_log: bool,
 ) -> Result<(), String> {
-    let running_seq_before = *state.target_running_seq.lock().unwrap_or_else(|e| e.into_inner());
+    let running_seq_before = *state
+        .target_running_seq
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
 
     send_gdb_mi_command_no_wait("-exec-continue", state, Some(app), emit_debug_log)?;
 
@@ -194,70 +217,84 @@ pub fn interrupt_target_inner(
     state: &GdbProcessState,
     emit_debug_log: bool,
 ) -> Result<(), String> {
-    // Level 1: -exec-interrupt --all (wait for MI response and *stopped)
-    let stop_seq_before = *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
-    let _ = send_gdb_mi_command_wait("-exec-interrupt --all", 900, state, Some(app), emit_debug_log);
-    if wait_for_new_stopped(state, stop_seq_before, 650).is_ok() {
-        if emit_debug_log {
-            let seq = *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
-            emit_watch_step(app, &format!("stopped via exec-interrupt --all seq={}", seq));
-        }
+    let current = state
+        .target_state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if current == "stopped" {
         return Ok(());
     }
 
-    // Level 2: monitor halt + monitor wait_halt (via MI console interpreter)
-    // This halts the target at the OpenOCD/JTAG level, independent of GDB's interrupt.
-    let escaped_halt = escape_mi_string("monitor halt");
-    let cmd_halt = format!("-interpreter-exec console \"{}\"", escaped_halt);
-    let _ = send_gdb_mi_command_wait(&cmd_halt, 1200, state, Some(app), emit_debug_log);
-
-    let escaped_wait = escape_mi_string("monitor wait_halt 1000");
-    let cmd_wait = format!("-interpreter-exec console \"{}\"", escaped_wait);
-    let _ = send_gdb_mi_command_wait(&cmd_wait, 1200, state, Some(app), emit_debug_log);
-
-    // After monitor halt, try -exec-interrupt --all again to get a clean *stopped event
-    let stop_seq_before = *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
-    let _ = send_gdb_mi_command_wait("-exec-interrupt --all", 900, state, Some(app), emit_debug_log);
-    if wait_for_new_stopped(state, stop_seq_before, 650).is_ok() {
+    // Level 1: cortex-debug's default path: send MI exec-interrupt and observe
+    // the async *stopped record. Do not synchronously wait for the command token:
+    // some remote sessions only emit *stopped and leave the token response late.
+    let stop_seq_before = *state
+        .target_stopped_seq
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let interrupt_result =
+        send_gdb_mi_command_no_wait("-exec-interrupt --all", state, Some(app), emit_debug_log);
+    if interrupt_result.is_ok() && wait_for_new_stopped(state, stop_seq_before, 2200).is_ok() {
         if emit_debug_log {
-            let seq = *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
-            emit_watch_step(app, &format!("stopped via monitor halt + exec-interrupt seq={}", seq));
+            let seq = *state
+                .target_stopped_seq
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            emit_watch_step(app, &format!("stopped via exec-interrupt seq={}", seq));
         }
         return Ok(());
     }
-
-    // Level 3: probe GDB to check if target is actually halted.
-    // OpenOCD may have halted the target (via monitor halt) but GDB missed
-    // the *stopped event. Probe before Ctrl-C; after Ctrl-C we must not send
-    // another token-prefixed MI command until a fresh *stopped is observed.
-    if let Ok(true) = verify_target_halted(state, Some(app), emit_debug_log) {
-        if emit_debug_log {
-            let seq = *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
-            emit_watch_step(app, &format!("stopped via verify_target_halted probe seq={}", seq));
-        }
+    if state
+        .target_state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_str()
+        == "stopped"
+    {
         return Ok(());
     }
 
-    // Level 4: Ctrl-C as absolute last resort.
-    // After sending Ctrl-C, we do NOT send any more token-prefixed commands
-    // in this interrupt attempt to avoid stdin corruption like
-    // `\0031005-interpreter-exec ...`.
-    let stop_seq_before = *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
+    // Level 2: Ctrl-C/SIGINT fallback. This mirrors cortex-debug's alternate
+    // gdbInterruptMode and is useful when the MI command itself is wedged.
+    let stop_seq_before = *state
+        .target_stopped_seq
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let _ = send_gdb_ctrl_c(state, Some(app), emit_debug_log);
-    // Give GDB time to process Ctrl-C and emit *stopped without sending any more commands.
-    if wait_for_new_stopped(state, stop_seq_before, 1200).is_ok() {
+    if wait_for_new_stopped(state, stop_seq_before, 2000).is_ok() {
         if emit_debug_log {
-            let seq = *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
+            let seq = *state
+                .target_stopped_seq
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             emit_watch_step(app, &format!("stopped via ctrl-c seq={}", seq));
         }
         return Ok(());
     }
+    if state
+        .target_state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_str()
+        == "stopped"
+    {
+        return Ok(());
+    }
 
-    let current = state.target_state.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let seq = *state.target_stopped_seq.lock().unwrap_or_else(|e| e.into_inner());
+    let current = state
+        .target_state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let seq = *state
+        .target_stopped_seq
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     Err(format!(
-        "Could not confirm target halt after multiple attempts. Ctrl-C was sent as the final fallback, \
-         but no fresh *stopped event arrived. state='{}', stopped_seq={}. Try Reset Halt as fallback.",
+        "Could not confirm target halt after exec-interrupt and Ctrl-C. \
+         No fresh *stopped event arrived. state='{}', stopped_seq={}. \
+         The GDB remote session may be wedged; use gdb_recover_session, or target_reset_halt if a reset is acceptable.",
         current, seq
     ))
 }

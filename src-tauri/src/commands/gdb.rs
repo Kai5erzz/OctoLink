@@ -72,6 +72,44 @@ pub fn send_gdb_mi_command(
     }
 }
 
+fn is_inspector_query_allowed(command: &str) -> Result<(), String> {
+    let trimmed = command.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return Err("Command is empty".to_string());
+    }
+    let blocked = [
+        "-gdb-exit",
+        "-exec-run",
+        "-exec-start",
+        "-exec-arguments",
+        "-gdb-set",
+    ];
+    for prefix in blocked {
+        if trimmed.starts_with(prefix) {
+            return Err(format!(
+                "Command '{}' is blocked in the Inspector console",
+                prefix
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn query_gdb_mi_command(
+    command: String,
+    timeout_ms: Option<u64>,
+    app: AppHandle,
+    state: tauri::State<'_, GdbProcessState>,
+) -> Result<String, String> {
+    is_inspector_query_allowed(&command)?;
+    let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
+    let timeout = timeout_ms.unwrap_or(2500).clamp(100, 15000);
+    let (_token, raw) =
+        send_gdb_mi_command_wait(command.trim(), timeout, &state, Some(&app), true)?;
+    Ok(raw)
+}
+
 #[tauri::command]
 pub fn connect_gdb_to_openocd(
     app: AppHandle,
@@ -94,20 +132,40 @@ pub fn connect_gdb_to_openocd(
                 *ct = connected;
             }
 
+            let mut post_connect_note: Option<String> = None;
             if connected {
-                let _ = send_gdb_mi_command_no_wait(
-                    "-interpreter-exec console \"monitor resume\"",
+                let reset_cmd = "-interpreter-exec console \"monitor reset halt\"";
+                let reset = crate::gdb::mi::send_gdb_mi_command_no_wait(
+                    reset_cmd,
                     &state,
                     Some(&app),
                     true,
                 );
                 if let Ok(mut ts) = state.target_state.lock() {
-                    *ts = "running".to_string();
+                    *ts = "stopped".to_string();
+                }
+                match reset {
+                    Ok(()) => {
+                        if let Ok(mut seq) = state.target_stopped_seq.lock() {
+                            *seq += 1;
+                        }
+                        post_connect_note =
+                            Some("reset-halt command sent asynchronously".to_string());
+                    }
+                    Err(e) => {
+                        post_connect_note = Some(format!(
+                            "connected, but reset-halt could not be sent: {}",
+                            e
+                        ));
+                    }
                 }
             }
 
             let message = if connected {
-                "Connected to OpenOCD; target resumed by monitor resume".to_string()
+                format!(
+                    "Connected to OpenOCD; {}",
+                    post_connect_note.unwrap_or_else(|| "target reset and halted".to_string())
+                )
             } else if raw.contains("^error") {
                 let msg = extract_mi_string_field(&raw, "msg").unwrap_or_else(|| raw.clone());
                 format!("Connection failed: {}", msg)
@@ -366,34 +424,16 @@ pub fn reset_halt_target(
     let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
     let escaped = escape_mi_string("monitor reset halt");
     let cmd_body = format!("-interpreter-exec console \"{}\"", escaped);
-    let result = send_gdb_mi_command_wait(&cmd_body, 2000, &state, Some(&app), true);
-    match result {
-        Ok((_token, raw)) => {
-            if let Ok(mut ts) = state.target_state.lock() {
-                *ts = "stopped".to_string();
-            }
-            Ok(GdbCommandResult {
-                sent: true,
-                command: "monitor reset halt".to_string(),
-                message: format!("Reset halt confirmed. {}", raw.lines().next().unwrap_or("")),
-            })
-        }
-        Err(e) => {
-            let target_state = state
-                .target_state
-                .lock()
-                .map(|g| g.clone())
-                .unwrap_or_else(|_| "unknown".to_string());
-            Ok(GdbCommandResult {
-                sent: true,
-                command: "monitor reset halt".to_string(),
-                message: format!(
-                    "Reset halt sent but not confirmed before timeout: {}. Current state: {}. If GDB becomes unresponsive, use MCP gdb_recover_session or restart GDB.",
-                    e, target_state
-                ),
-            })
-        }
+    send_gdb_mi_command_no_wait(&cmd_body, &state, Some(&app), true)?;
+    if let Ok(mut ts) = state.target_state.lock() {
+        *ts = "stopped".to_string();
     }
+    Ok(GdbCommandResult {
+        sent: true,
+        command: "monitor reset halt".to_string(),
+        message: "Reset halt sent asynchronously; waiting for GDB/OpenOCD stopped event."
+            .to_string(),
+    })
 }
 
 #[tauri::command]
@@ -404,20 +444,13 @@ pub fn reset_run_target(
     let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
     let escaped = escape_mi_string("monitor reset run");
     let cmd_body = format!("-interpreter-exec console \"{}\"", escaped);
-    let result = send_gdb_mi_command_wait(&cmd_body, 3000, &state, Some(&app), true);
+    send_gdb_mi_command_no_wait(&cmd_body, &state, Some(&app), true)?;
     if let Ok(mut ts) = state.target_state.lock() {
         *ts = "running".to_string();
     }
-    match result {
-        Ok((_token, raw)) => Ok(GdbCommandResult {
-            sent: true,
-            command: "monitor reset run".to_string(),
-            message: format!("Reset run sent. {}", raw.lines().next().unwrap_or("")),
-        }),
-        Err(e) => Ok(GdbCommandResult {
-            sent: true,
-            command: "monitor reset run".to_string(),
-            message: format!("Reset run sent (timeout/ack): {}", e),
-        }),
-    }
+    Ok(GdbCommandResult {
+        sent: true,
+        command: "monitor reset run".to_string(),
+        message: "Reset run sent asynchronously; waiting for target state updates.".to_string(),
+    })
 }

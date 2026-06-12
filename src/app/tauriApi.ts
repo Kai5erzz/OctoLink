@@ -185,6 +185,20 @@ export async function watchPoll(request: {
   return invoke<WatchPollResult>("watch_poll", { request });
 }
 
+export interface TelemetryRecordInput {
+  source: "gdb" | "stream" | string;
+  key: string;
+  label?: string | null;
+  value?: number | null;
+  text?: string | null;
+  raw?: string | null;
+  timestampMs?: number | null;
+}
+
+export async function recordTelemetrySamples(samples: TelemetryRecordInput[]): Promise<{ recorded: number }> {
+  return invoke<{ recorded: number }>("record_telemetry_samples", { samples });
+}
+
 export async function writeGdbVariable(request: {
   expression: string; value: string; timeoutMs: number;
 }): Promise<WriteGdbVariableResult> {
@@ -211,6 +225,10 @@ export async function monitorMdw(address: string, count: number): Promise<OpenOc
 
 export async function sendGdbMiCommand(command: string): Promise<GdbCommandResult> {
   return invoke<GdbCommandResult>("send_gdb_mi_command", { command });
+}
+
+export async function queryGdbMiCommand(command: string, timeoutMs = 2500): Promise<string> {
+  return invoke<string>("query_gdb_mi_command", { command, timeoutMs });
 }
 
 // ── Serial ────────────────────────────────────────────────────────────────
@@ -356,6 +374,11 @@ export interface InspectorVariableInfo {
   value: string | null;
   error: string | null;
   lastUpdateMs: number;
+  history?: Array<{
+    timestampMs: number;
+    value: string | null;
+    error: string | null;
+  }>;
 }
 
 export interface InspectorTimelineEntry {

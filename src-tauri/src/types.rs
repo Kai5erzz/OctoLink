@@ -229,6 +229,24 @@ pub struct WatchPollResult {
     pub stopped_seq_after: u64,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TelemetryRecordInput {
+    pub source: String,
+    pub key: String,
+    pub label: Option<String>,
+    pub value: Option<f64>,
+    pub text: Option<String>,
+    pub raw: Option<String>,
+    pub timestamp_ms: Option<u128>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TelemetryRecordResult {
+    pub recorded: usize,
+}
+
 // ── GDB Variable Overwrite ────────────────────────────────────────────────
 
 #[derive(Clone, Serialize, Deserialize)]

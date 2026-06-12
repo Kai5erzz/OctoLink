@@ -64,14 +64,20 @@ fn parse_gdb_integer_like_value(value: &str) -> Option<u64> {
     let trimmed = value.trim();
     if let Some(pos) = trimmed.find("0x") {
         let hex_part = &trimmed[pos + 2..];
-        let hex_digits: String = hex_part.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+        let hex_digits: String = hex_part
+            .chars()
+            .take_while(|c| c.is_ascii_hexdigit())
+            .collect();
         if !hex_digits.is_empty() {
             return u64::from_str_radix(&hex_digits, 16).ok();
         }
     }
     if let Some(pos) = trimmed.find("0X") {
         let hex_part = &trimmed[pos + 2..];
-        let hex_digits: String = hex_part.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+        let hex_digits: String = hex_part
+            .chars()
+            .take_while(|c| c.is_ascii_hexdigit())
+            .collect();
         if !hex_digits.is_empty() {
             return u64::from_str_radix(&hex_digits, 16).ok();
         }
@@ -83,10 +89,7 @@ fn parse_gdb_integer_like_value(value: &str) -> Option<u64> {
     None
 }
 
-fn read_until_prompt(
-    reader: &mut BufReader<&TcpStream>,
-    per_read_timeout_ms: u64,
-) -> String {
+fn read_until_prompt(reader: &mut BufReader<&TcpStream>, per_read_timeout_ms: u64) -> String {
     let mut response = String::new();
     let deadline = SystemTime::now() + Duration::from_millis(per_read_timeout_ms);
     loop {
@@ -116,7 +119,6 @@ fn read_until_prompt(
     response
 }
 
-
 fn openocd_telnet_commands(commands: &[&str], timeout_ms: u64) -> Result<String, String> {
     let addr: SocketAddr = "127.0.0.1:4444"
         .parse()
@@ -145,7 +147,9 @@ fn openocd_telnet_commands(commands: &[&str], timeout_ms: u64) -> Result<String,
         writer
             .write_all(cmd_line.as_bytes())
             .map_err(|e| format!("Failed to write '{}': {}", cmd, e))?;
-        writer.flush().map_err(|e| format!("Failed to flush: {}", e))?;
+        writer
+            .flush()
+            .map_err(|e| format!("Failed to flush: {}", e))?;
 
         std::thread::sleep(Duration::from_millis(50));
 
@@ -167,7 +171,13 @@ pub fn read_memory_u32(
     let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
     let valid_addr = validate_address(&address)?;
     let expr = format!("*((unsigned int*){})", valid_addr);
-    Ok(evaluate_expression_inner(&expr, 3000, &state, Some(&app), true))
+    Ok(evaluate_expression_inner(
+        &expr,
+        3000,
+        &state,
+        Some(&app),
+        true,
+    ))
 }
 
 #[tauri::command]
@@ -193,10 +203,12 @@ pub fn read_memory_bytes(
                 let bytes = contents.as_deref().map(hex_to_bytes);
                 let u32_le = bytes.as_ref().and_then(|b| {
                     if b.len() >= 4 {
-                        Some(b[0] as u32
-                            | ((b[1] as u32) << 8)
-                            | ((b[2] as u32) << 16)
-                            | ((b[3] as u32) << 24))
+                        Some(
+                            b[0] as u32
+                                | ((b[1] as u32) << 8)
+                                | ((b[2] as u32) << 16)
+                                | ((b[3] as u32) << 24),
+                        )
                     } else {
                         None
                     }
@@ -319,12 +331,18 @@ pub fn resolve_watch_expression(
         return Err(format!(
             "Failed to resolve address for '{}': {}",
             expr,
-            addr_result.error.unwrap_or_else(|| "Unknown error".to_string())
+            addr_result
+                .error
+                .unwrap_or_else(|| "Unknown error".to_string())
         ));
     }
     let address_raw = addr_result.value.unwrap_or_default();
-    let address = parse_gdb_integer_like_value(&address_raw)
-        .ok_or_else(|| format!("Could not parse address from GDB response: '{}'", address_raw))?;
+    let address = parse_gdb_integer_like_value(&address_raw).ok_or_else(|| {
+        format!(
+            "Could not parse address from GDB response: '{}'",
+            address_raw
+        )
+    })?;
 
     let size_expr = format!("sizeof({})", expr);
     let size_result = evaluate_expression_inner(&size_expr, 3000, &state, Some(&app), true);
@@ -332,7 +350,9 @@ pub fn resolve_watch_expression(
         return Err(format!(
             "Failed to resolve size for '{}': {}",
             expr,
-            size_result.error.unwrap_or_else(|| "Unknown error".to_string())
+            size_result
+                .error
+                .unwrap_or_else(|| "Unknown error".to_string())
         ));
     }
     let size_raw = size_result.value.unwrap_or_default();

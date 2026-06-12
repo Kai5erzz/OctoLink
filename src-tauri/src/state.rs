@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::process::{Child, ChildStdin};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -11,6 +11,10 @@ use crate::types::{GdbConfig, OfflineSymbolIndexerStatus};
 
 const MAX_TIMELINE_EVENTS: usize = 100;
 const MAX_VARIABLES: usize = 100;
+const MAX_VARIABLE_HISTORY: usize = 120;
+const MAX_TELEMETRY_SERIES: usize = 512;
+const MAX_TELEMETRY_SAMPLES_PER_SERIES: usize = 5000;
+const MAX_TELEMETRY_CAPTURE_SAMPLES: usize = 20000;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,11 +63,21 @@ pub struct InspectorBreakpointInfo {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct InspectorVariableSample {
+    pub timestamp_ms: u128,
+    pub value: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct InspectorVariableInfo {
     pub expression: String,
     pub value: Option<String>,
     pub error: Option<String>,
     pub last_update_ms: u128,
+    #[serde(skip_serializing)]
+    pub history: Vec<InspectorVariableSample>,
 }
 
 #[derive(Clone, Serialize)]
@@ -162,21 +176,39 @@ impl DebugInspectorState {
             existing.value = value;
             existing.error = error;
             existing.last_update_ms = now;
+            existing.history.push(InspectorVariableSample {
+                timestamp_ms: now,
+                value: existing.value.clone(),
+                error: existing.error.clone(),
+            });
+            if existing.history.len() > MAX_VARIABLE_HISTORY {
+                let drain_count = existing.history.len() - MAX_VARIABLE_HISTORY;
+                existing.history.drain(0..drain_count);
+            }
         } else {
             if vars.len() >= MAX_VARIABLES {
                 vars.remove(0);
             }
+            let history = vec![InspectorVariableSample {
+                timestamp_ms: now,
+                value: value.clone(),
+                error: error.clone(),
+            }];
             vars.push(InspectorVariableInfo {
                 expression: expression.to_string(),
                 value,
                 error,
                 last_update_ms: now,
+                history,
             });
         }
     }
 
     pub fn update_target_summary(&self, summary: InspectorTargetSummary) {
-        let mut ts = self.target_summary.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ts = self
+            .target_summary
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         *ts = summary;
     }
 
@@ -187,7 +219,10 @@ impl DebugInspectorState {
         function: Option<String>,
         pc: Option<String>,
     ) {
-        let mut loc = self.current_source_location.lock().unwrap_or_else(|e| e.into_inner());
+        let mut loc = self
+            .current_source_location
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         *loc = Some(InspectorSourceLocation {
             file: file.to_string(),
             line,
@@ -198,11 +233,31 @@ impl DebugInspectorState {
     }
 
     pub fn snapshot(&self) -> DebugInspectorStateSnapshot {
-        let target = self.target_summary.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let breakpoints = self.breakpoints.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let variables = self.variables.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let timeline = self.timeline.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let current_source_location = self.current_source_location.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let target = self
+            .target_summary
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let breakpoints = self
+            .breakpoints
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let variables = self
+            .variables
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let timeline = self
+            .timeline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let current_source_location = self
+            .current_source_location
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         DebugInspectorStateSnapshot {
             target,
             breakpoints,
@@ -228,6 +283,286 @@ pub fn init_debug_inspector_state() -> DebugInspectorState {
         current_source_location: Mutex::new(None),
         next_event_id: Mutex::new(1),
         last_recorded_stop_reason: Mutex::new(None),
+    }
+}
+
+// ── Agent telemetry history ────────────────────────────────────────────────
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TelemetrySample {
+    pub timestamp_ms: u128,
+    pub source: String,
+    pub key: String,
+    pub label: Option<String>,
+    pub value: Option<f64>,
+    pub text: Option<String>,
+    pub raw: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TelemetrySeriesSnapshot {
+    pub source: String,
+    pub key: String,
+    pub label: Option<String>,
+    pub count: usize,
+    pub samples: Vec<TelemetrySample>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TelemetryCaptureSession {
+    pub id: String,
+    pub name: Option<String>,
+    pub source: Option<String>,
+    pub key: Option<String>,
+    pub start_condition: Option<String>,
+    pub stop_condition: Option<String>,
+    pub status: String,
+    pub created_at_ms: u128,
+    pub started_at_ms: Option<u128>,
+    pub stopped_at_ms: Option<u128>,
+    pub stop_reason: Option<String>,
+    pub sample_count: usize,
+    pub samples: Vec<TelemetrySample>,
+}
+
+pub struct TelemetryHistoryState {
+    pub series: Mutex<HashMap<String, VecDeque<TelemetrySample>>>,
+    pub captures: Mutex<HashMap<String, TelemetryCaptureSession>>,
+    pub next_capture_id: Mutex<u64>,
+}
+
+fn telemetry_series_id(source: &str, key: &str) -> String {
+    format!("{}:{}", source, key)
+}
+
+fn telemetry_sample_matches(
+    sample: &TelemetrySample,
+    source: Option<&str>,
+    key: Option<&str>,
+) -> bool {
+    source.map(|s| sample.source == s).unwrap_or(true)
+        && key.map(|k| sample.key == k).unwrap_or(true)
+}
+
+fn telemetry_condition_matches(sample: &TelemetrySample, condition: &str) -> bool {
+    let Some(value) = sample.value else {
+        return false;
+    };
+    let condition = condition.trim();
+    if condition.is_empty() {
+        return true;
+    }
+    for op in [">=", "<=", "==", "!=", ">", "<"] {
+        if let Some((left, right)) = condition.split_once(op) {
+            let left = left.trim();
+            if left != "value" && left != "v" {
+                return false;
+            }
+            let Ok(target) = right.trim().parse::<f64>() else {
+                return false;
+            };
+            return match op {
+                ">=" => value >= target,
+                "<=" => value <= target,
+                "==" => (value - target).abs() < f64::EPSILON,
+                "!=" => (value - target).abs() >= f64::EPSILON,
+                ">" => value > target,
+                "<" => value < target,
+                _ => false,
+            };
+        }
+    }
+    false
+}
+
+impl TelemetryHistoryState {
+    pub fn record_samples(&self, samples: Vec<TelemetrySample>) -> usize {
+        let mut recorded = 0usize;
+        {
+            let mut series = self.series.lock().unwrap_or_else(|e| e.into_inner());
+            for sample in &samples {
+                let id = telemetry_series_id(&sample.source, &sample.key);
+                if !series.contains_key(&id) && series.len() >= MAX_TELEMETRY_SERIES {
+                    if let Some(first_key) = series.keys().next().cloned() {
+                        series.remove(&first_key);
+                    }
+                }
+                let bucket = series.entry(id).or_default();
+                bucket.push_back(sample.clone());
+                while bucket.len() > MAX_TELEMETRY_SAMPLES_PER_SERIES {
+                    bucket.pop_front();
+                }
+                recorded += 1;
+            }
+        }
+
+        let mut captures = self.captures.lock().unwrap_or_else(|e| e.into_inner());
+        for sample in samples {
+            for capture in captures.values_mut() {
+                if capture.status == "stopped" {
+                    continue;
+                }
+                if !telemetry_sample_matches(
+                    &sample,
+                    capture.source.as_deref(),
+                    capture.key.as_deref(),
+                ) {
+                    continue;
+                }
+                if capture.status == "waiting" {
+                    let should_start = capture
+                        .start_condition
+                        .as_deref()
+                        .map(|cond| telemetry_condition_matches(&sample, cond))
+                        .unwrap_or(true);
+                    if !should_start {
+                        continue;
+                    }
+                    capture.status = "recording".to_string();
+                    capture.started_at_ms = Some(sample.timestamp_ms);
+                }
+                if capture.status == "recording" {
+                    capture.samples.push(sample.clone());
+                    if capture.samples.len() > MAX_TELEMETRY_CAPTURE_SAMPLES {
+                        capture.samples.remove(0);
+                    }
+                    capture.sample_count = capture.samples.len();
+                    if capture
+                        .stop_condition
+                        .as_deref()
+                        .map(|cond| telemetry_condition_matches(&sample, cond))
+                        .unwrap_or(false)
+                    {
+                        capture.status = "stopped".to_string();
+                        capture.stopped_at_ms = Some(sample.timestamp_ms);
+                        capture.stop_reason = Some("stopCondition".to_string());
+                    }
+                }
+            }
+        }
+        recorded
+    }
+
+    pub fn get_history(
+        &self,
+        source: Option<&str>,
+        key: Option<&str>,
+        since_ms: Option<u128>,
+        limit_per_series: usize,
+    ) -> Vec<TelemetrySeriesSnapshot> {
+        let series = self.series.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = Vec::new();
+        for bucket in series.values() {
+            let Some(first) = bucket.front() else {
+                continue;
+            };
+            if !telemetry_sample_matches(first, source, key) {
+                continue;
+            }
+            let mut samples: Vec<TelemetrySample> = bucket
+                .iter()
+                .filter(|sample| {
+                    since_ms
+                        .map(|since| sample.timestamp_ms >= since)
+                        .unwrap_or(true)
+                })
+                .rev()
+                .take(limit_per_series)
+                .cloned()
+                .collect();
+            samples.reverse();
+            if samples.is_empty() {
+                continue;
+            }
+            out.push(TelemetrySeriesSnapshot {
+                source: first.source.clone(),
+                key: first.key.clone(),
+                label: first.label.clone(),
+                count: samples.len(),
+                samples,
+            });
+        }
+        out.sort_by(|a, b| a.source.cmp(&b.source).then(a.key.cmp(&b.key)));
+        out
+    }
+
+    pub fn start_capture(
+        &self,
+        name: Option<String>,
+        source: Option<String>,
+        key: Option<String>,
+        start_condition: Option<String>,
+        stop_condition: Option<String>,
+    ) -> TelemetryCaptureSession {
+        let id = {
+            let mut next = self
+                .next_capture_id
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let id = format!("cap-{}", *next);
+            *next += 1;
+            id
+        };
+        let session = TelemetryCaptureSession {
+            id: id.clone(),
+            name,
+            source,
+            key,
+            start_condition,
+            stop_condition,
+            status: "waiting".to_string(),
+            created_at_ms: crate::utils::time::timestamp_ms(),
+            started_at_ms: None,
+            stopped_at_ms: None,
+            stop_reason: None,
+            sample_count: 0,
+            samples: Vec::new(),
+        };
+        let mut captures = self.captures.lock().unwrap_or_else(|e| e.into_inner());
+        captures.insert(id, session.clone());
+        session
+    }
+
+    pub fn get_capture(&self, id: &str) -> Option<TelemetryCaptureSession> {
+        self.captures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .cloned()
+    }
+
+    pub fn list_captures(&self) -> Vec<TelemetryCaptureSession> {
+        let mut captures: Vec<TelemetryCaptureSession> = self
+            .captures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        captures.sort_by(|a, b| a.created_at_ms.cmp(&b.created_at_ms));
+        captures
+    }
+
+    pub fn stop_capture(&self, id: &str, reason: &str) -> Option<TelemetryCaptureSession> {
+        let mut captures = self.captures.lock().unwrap_or_else(|e| e.into_inner());
+        let capture = captures.get_mut(id)?;
+        if capture.status != "stopped" {
+            capture.status = "stopped".to_string();
+            capture.stopped_at_ms = Some(crate::utils::time::timestamp_ms());
+            capture.stop_reason = Some(reason.to_string());
+        }
+        Some(capture.clone())
+    }
+}
+
+pub fn init_telemetry_history_state() -> TelemetryHistoryState {
+    TelemetryHistoryState {
+        series: Mutex::new(HashMap::new()),
+        captures: Mutex::new(HashMap::new()),
+        next_capture_id: Mutex::new(1),
     }
 }
 
@@ -257,6 +592,7 @@ pub struct GdbProcessState {
     pub next_token: Mutex<u64>,
     pub pending_responses: PendingResponses,
     pub pending_accumulators: PendingAccumulators,
+    pub mi_queue_lock: Mutex<()>,
     pub command_lock: Mutex<()>,
     pub watch_poll_lock: Mutex<()>,
     pub target_running_seq: Arc<Mutex<u64>>,
@@ -312,6 +648,7 @@ pub fn init_gdb_state() -> GdbProcessState {
         next_token: Mutex::new(1001),
         pending_responses: Arc::new(Mutex::new(HashMap::new())),
         pending_accumulators: Arc::new(Mutex::new(HashMap::new())),
+        mi_queue_lock: Mutex::new(()),
         command_lock: Mutex::new(()),
         watch_poll_lock: Mutex::new(()),
         target_running_seq: Arc::new(Mutex::new(0)),
@@ -351,5 +688,68 @@ pub fn init_serial_port_state() -> SerialPortState {
         rx_bytes: Arc::new(Mutex::new(0)),
         tx_bytes: Arc::new(Mutex::new(0)),
         last_error: Arc::new(Mutex::new(None)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(source: &str, key: &str, timestamp_ms: u128, value: f64) -> TelemetrySample {
+        TelemetrySample {
+            timestamp_ms,
+            source: source.to_string(),
+            key: key.to_string(),
+            label: Some(key.to_string()),
+            value: Some(value),
+            text: Some(value.to_string()),
+            raw: None,
+        }
+    }
+
+    #[test]
+    fn telemetry_history_filters_by_source_key_and_time() {
+        let state = init_telemetry_history_state();
+        state.record_samples(vec![
+            sample("stream", "motor", 100, 1.0),
+            sample("stream", "motor", 200, 2.0),
+            sample("gdb", "motor", 300, 3.0),
+        ]);
+
+        let history = state.get_history(Some("stream"), Some("motor"), Some(150), 10);
+
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].source, "stream");
+        assert_eq!(history[0].key, "motor");
+        assert_eq!(history[0].samples.len(), 1);
+        assert_eq!(history[0].samples[0].timestamp_ms, 200);
+        assert_eq!(history[0].samples[0].value, Some(2.0));
+    }
+
+    #[test]
+    fn telemetry_capture_starts_and_stops_on_conditions() {
+        let state = init_telemetry_history_state();
+        let capture = state.start_capture(
+            Some("threshold".to_string()),
+            Some("stream".to_string()),
+            Some("motor".to_string()),
+            Some("value >= 10".to_string()),
+            Some("value >= 20".to_string()),
+        );
+
+        state.record_samples(vec![sample("stream", "motor", 100, 5.0)]);
+        assert_eq!(state.get_capture(&capture.id).unwrap().status, "waiting");
+
+        state.record_samples(vec![
+            sample("stream", "motor", 200, 10.0),
+            sample("stream", "motor", 300, 20.0),
+        ]);
+        let capture = state.get_capture(&capture.id).unwrap();
+
+        assert_eq!(capture.status, "stopped");
+        assert_eq!(capture.started_at_ms, Some(200));
+        assert_eq!(capture.stopped_at_ms, Some(300));
+        assert_eq!(capture.sample_count, 2);
+        assert_eq!(capture.stop_reason.as_deref(), Some("stopCondition"));
     }
 }

@@ -3,7 +3,9 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::AppHandle;
 
-use super::protocol::{InitializeResult, JsonRpcResponse, ServerCapabilities, ServerInfo, ToolsCapability};
+use super::protocol::{
+    InitializeResult, JsonRpcResponse, ServerCapabilities, ServerInfo, ToolsCapability,
+};
 use super::tools;
 use super::transport;
 
@@ -92,7 +94,10 @@ fn handle_connection(stream: &TcpStream, app: &AppHandle, running: &AtomicBool) 
 }
 
 /// Returns `None` for JSON-RPC notifications (id absent or null) — per spec, no response.
-fn handle_request(request: &super::protocol::JsonRpcRequest, app: &AppHandle) -> Option<JsonRpcResponse> {
+fn handle_request(
+    request: &super::protocol::JsonRpcRequest,
+    app: &AppHandle,
+) -> Option<JsonRpcResponse> {
     let is_notification = matches!(&request.id, None | Some(serde_json::Value::Null));
 
     let response = match request.method.as_str() {
@@ -139,7 +144,10 @@ fn handle_tools_list(request: &super::protocol::JsonRpcRequest) -> JsonRpcRespon
     JsonRpcResponse::success(request.id.clone(), json!({ "tools": defs }))
 }
 
-fn handle_tools_call(request: &super::protocol::JsonRpcRequest, app: &AppHandle) -> JsonRpcResponse {
+fn handle_tools_call(
+    request: &super::protocol::JsonRpcRequest,
+    app: &AppHandle,
+) -> JsonRpcResponse {
     let params = match &request.params {
         Some(p) => p,
         None => {
@@ -169,7 +177,13 @@ fn handle_tools_call(request: &super::protocol::JsonRpcRequest, app: &AppHandle)
     let result_json = serde_json::to_string(&result).unwrap_or_default();
     let success = !result_json.contains("\"isError\":true");
     let args_value = arguments.cloned().unwrap_or_else(|| json!({}));
-    crate::commands::inspector::record_mcp_tool_event(app, name, &args_value, &result_json, success);
+    crate::commands::inspector::record_mcp_tool_event(
+        app,
+        name,
+        &args_value,
+        &result_json,
+        success,
+    );
 
     JsonRpcResponse::success(request.id.clone(), json!(result))
 }

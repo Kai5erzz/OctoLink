@@ -10,7 +10,9 @@ use crate::openocd::args::{build_openocd_args, openocd_port_error, resolve_openo
 use crate::openocd::parser::parse_openocd_line;
 use crate::openocd::process::make_stopped_status;
 use crate::state::OpenOcdProcessState;
-use crate::types::{OpenOcdCfgFileLists, OpenOcdConfig, OpenOcdLogEvent, OpenOcdPreset, OpenOcdStatus};
+use crate::types::{
+    OpenOcdCfgFileLists, OpenOcdConfig, OpenOcdLogEvent, OpenOcdPreset, OpenOcdStatus,
+};
 use crate::utils::process::{check_child_alive, check_openocd_ports, check_tcp_port};
 use crate::utils::time::timestamp_ms;
 
@@ -76,7 +78,10 @@ pub fn list_openocd_cfg_files(scripts_dir: String) -> OpenOcdCfgFileLists {
         return OpenOcdCfgFileLists {
             interfaces: vec![],
             targets: vec![],
-            error: Some(format!("OpenOCD scripts directory does not exist: {}", root.display())),
+            error: Some(format!(
+                "OpenOCD scripts directory does not exist: {}",
+                root.display()
+            )),
         };
     }
 
@@ -87,7 +92,11 @@ pub fn list_openocd_cfg_files(scripts_dir: String) -> OpenOcdCfgFileLists {
     OpenOcdCfgFileLists {
         interfaces,
         targets,
-        error: if errors.is_empty() { None } else { Some(errors.join("; ")) },
+        error: if errors.is_empty() {
+            None
+        } else {
+            Some(errors.join("; "))
+        },
     }
 }
 
@@ -107,7 +116,11 @@ fn read_cfg_names(dir: &Path, errors: &mut Vec<String>) -> Vec<String> {
     let mut names = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().and_then(|s| s.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("cfg")) {
+        if path
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("cfg"))
+        {
             if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
                 names.push(name.to_string());
             }
@@ -176,13 +189,27 @@ pub fn start_openocd(
     *guard = Some(child);
     drop(guard);
 
-    if let Ok(mut gr) = state.gdb_server_ready.lock() { *gr = false; }
-    if let Ok(mut tr) = state.telnet_server_ready.lock() { *tr = false; }
-    if let Ok(mut cr) = state.tcl_server_ready.lock() { *cr = false; }
-    if let Ok(mut tgt) = state.target_ready.lock() { *tgt = false; }
-    if let Ok(mut ti) = state.target_info.lock() { *ti = None; }
-    if let Ok(mut le) = state.last_error.lock() { *le = None; }
-    if let Ok(mut ec) = state.last_exit_code.lock() { *ec = None; }
+    if let Ok(mut gr) = state.gdb_server_ready.lock() {
+        *gr = false;
+    }
+    if let Ok(mut tr) = state.telnet_server_ready.lock() {
+        *tr = false;
+    }
+    if let Ok(mut cr) = state.tcl_server_ready.lock() {
+        *cr = false;
+    }
+    if let Ok(mut tgt) = state.target_ready.lock() {
+        *tgt = false;
+    }
+    if let Ok(mut ti) = state.target_info.lock() {
+        *ti = None;
+    }
+    if let Ok(mut le) = state.last_error.lock() {
+        *le = None;
+    }
+    if let Ok(mut ec) = state.last_exit_code.lock() {
+        *ec = None;
+    }
 
     let gdb_arc = Arc::clone(&state.gdb_server_ready);
     let tel_arc = Arc::clone(&state.telnet_server_ready);
@@ -265,7 +292,9 @@ pub fn start_openocd(
             .and_then(|c| c.wait().ok())
             .and_then(|s| s.code());
         *guard2 = None;
-        if let Ok(mut ec) = state.last_exit_code.lock() { *ec = exit_code; }
+        if let Ok(mut ec) = state.last_exit_code.lock() {
+            *ec = exit_code;
+        }
         let msg = match exit_code {
             Some(code) => format!("OpenOCD exited immediately (exit code {})", code),
             None => "OpenOCD exited immediately".to_string(),
@@ -312,13 +341,27 @@ pub fn stop_openocd(state: tauri::State<'_, OpenOcdProcessState>) -> Result<Open
         let pid = child.id();
         let _ = child.kill();
         let exit_code = child.wait().ok().and_then(|s| s.code());
-        if let Ok(mut ec) = state.last_exit_code.lock() { *ec = exit_code; }
-        if let Ok(mut gr) = state.gdb_server_ready.lock() { *gr = false; }
-        if let Ok(mut tr) = state.telnet_server_ready.lock() { *tr = false; }
-        if let Ok(mut cr) = state.tcl_server_ready.lock() { *cr = false; }
-        if let Ok(mut tgt) = state.target_ready.lock() { *tgt = false; }
-        if let Ok(mut ti) = state.target_info.lock() { *ti = None; }
-        if let Ok(mut le) = state.last_error.lock() { *le = None; }
+        if let Ok(mut ec) = state.last_exit_code.lock() {
+            *ec = exit_code;
+        }
+        if let Ok(mut gr) = state.gdb_server_ready.lock() {
+            *gr = false;
+        }
+        if let Ok(mut tr) = state.telnet_server_ready.lock() {
+            *tr = false;
+        }
+        if let Ok(mut cr) = state.tcl_server_ready.lock() {
+            *cr = false;
+        }
+        if let Ok(mut tgt) = state.target_ready.lock() {
+            *tgt = false;
+        }
+        if let Ok(mut ti) = state.target_info.lock() {
+            *ti = None;
+        }
+        if let Ok(mut le) = state.last_error.lock() {
+            *le = None;
+        }
         let mut status = make_stopped_status(exit_code);
         status.message = format!("OpenOCD stopped (was pid {})", pid);
         Ok(status)
@@ -333,17 +376,35 @@ pub fn get_openocd_status_inner(state: &OpenOcdProcessState) -> OpenOcdStatus {
     if let Some(child) = guard.as_mut() {
         if check_child_alive(child) {
             let (gdb_occ, tel_occ, tcl_occ) = check_openocd_ports();
-            let gdb_srv = *state.gdb_server_ready.lock().unwrap_or_else(|e| e.into_inner());
-            let tel_srv = *state.telnet_server_ready.lock().unwrap_or_else(|e| e.into_inner());
-            let tcl_srv = *state.tcl_server_ready.lock().unwrap_or_else(|e| e.into_inner());
+            let gdb_srv = *state
+                .gdb_server_ready
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let tel_srv = *state
+                .telnet_server_ready
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let tcl_srv = *state
+                .tcl_server_ready
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let tgt = *state.target_ready.lock().unwrap_or_else(|e| e.into_inner());
-            let ti = state.target_info.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let le = state.last_error.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let ti = state
+                .target_info
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let le = state
+                .last_error
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
 
             let message = if gdb_srv && tgt {
                 "OpenOCD target ready and GDB server ready".to_string()
             } else if !gdb_srv {
-                "OpenOCD is running, but current process has not reported GDB server ready".to_string()
+                "OpenOCD is running, but current process has not reported GDB server ready"
+                    .to_string()
             } else {
                 "OpenOCD is running, but target is not ready".to_string()
             };
@@ -367,17 +428,33 @@ pub fn get_openocd_status_inner(state: &OpenOcdProcessState) -> OpenOcdStatus {
             let pid = child.id();
             let exit_code = child.wait().ok().and_then(|s| s.code());
             *guard = None;
-            if let Ok(mut ec) = state.last_exit_code.lock() { *ec = exit_code; }
-            if let Ok(mut gr) = state.gdb_server_ready.lock() { *gr = false; }
-            if let Ok(mut tr) = state.telnet_server_ready.lock() { *tr = false; }
-            if let Ok(mut cr) = state.tcl_server_ready.lock() { *cr = false; }
-            if let Ok(mut tgt) = state.target_ready.lock() { *tgt = false; }
+            if let Ok(mut ec) = state.last_exit_code.lock() {
+                *ec = exit_code;
+            }
+            if let Ok(mut gr) = state.gdb_server_ready.lock() {
+                *gr = false;
+            }
+            if let Ok(mut tr) = state.telnet_server_ready.lock() {
+                *tr = false;
+            }
+            if let Ok(mut cr) = state.tcl_server_ready.lock() {
+                *cr = false;
+            }
+            if let Ok(mut tgt) = state.target_ready.lock() {
+                *tgt = false;
+            }
             let mut status = make_stopped_status(exit_code);
-            status.message = format!("OpenOCD exited (was pid {}, exit code: {:?})", pid, exit_code);
+            status.message = format!(
+                "OpenOCD exited (was pid {}, exit code: {:?})",
+                pid, exit_code
+            );
             status
         }
     } else {
-        let ec = state.last_exit_code.lock().unwrap_or_else(|e| e.into_inner());
+        let ec = state
+            .last_exit_code
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         make_stopped_status(*ec)
     }
 }

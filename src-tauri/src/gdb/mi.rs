@@ -7,6 +7,42 @@ use crate::types::GdbLogEvent;
 use crate::utils::process::check_child_alive;
 use crate::utils::time::timestamp_ms;
 
+fn command_allowed_while_running(command_body: &str) -> bool {
+    let cmd = command_body.trim();
+    cmd.starts_with("-exec-continue")
+        || cmd.starts_with("exec-continue")
+        || cmd.starts_with("-exec-interrupt")
+        || cmd.starts_with("exec-interrupt")
+        || cmd.starts_with("-break-insert")
+        || cmd.starts_with("break-insert")
+        || cmd.starts_with("-break-delete")
+        || cmd.starts_with("break-delete")
+        || cmd.starts_with("-break-list")
+        || cmd.starts_with("break-list")
+        || cmd.starts_with("-gdb-version")
+        || cmd.starts_with("gdb-version")
+        || cmd.starts_with("-gdb-exit")
+        || cmd.starts_with("gdb-exit")
+        || cmd.contains("monitor reset halt")
+        || cmd.contains("monitor reset run")
+}
+
+fn reject_if_running_for_wait(command_body: &str, state: &GdbProcessState) -> Result<(), String> {
+    let target_state = state
+        .target_state
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| "unknown".to_string());
+    if target_state == "running" && !command_allowed_while_running(command_body) {
+        return Err(format!(
+            "Refusing synchronous GDB/MI command while target is running: '{}'. \
+             Interrupt the target first, wait for a breakpoint, or use telemetry history for live data.",
+            command_body.trim()
+        ));
+    }
+    Ok(())
+}
+
 /// Send a MI command without token wait. For -exec-continue / -exec-interrupt
 /// that rely on async records (*running, *stopped) rather than token responses.
 pub fn send_gdb_mi_command_no_wait(
@@ -27,6 +63,7 @@ pub fn send_gdb_mi_command_no_wait(
     }
 
     let full_cmd = format!("{}\n", command_body);
+    let _queue_guard = state.mi_queue_lock.lock().map_err(|e| e.to_string())?;
 
     if emit_debug_log {
         if let Some(app_handle) = app {
@@ -66,6 +103,8 @@ pub fn send_gdb_mi_command_wait(
     app: Option<&AppHandle>,
     emit_debug_log: bool,
 ) -> Result<(u64, String), String> {
+    reject_if_running_for_wait(command_body, state)?;
+
     {
         let mut guard = state.child.lock().map_err(|e| e.to_string())?;
         if let Some(child) = guard.as_mut() {
@@ -76,6 +115,8 @@ pub fn send_gdb_mi_command_wait(
             return Err("GDB is not running".to_string());
         }
     }
+
+    let _queue_guard = state.mi_queue_lock.lock().map_err(|e| e.to_string())?;
 
     let token = {
         let mut tok = state.next_token.lock().map_err(|e| e.to_string())?;
@@ -137,20 +178,14 @@ pub fn send_gdb_mi_command_wait(
     let deadline = SystemTime::now() + Duration::from_millis(timeout_ms);
     loop {
         {
-            let mut pending = state
-                .pending_responses
-                .lock()
-                .map_err(|e| e.to_string())?;
+            let mut pending = state.pending_responses.lock().map_err(|e| e.to_string())?;
             if let Some(response) = pending.remove(&token) {
                 return Ok((token, response));
             }
         }
 
         if SystemTime::now() >= deadline {
-            let _ = state
-                .pending_responses
-                .lock()
-                .map(|mut p| p.remove(&token));
+            let _ = state.pending_responses.lock().map(|mut p| p.remove(&token));
             let _ = state
                 .pending_accumulators
                 .lock()

@@ -2,9 +2,7 @@ use tauri::AppHandle;
 
 use crate::gdb::mi::send_gdb_mi_command_wait;
 use crate::state::GdbProcessState;
-use crate::types::{
-    BatchEvaluateResult, EvaluateExpressionResult, WatchExpressionResult,
-};
+use crate::types::{BatchEvaluateResult, EvaluateExpressionResult, WatchExpressionResult};
 use crate::utils::mi::{escape_mi_string, extract_mi_string_field};
 use crate::utils::time::timestamp_ms;
 
@@ -127,17 +125,29 @@ pub fn set_gdb_variable_inner(
     let val = value.trim();
 
     if expr.is_empty() {
-        return (false, String::new(), Some("Expression is empty".to_string()));
+        return (
+            false,
+            String::new(),
+            Some("Expression is empty".to_string()),
+        );
     }
     if val.is_empty() {
         return (false, String::new(), Some("Value is empty".to_string()));
     }
     // Prevent injection: reject newlines
     if expr.contains('\n') || expr.contains('\r') {
-        return (false, String::new(), Some("Expression contains newline".to_string()));
+        return (
+            false,
+            String::new(),
+            Some("Expression contains newline".to_string()),
+        );
     }
     if val.contains('\n') || val.contains('\r') {
-        return (false, String::new(), Some("Value contains newline".to_string()));
+        return (
+            false,
+            String::new(),
+            Some("Value contains newline".to_string()),
+        );
     }
 
     let console_cmd = format!("set var {} = {}", expr, val);

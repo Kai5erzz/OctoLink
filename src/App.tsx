@@ -501,7 +501,7 @@ function App() {
   );
 
   useEffect(() => {
-    let mood: "wandering" | "debugging" | "breakpoint" | "error" | "writing" | "receiving" | "mcp" = "wandering";
+    let mood: "wandering" | "debugging" | "breakpoint" | "error" | "writing" | "receiving" | "mcp" | "reading" | "serial" = "wandering";
     let label: string | undefined;
     let ttlMs: number | undefined;
     const prevCounters = octoPetSerialCountersRef.current;
@@ -518,13 +518,16 @@ function App() {
       mood = "writing";
       ttlMs = 1600;
     } else if (rxChanged) {
-      mood = "receiving";
+      mood = "serial";
+      label = `RX ${serialStatus.rxBytes - prevCounters.rxBytes}B`;
       ttlMs = 1600;
     } else if (txChanged) {
-      mood = "writing";
+      mood = "serial";
+      label = `TX ${serialStatus.txBytes - prevCounters.txBytes}B`;
       ttlMs = 1500;
     } else if (watchRunning) {
-      mood = "receiving";
+      mood = "reading";
+      label = "watching vars";
     } else if (gdbStatus.connected_to_target || gdbStatus.running) {
       mood = "debugging";
       label = gdbStatus.target_state === "running" ? "debugging" : "target stopped";

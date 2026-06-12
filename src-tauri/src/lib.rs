@@ -24,6 +24,7 @@ pub fn run() {
         .manage(state::init_offline_symbol_indexer_state())
         .manage(state::init_serial_port_state())
         .manage(state::init_debug_inspector_state())
+        .manage(state::init_telemetry_history_state())
         .on_window_event(|window, event| {
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { .. } = event {
@@ -46,6 +47,7 @@ pub fn run() {
             commands::gdb::stop_gdb,
             commands::gdb::get_gdb_status,
             commands::gdb::send_gdb_mi_command,
+            commands::gdb::query_gdb_mi_command,
             commands::gdb::connect_gdb_to_openocd,
             commands::gdb::evaluate_expression,
             commands::gdb::write_gdb_variable,
@@ -85,6 +87,7 @@ pub fn run() {
             commands::serial::get_serial_status,
             commands::serial::write_serial,
             commands::serial::clear_serial_counters,
+            commands::telemetry::record_telemetry_samples,
             commands::window::octolink_window_minimize,
             commands::window::octolink_window_toggle_maximize,
             commands::window::octolink_window_close,

@@ -10,10 +10,7 @@ use crate::utils::mi::{escape_mi_string, extract_mi_string_field};
 
 // Re-use helpers from symbols.rs (they are in the same crate)
 use crate::commands::symbols::{
-    classify_gdb_type,
-    decode_gdb_console_text,
-    parse_gdb_type_from_console,
-    parse_ptype_children,
+    classify_gdb_type, decode_gdb_console_text, parse_gdb_type_from_console, parse_ptype_children,
 };
 
 // Import the parse_ptype_children_from_text via the symbols module
@@ -34,7 +31,8 @@ pub fn start_offline_symbol_indexer(
         return Err("Offline symbol indexer is already running".to_string());
     }
 
-    let gdb_exe = request.gdb_path
+    let gdb_exe = request
+        .gdb_path
         .as_ref()
         .filter(|p| !p.trim().is_empty())
         .map(|p| p.trim().to_string())
@@ -71,7 +69,13 @@ pub fn start_offline_symbol_indexer(
         stdin: Mutex::new(None),
         elf_path: Mutex::new(None),
         status: Mutex::new(OfflineSymbolIndexerStatus {
-            running: false, ready: false, elf_path: None, source_count: 0, variable_count: 0, last_error: None, message: String::new(),
+            running: false,
+            ready: false,
+            elf_path: None,
+            source_count: 0,
+            variable_count: 0,
+            last_error: None,
+            message: String::new(),
         }),
         pending: Mutex::new(HashMap::new()),
         next_token: Mutex::new(1),
@@ -121,10 +125,22 @@ pub fn stop_offline_symbol_indexer(
     Ok(state.status.lock().map_err(|e| e.to_string())?.clone())
 }
 
-pub fn get_offline_symbol_status_inner(state: &OfflineSymbolIndexerState) -> OfflineSymbolIndexerStatus {
-    state.status.lock().map(|s| s.clone()).unwrap_or(OfflineSymbolIndexerStatus {
-        running: false, ready: false, elf_path: None, source_count: 0, variable_count: 0, last_error: None, message: "Unknown".to_string(),
-    })
+pub fn get_offline_symbol_status_inner(
+    state: &OfflineSymbolIndexerState,
+) -> OfflineSymbolIndexerStatus {
+    state
+        .status
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or(OfflineSymbolIndexerStatus {
+            running: false,
+            ready: false,
+            elf_path: None,
+            source_count: 0,
+            variable_count: 0,
+            last_error: None,
+            message: "Unknown".to_string(),
+        })
 }
 
 #[tauri::command]
@@ -161,8 +177,12 @@ pub fn offline_list_global_variables(
         Ok((_token, raw)) => raw,
         Err(e) => {
             return Ok(GdbListVariablesResult {
-                success: false, variables: vec![], source_files: vec![],
-                raw_response: String::new(), elapsed_ms: start.elapsed().as_millis(), error: Some(e),
+                success: false,
+                variables: vec![],
+                source_files: vec![],
+                raw_response: String::new(),
+                elapsed_ms: start.elapsed().as_millis(),
+                error: Some(e),
                 diagnostics: None,
             });
         }
@@ -195,42 +215,83 @@ pub fn offline_list_global_variables(
         let s = line.trim();
         if s.starts_with("File ") && s.ends_with(':') {
             let path = s[5..s.len() - 1].trim().to_string();
-            if !path.is_empty() { return Some(path); }
+            if !path.is_empty() {
+                return Some(path);
+            }
         }
         None
     }
 
     fn should_skip_line(line: &str) -> bool {
         let s = line.trim();
-        if s.is_empty() { return true; }
-        if s.starts_with("All defined variables") || s.starts_with("All variables matching")
-            || s.starts_with("Non-debugging symbols") || s.starts_with("No debug info")
-            || s.starts_with("No symbol") || s.starts_with("not defined") { return true; }
-        if s == "variables:" || s == "Variable" { return true; }
-        if s.ends_with("variables:") { return true; }
-        if s.starts_with('/') || s.starts_with('\\') { return true; }
+        if s.is_empty() {
+            return true;
+        }
+        if s.starts_with("All defined variables")
+            || s.starts_with("All variables matching")
+            || s.starts_with("Non-debugging symbols")
+            || s.starts_with("No debug info")
+            || s.starts_with("No symbol")
+            || s.starts_with("not defined")
+        {
+            return true;
+        }
+        if s == "variables:" || s == "Variable" {
+            return true;
+        }
+        if s.ends_with("variables:") {
+            return true;
+        }
+        if s.starts_with('/') || s.starts_with('\\') {
+            return true;
+        }
         let lower = s.to_lowercase();
-        if lower.contains("gnu-tools") || lower.contains("newlib") || lower.contains("arm-none-eabi") { return true; }
+        if lower.contains("gnu-tools")
+            || lower.contains("newlib")
+            || lower.contains("arm-none-eabi")
+        {
+            return true;
+        }
         false
     }
 
     fn looks_like_var(decl: &str) -> bool {
         let s = decl.trim();
-        if s.is_empty() || s.len() < 4 { return false; }
-        if s.ends_with(';') { return true; }
+        if s.is_empty() || s.len() < 4 {
+            return false;
+        }
+        if s.ends_with(';') {
+            return true;
+        }
         let lower = s.to_lowercase();
-        let has = lower.contains("int") || lower.contains("uint") || lower.contains("float")
-            || lower.contains("double") || lower.contains("char") || lower.contains("short")
-            || lower.contains("long") || lower.contains("struct") || lower.contains("union")
-            || lower.contains("enum") || lower.contains("volatile") || lower.contains("const")
-            || lower.contains("static") || lower.contains("bool") || lower.contains("_bool")
-            || lower.contains("signed") || lower.contains("unsigned") || lower.contains("void");
+        let has = lower.contains("int")
+            || lower.contains("uint")
+            || lower.contains("float")
+            || lower.contains("double")
+            || lower.contains("char")
+            || lower.contains("short")
+            || lower.contains("long")
+            || lower.contains("struct")
+            || lower.contains("union")
+            || lower.contains("enum")
+            || lower.contains("volatile")
+            || lower.contains("const")
+            || lower.contains("static")
+            || lower.contains("bool")
+            || lower.contains("_bool")
+            || lower.contains("signed")
+            || lower.contains("unsigned")
+            || lower.contains("void");
         has && s.split_whitespace().count() >= 2
     }
 
     fn is_func(decl: &str) -> bool {
         let s = decl.trim();
-        if let Some(p) = s.find('(') { s[..p].split_whitespace().count() >= 1 } else { false }
+        if let Some(p) = s.find('(') {
+            s[..p].split_whitespace().count() >= 1
+        } else {
+            false
+        }
     }
 
     use crate::utils::path::is_c_keyword;
@@ -240,23 +301,39 @@ pub fn offline_list_global_variables(
         let s = if s.starts_with('}') { s[1..].trim() } else { s };
         let s = if let Some(eq_pos) = s.rfind('=') {
             let b = &s[..eq_pos];
-            if !b.contains('{') && !b.contains('[') { b.trim() } else { s }
-        } else { s };
+            if !b.contains('{') && !b.contains('[') {
+                b.trim()
+            } else {
+                s
+            }
+        } else {
+            s
+        };
         let parts: Vec<&str> = s.split_whitespace().collect();
         if let Some(last) = parts.last() {
             let name = last.trim_start_matches('*').trim_start_matches('&');
             let name = name.split('[').next().unwrap_or(name).trim();
-            if name.is_empty() || is_c_keyword(name) { return String::new(); }
+            if name.is_empty() || is_c_keyword(name) {
+                return String::new();
+            }
             let first = name.chars().next().unwrap_or('\0');
-            if !first.is_ascii_alphabetic() && first != '_' { return String::new(); }
-            if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') { return String::new(); }
+            if !first.is_ascii_alphabetic() && first != '_' {
+                return String::new();
+            }
+            if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return String::new();
+            }
             name.to_string()
-        } else { String::new() }
+        } else {
+            String::new()
+        }
     }
 
     for subline in decoded.lines() {
         let subline = subline.trim();
-        if subline.is_empty() { continue; }
+        if subline.is_empty() {
+            continue;
+        }
         if pending_file_prefix {
             pending_file_prefix = false;
             if subline.ends_with(':') {
@@ -267,7 +344,9 @@ pub fn offline_list_global_variables(
                     current_source_path = Some(path.clone());
                     current_source_basename = Some(basename_path(&path));
                     if !is_sys || include_system_files {
-                        if let Some(ref base) = current_source_basename { source_files_set.insert(base.clone()); }
+                        if let Some(ref base) = current_source_basename {
+                            source_files_set.insert(base.clone());
+                        }
                     }
                     continue;
                 }
@@ -279,36 +358,67 @@ pub fn offline_list_global_variables(
             current_source_path = Some(file_path.clone());
             current_source_basename = Some(basename_path(&file_path));
             if !is_sys || include_system_files {
-                if let Some(ref base) = current_source_basename { source_files_set.insert(base.clone()); }
+                if let Some(ref base) = current_source_basename {
+                    source_files_set.insert(base.clone());
+                }
             }
             continue;
         }
-        if subline == "File" { pending_file_prefix = true; continue; }
-        if should_skip_line(subline) { continue; }
-        if current_is_system && !include_system_files { continue; }
+        if subline == "File" {
+            pending_file_prefix = true;
+            continue;
+        }
+        if should_skip_line(subline) {
+            continue;
+        }
+        if current_is_system && !include_system_files {
+            continue;
+        }
         let decl = if let Some(colon_pos) = subline.find(':') {
             let prefix = subline[..colon_pos].trim();
-            if prefix.chars().all(|c| c.is_ascii_digit()) { subline[colon_pos + 1..].trim() } else { subline }
-        } else { subline };
+            if prefix.chars().all(|c| c.is_ascii_digit()) {
+                subline[colon_pos + 1..].trim()
+            } else {
+                subline
+            }
+        } else {
+            subline
+        };
         let decl = decl.trim();
-        if decl.is_empty() || !looks_like_var(decl) { continue; }
+        if decl.is_empty() || !looks_like_var(decl) {
+            continue;
+        }
         let is_f = is_func(decl);
-        if is_f && !include_functions { continue; }
+        if is_f && !include_functions {
+            continue;
+        }
         let name = extract_id(decl);
-        if name.is_empty() || name.starts_with('$') || name.starts_with('.') { continue; }
+        if name.is_empty() || name.starts_with('$') || name.starts_with('.') {
+            continue;
+        }
         let expr = name.clone();
         variables.push(GdbVariableSymbol {
-            name, source_file: current_source_basename.clone().unwrap_or_else(|| "unknown".to_string()),
+            name,
+            source_file: current_source_basename
+                .clone()
+                .unwrap_or_else(|| "unknown".to_string()),
             source_path: current_source_path.clone(),
-            declaration: decl.to_string(), type_text: None, expression: expr,
-            is_static: decl.contains("static"), is_function: is_f,
+            declaration: decl.to_string(),
+            type_text: None,
+            expression: expr,
+            is_static: decl.contains("static"),
+            is_function: is_f,
         });
     }
 
     let source_files: Vec<String> = source_files_set.into_iter().collect();
     Ok(GdbListVariablesResult {
-        success: true, variables, source_files,
-        raw_response, elapsed_ms: start.elapsed().as_millis(), error: None,
+        success: true,
+        variables,
+        source_files,
+        raw_response,
+        elapsed_ms: start.elapsed().as_millis(),
+        error: None,
         diagnostics: None,
     })
 }
@@ -320,21 +430,29 @@ pub fn offline_query_type(
     state: tauri::State<'_, OfflineSymbolIndexerState>,
 ) -> Result<GdbTypeInfo, String> {
     let ready = state.status.lock().map_err(|e| e.to_string())?.ready;
-    if !ready { return Err("Offline symbol indexer is not running".to_string()); }
+    if !ready {
+        return Err("Offline symbol indexer is not running".to_string());
+    }
     let escaped = escape_mi_string(&format!("whatis {}", request.expression));
     let cmd = format!("-interpreter-exec console \"{}\"", escaped);
     let result = send_offline_mi_command(&cmd, 4000, &state);
     let (raw_whatis, type_name, success, error) = match result {
         Ok((_token, raw)) => {
             let tn = parse_gdb_type_from_console(&raw);
-            if tn.is_some() { (raw, tn, true, None) }
-            else if raw.contains("^error") {
-                let msg = extract_mi_string_field(&raw, "msg").unwrap_or_else(|| "whatis failed".to_string());
+            if tn.is_some() {
+                (raw, tn, true, None)
+            } else if raw.contains("^error") {
+                let msg = extract_mi_string_field(&raw, "msg")
+                    .unwrap_or_else(|| "whatis failed".to_string());
                 (raw, None, false, Some(msg))
             } else {
                 let tn2 = parse_gdb_type_from_console(&raw);
                 let has_type = tn2.is_some();
-                let err = if has_type { None } else { Some("Could not parse type from output".to_string()) };
+                let err = if has_type {
+                    None
+                } else {
+                    Some("Could not parse type from output".to_string())
+                };
                 (raw, tn2, has_type, err)
             }
         }
@@ -342,10 +460,19 @@ pub fn offline_query_type(
     };
     let (value_type_hint, drawable, expandable) = if let Some(ref tn) = type_name {
         classify_gdb_type(tn)
-    } else { (None, false, false) };
+    } else {
+        (None, false, false)
+    };
     Ok(GdbTypeInfo {
-        expression: request.expression.clone(), success, type_name, raw_whatis, raw_ptype: None,
-        value_type_hint, drawable, expandable, error,
+        expression: request.expression.clone(),
+        success,
+        type_name,
+        raw_whatis,
+        raw_ptype: None,
+        value_type_hint,
+        drawable,
+        expandable,
+        error,
     })
 }
 
@@ -356,7 +483,9 @@ pub fn offline_expand_expression(
     state: tauri::State<'_, OfflineSymbolIndexerState>,
 ) -> Result<GdbExpandExpressionResult, String> {
     let ready = state.status.lock().map_err(|e| e.to_string())?.ready;
-    if !ready { return Err("Offline symbol indexer is not running".to_string()); }
+    if !ready {
+        return Err("Offline symbol indexer is not running".to_string());
+    }
     let expr = &request.expression;
     let escaped = escape_mi_string(&format!("ptype {}", expr));
     let cmd = format!("-interpreter-exec console \"{}\"", escaped);
@@ -368,13 +497,24 @@ pub fn offline_expand_expression(
             let tn = parse_gdb_type_from_console(&raw);
             (cleaned, tn)
         }
-        Err(e) => return Ok(GdbExpandExpressionResult {
-            success: false, expression: expr.to_string(), type_name: None,
-            children: vec![], raw_ptype: String::new(), error: Some(format!("ptype failed: {}", e)),
-        }),
+        Err(e) => {
+            return Ok(GdbExpandExpressionResult {
+                success: false,
+                expression: expr.to_string(),
+                type_name: None,
+                children: vec![],
+                raw_ptype: String::new(),
+                error: Some(format!("ptype failed: {}", e)),
+            })
+        }
     };
     let children = parse_ptype_children(&raw_ptype, expr, request.max_array_items.unwrap_or(16));
     Ok(GdbExpandExpressionResult {
-        success: true, expression: expr.to_string(), type_name, children, raw_ptype, error: None,
+        success: true,
+        expression: expr.to_string(),
+        type_name,
+        children,
+        raw_ptype,
+        error: None,
     })
 }

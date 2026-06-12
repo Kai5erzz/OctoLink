@@ -107,6 +107,76 @@ These high-level tools interact with the Agent Debug Inspector window. All are r
 | `debug_get_source_context` | Returns a source code snippet around a given file:line. If file/line omitted, uses the Inspector's current execution position. Supports `contextLines` (default 20, max 100) and `sourceRoot` for path resolution. | - (optional: `file`, `line`, `sourceRoot`, `contextLines`) |
 | `debug_open_source_location` | Sets the Inspector's current source location. The Inspector window will jump to this position on next refresh and record a timeline event. | `file`, `line` |
 | `debug_clear_session_timeline` | Clears the Inspector timeline log. Does not affect breakpoints or variable cache. | - |
+| `debug_export_session_report` | Exports the current Inspector session as Markdown: target state, breakpoints, watched variables, current source, and recent timeline. | - |
+| `debug_get_session_timeline` | Returns timeline events with optional filters (`limit`, `eventType`, `toolName`, `success`) for MCP calls, target actions, failures, and breakpoint hits. | - |
+| `debug_get_breakpoint_hits` | Returns breakpoint-hit timeline events plus current breakpoint hit counts. | - |
+| `debug_get_variable_history` | Returns recent Inspector variable samples for trend review. Supports optional `expression` filter and `limit`. | - |
+| `debug_diagnose_session` | Agent-oriented diagnostic bundle: target summary, recommendations, recent errors, timeline, breakpoint hits, and variable-change summary. Recommended as the first MCP call in an active debug session. | - |
+
+### Advanced debug workflow tools
+
+These tools provide higher-level agent-friendly debug workflows. All except `debug_capture_fault_context` require `confirm:true`.
+
+| Tool | Description | Required params |
+|------|-------------|-----------------|
+| `debug_write_and_verify` | Write a value with auto halt-if-running, then read back to verify. Returns structured JSON with `haltedByTool`, `verified`, target state before/after, raw responses, and recovery suggestions on timeout. | `expression`, `value`, `confirm` |
+| `debug_capture_fault_context` | Read-only fault snapshot: GDB status, key registers (`$pc`, `$sp`, `$lr`, `$xpsr`, `$ipsr`), Cortex-M fault registers (`CFSR`, `HFSR`, `MMFAR`, `BFAR`, `DFSR`) via memory, current frame, and backtrace. Best-effort — individual read failures do not abort. | - |
+| `debug_run_to_breakpoint` | Set a breakpoint, continue, wait for stop. Returns `breakpointHit`, `stoppedReason`, `breakpointId`, and `nextSuggestion` on timeout. | `location`, `confirm` |
+| `debug_step_until` | Repeatedly step (into/over) evaluating an expression each step. Stops when expression changes (no condition) or condition evaluates truthy. Returns steps, per-step samples, `stoppedReason`. | `expression`, `confirm` |
+| `debug_watch_expression_until_changed` | Poll an expression until value changes or timeout. Optionally halt first. Returns initial/final values and poll samples. | `expression`, `confirm` |
+| `debug_collect_variable_dataset` | Halt if needed, sample multiple GDB expressions for a fixed duration, and return a compact time-series dataset. Useful when an agent needs a short tuning dataset from stopped/debuggable state. | `expressions`, `confirm` |
+| `debug_recover_session` | Agent-facing recovery tool. Alias for `gdb_recover_session` — restarts GDB with last config and reconnects to OpenOCD. | `confirm` |
+
+### Telemetry History And Trigger Capture
+
+These tools read OctoLink's cached telemetry stream instead of repeatedly touching GDB. They are useful for tuning, trend analysis, and "record data when X happens" workflows. The cache is fed by:
+
+- GDB watch variables refreshed by the OctoLink UI.
+- Stream variables decoded from the serial data stream.
+
+| Tool | Description | Required params |
+|------|-------------|-----------------|
+| `telemetry_get_history` | Returns recent cached datasets by `source`, `key`, `sinceMs`, or `timeWindowMs`. Use this to fetch many samples in one MCP call. | - |
+| `telemetry_start_capture` | Creates a capture session that starts/stops when incoming samples satisfy trigger expressions. | - |
+| `telemetry_get_capture` | Returns one capture session and its recorded samples. | `id` |
+| `telemetry_list_captures` | Lists capture sessions and their status (`waiting`, `recording`, `stopped`). | - |
+| `telemetry_stop_capture` | Manually stops a capture and returns the final dataset. | `id` |
+
+`source` is normally `gdb` or `stream`. `key` is the exact GDB expression or stream variable key/name recorded by OctoLink.
+
+Use `debug_collect_variable_dataset` when the agent needs an on-demand GDB sample window and can safely halt the MCU. Use `telemetry_get_history` / `telemetry_start_capture` for live stream data while the target keeps running.
+
+Condition syntax is intentionally small and agent-safe. Use numeric comparisons over `value` or `v`:
+
+```json
+{ "startCondition": "value > 10", "stopCondition": "value <= 0.5" }
+```
+
+Supported operators: `>`, `<`, `>=`, `<=`, `==`, `!=`.
+
+Example: get the last 5 seconds of stream data:
+
+```json
+{
+  "source": "stream",
+  "timeWindowMs": 5000,
+  "limitPerSeries": 1000
+}
+```
+
+Example: capture GDB watch samples for `uwTick` after a threshold:
+
+```json
+{
+  "name": "uwTick threshold run",
+  "source": "gdb",
+  "key": "uwTick",
+  "startCondition": "value > 1000",
+  "stopCondition": "value > 5000"
+}
+```
+
+If the threshold, variable, or stop rule is unclear, agents should ask the user before calling `telemetry_start_capture`. Capture sessions observe incoming telemetry; they do not automatically add UI watches, start serial ports, or poll GDB by themselves.
 
 ### Agent Debug Inspector Window
 
@@ -115,13 +185,24 @@ The Inspector is a separate read-only window that shows real-time debug state. I
 - **Manual:** Click **Open Inspector** in the Agent Bridge side panel.
 - **Auto-open:** Enable **Auto-open Inspector on MCP start** in the Agent Bridge side panel.
 
-The Inspector provides: target status panel, breakpoint list, variable watch, source code viewer with current-line highlight and search, and an agent timeline with event filtering. Closing or crashing the Inspector has no effect on the main OctoLink window or the MCP server.
+The Inspector provides: target status panel, breakpoint list, variable watch, source code viewer with current-line highlight and search, call stack, register dump, **locals** (stack variables via `-stack-list-variables --simple-values`), **disassembly** (mixed source+asm around the current location via `-data-disassemble`), debug console, Markdown session report, and an agent timeline with event filtering. Closing or crashing the Inspector has no effect on the main OctoLink window or the MCP server.
 
 If source files are not found, set the **source root** in the Inspector's code panel header to the firmware project's root directory for path resolution.
 
+The Inspector **Debug Console** is meant for lightweight inspection. It accepts GDB/MI commands that start with `-` and plain expressions for evaluation. It blocks session-destructive commands such as `-gdb-exit`, `-exec-run`, `-exec-start`, `-exec-arguments`, and `-gdb-set`; use the dedicated OctoLink buttons/tools for target control and configuration.
+
+`debug_get_source_context` returns the source snippet plus metadata fields that help agents keep path mapping stable:
+
+| Field | Description |
+|-------|-------------|
+| `requestedFile` | The `file` argument supplied by the client, or `null` if omitted |
+| `requestedLine` | The `line` argument supplied by the client, or `null` if omitted |
+| `resolvedPath` | The normalized source path OctoLink actually loaded |
+| `lineCount` | Number of lines returned in the snippet |
+
 ### Safety Gates
 
-**Confirm gate:** Tools that modify state (`target_continue`, `target_reset_halt`, `target_reset_run`, `target_step`, `target_next`, `target_finish`, `gdb_recover_session`, `gdb_set_breakpoint`, `gdb_delete_breakpoint`, `write_gdb_variable`, `serial_open`, `serial_close`, `serial_write`, `serial_clear_counters`) require `"confirm": true` in the arguments. Without it, the server returns an error explaining that confirmation is needed.
+**Confirm gate:** Tools that modify state (`target_continue`, `target_reset_halt`, `target_reset_run`, `target_step`, `target_next`, `target_finish`, `gdb_recover_session`, `gdb_set_breakpoint`, `gdb_delete_breakpoint`, `write_gdb_variable`, `serial_open`, `serial_close`, `serial_write`, `serial_clear_counters`, `debug_write_and_verify`, `debug_run_to_breakpoint`, `debug_step_until`, `debug_watch_expression_until_changed`, `debug_recover_session`) require `"confirm": true` in the arguments. Without it, the server returns an error explaining that confirmation is needed.
 
 **MI command blocklist:** The `gdb_send_mi_command` tool blocks these dangerous commands:
 
@@ -138,6 +219,8 @@ Several GDB tools also accept optional `timeoutMs` parameters. Defaults are tune
 ### Target-Control Return Semantics
 
 Target-control tools such as `target_interrupt`, `target_step`, `target_next`, `target_finish`, and `target_reset_halt` use both the GDB/MI response and OctoLink's observed `target_state`. Some OpenOCD/GDB combinations execute the command but do not emit a fresh `*stopped` event before the timeout.
+
+OctoLink follows a cortex-debug-style rule for stability: ordinary synchronous GDB/MI reads are refused while `target_state` is `running`, but breakpoint commands (`break-insert`, `break-delete`, `break-list`) are allowed so users and agents can manage breakpoints during execution. Pause the target, wait for a breakpoint, or use telemetry history for live data reads. `target_interrupt` sends GDB/MI `exec-interrupt` first and waits for a fresh stop event; if that cannot be confirmed, recover the GDB session instead of repeatedly retrying reads.
 
 For agents, prefer the structured fields over raw GDB text:
 

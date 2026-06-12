@@ -15,7 +15,8 @@ import {
 } from "./serialHandlers";
 import {
   listSerialPorts, openSerial as openSerialApi, closeSerial as closeSerialApi,
-  getSerialStatus, writeSerial, safeListen,
+  getSerialStatus, writeSerial, safeListen, recordTelemetrySamples,
+  type TelemetryRecordInput,
 } from "./tauriApi";
 
 export type BindingResult = { found: boolean; valueRaw: string | null; numericValue: number | null; arrayValue?: number[] | null; displayValue?: string; valueType?: WatchVariable["value_type"]; status: "ok"|"missing"|"stale"|"error"|"no_data"; lastUpdateMs?: number | null; sourceName?: string; shape?: number[] };
@@ -81,6 +82,8 @@ export function useSerialHandlers(deps: {
 
   const streamHistoryRef = useRef<Record<string, StreamSamplePoint[]>>({});
   const streamLatestRef = useRef<Record<string, StreamVariable>>({});
+  const telemetryQueueRef = useRef<TelemetryRecordInput[]>([]);
+  const telemetryFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   async function refreshSerialPorts() {
     try { const ports = await listSerialPorts(); return ports; } catch (e) { setProfileMessage({ type: "error", text: String(e) }); return []; }
@@ -160,6 +163,39 @@ export function useSerialHandlers(deps: {
     }
   }
 
+  function flushTelemetryQueue() {
+    if (telemetryFlushTimerRef.current) {
+      clearTimeout(telemetryFlushTimerRef.current);
+      telemetryFlushTimerRef.current = null;
+    }
+    const batch = telemetryQueueRef.current.splice(0, 1024);
+    if (batch.length === 0) return;
+    void recordTelemetrySamples(batch).catch(() => {});
+    if (telemetryQueueRef.current.length > 0) scheduleTelemetryFlush();
+  }
+
+  function scheduleTelemetryFlush() {
+    if (telemetryQueueRef.current.length >= 512) {
+      flushTelemetryQueue();
+      return;
+    }
+    if (telemetryFlushTimerRef.current) return;
+    telemetryFlushTimerRef.current = setTimeout(flushTelemetryQueue, 250);
+  }
+
+  function enqueueStreamTelemetry(key: string, name: string, point: StreamSamplePoint) {
+    telemetryQueueRef.current.push({
+      source: "stream",
+      key,
+      label: key === name ? name : `${name} ${key}`,
+      value: point.value,
+      text: String(point.value),
+      raw: point.raw,
+      timestampMs: point.t,
+    });
+    scheduleTelemetryFlush();
+  }
+
   async function copySerialTerminal() {
     const text = copySerialTerminalText(serialTerminalLines);
     try { await navigator.clipboard.writeText(text); setProfileMessage({ type: "success", text: language === "zh" ? "已复制" : "Copied" }); } catch {}
@@ -231,6 +267,7 @@ export function useSerialHandlers(deps: {
       if (!streamHistoryRef.current[p.key]) streamHistoryRef.current[p.key] = [];
       streamHistoryRef.current[p.key].push(p.point);
       if (streamHistoryRef.current[p.key].length > maxStreamHistory) streamHistoryRef.current[p.key] = streamHistoryRef.current[p.key].slice(-maxStreamHistory);
+      enqueueStreamTelemetry(p.key, name, p.point);
     }
     if (!streamHzTimestampsRef.current[key]) streamHzTimestampsRef.current[key] = [];
     const tsArr = streamHzTimestampsRef.current[key];
@@ -306,6 +343,7 @@ export function useSerialHandlers(deps: {
         clearTimeout(serialUiFlushTimerRef.current);
         serialUiFlushTimerRef.current = null;
       }
+      flushTelemetryQueue();
     };
   }, []);
 

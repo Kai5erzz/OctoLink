@@ -68,7 +68,14 @@ State-changing operations require `"confirm": true` in the arguments. Without it
 | `target_step`, `target_next`, `target_finish` | **Yes** |
 | `target_reset_halt`, `target_reset_run` | **Yes** |
 | `serial_open`, `serial_close`, `serial_write`, `serial_clear_counters` | **Yes** |
-| `debug_get_session_state`, `debug_get_source_context`, `debug_open_source_location`, `debug_clear_session_timeline` | No |
+| `debug_get_session_state`, `debug_diagnose_session`, `debug_get_source_context`, `debug_open_source_location`, `debug_clear_session_timeline`, `debug_export_session_report`, `debug_get_session_timeline`, `debug_get_breakpoint_hits`, `debug_get_variable_history` | No |
+| `telemetry_get_history`, `telemetry_start_capture`, `telemetry_get_capture`, `telemetry_list_captures`, `telemetry_stop_capture` | No |
+| `debug_capture_fault_context` | No (read-only) |
+| `debug_write_and_verify` | **Yes** |
+| `debug_run_to_breakpoint` | **Yes** |
+| `debug_step_until` | **Yes** |
+| `debug_watch_expression_until_changed` | **Yes** |
+| `debug_recover_session` | **Yes** |
 
 Always inform the user what will happen before calling a confirm-required tool.
 
@@ -115,6 +122,103 @@ Response fields to check:
 | `warnings` | Non-fatal halt/resume problems |
 
 **If `readAttempted: false`:** Do NOT retry single-expression reads. The target could not be halted cleanly. Ask the user before attempting `target_reset_halt`.
+
+---
+
+## Telemetry History And Triggered Capture
+
+For tuning and real-time analysis, prefer cached telemetry datasets over repeated one-shot GDB reads.
+
+OctoLink records two telemetry sources in memory:
+
+- `gdb` - samples from OctoLink GDB watch variables while they are refreshing.
+- `stream` - samples decoded from serial stream variables.
+
+### Get recent history
+
+Use this when the user asks for "the last few seconds", "a dataset", "trend", "调参数据", or "实时性更好一点":
+
+```
+Tool: telemetry_get_history
+Args: {
+  "source": "stream",
+  "timeWindowMs": 5000,
+  "limitPerSeries": 1000
+}
+```
+
+For a specific watched GDB expression:
+
+```
+Tool: telemetry_get_history
+Args: {
+  "source": "gdb",
+  "key": "uwTick",
+  "timeWindowMs": 3000,
+  "limitPerSeries": 500
+}
+```
+
+Do not use this tool if the user expects a fresh target halt/read. It returns cached samples already observed by OctoLink.
+
+### Triggered capture
+
+Use triggered capture when the user or agent wants to record data only after a condition happens.
+
+Condition syntax is simple numeric comparison over `value` or `v`:
+
+- `value > 10`
+- `value <= 0.5`
+- `v == 1`
+- `v != 0`
+
+Start a capture:
+
+```
+Tool: telemetry_start_capture
+Args: {
+  "name": "motor step response",
+  "source": "stream",
+  "key": "motor_speed",
+  "startCondition": "value > 100",
+  "stopCondition": "value > 2000"
+}
+```
+
+Check progress:
+
+```
+Tool: telemetry_list_captures
+```
+
+Fetch one capture:
+
+```
+Tool: telemetry_get_capture
+Args: { "id": "cap-1" }
+```
+
+Manually stop:
+
+```
+Tool: telemetry_stop_capture
+Args: { "id": "cap-1", "reason": "userFinished" }
+```
+
+### Ask the user when trigger intent is unclear
+
+If the user says "等变量变化后开始采样" but does not specify all details, ask a concise question before creating the capture:
+
+- Which source: `gdb` watch or `stream`?
+- Which variable/key/expression?
+- What starts capture?
+- What stops capture: another threshold, time duration, or manual stop?
+
+Example phrasing:
+
+> 我可以帮你开一个触发采样。你希望监控哪个变量？达到什么条件开始，什么时候停止？
+
+Capture sessions observe incoming telemetry only. They do not automatically add a GDB watch, open the serial port, or start polling. If no samples arrive, ask the user to enable the relevant watch/stream first.
 
 ### Writing variables (destructive - requires confirm)
 
@@ -342,6 +446,72 @@ Args: { "confirm": true }
 
 ---
 
+## Advanced Debug Workflow Tools
+
+These tools provide higher-level agent-friendly workflows for common debug patterns.
+
+### Write and verify a variable
+
+```
+Tool: debug_write_and_verify
+Args: { "expression": "motorSpeed", "value": "2000", "confirm": true }
+```
+
+Response includes `haltedByTool` (true if this call halted a running target), `verified` (true if read-back matched), `readBackValue`, target state before/after, and raw MI responses. If verification fails, `nextSuggestion` is included.
+
+### Capture fault context
+
+```
+Tool: debug_capture_fault_context
+```
+
+Read-only. Captures GDB status, key registers (`$pc`, `$sp`, `$lr`, `$xpsr`, `$ipsr`), Cortex-M fault registers (`CFSR`, `HFSR`, `MMFAR`, `BFAR`, `DFSR` via memory), current frame, and backtrace. Best-effort — individual read failures are reported in `warnings` but do not abort the tool. Use this before recovery to understand why the target faulted.
+
+### Run to breakpoint
+
+```
+Tool: debug_run_to_breakpoint
+Args: { "location": "main.c:42", "temporary": true, "confirm": true }
+```
+
+Sets a breakpoint, continues execution, and waits for the target to stop. Returns `breakpointHit` (true if stopped at the breakpoint), `stoppedReason`, `breakpointId`, and elapsed time. If timeout, `nextSuggestion` recommends `target_interrupt` or `debug_get_session_state`.
+
+### Step until expression changes
+
+```
+Tool: debug_step_until
+Args: { "expression": "state", "stepMode": "over", "maxSteps": 50, "confirm": true }
+```
+
+Repeatedly steps over and evaluates `state` after each step. Stops when the value changes. Returns `steps` taken, `initialValue`, `finalValue`, per-step `samples`, and `stoppedReason` (`expressionChanged`, `conditionTrue`, `maxStepsReached`, `stepTimeout`, etc.).
+
+With a condition:
+
+```
+Tool: debug_step_until
+Args: { "expression": "counter", "condition": "counter > 100", "stepMode": "into", "confirm": true }
+```
+
+### Watch expression until changed
+
+```
+Tool: debug_watch_expression_until_changed
+Args: { "expression": "sensorValue", "intervalMs": 50, "timeoutMs": 5000, "haltIfRunning": true, "confirm": true }
+```
+
+Polls `sensorValue` every 50ms until it changes or 5s timeout. If `haltIfRunning` true and target is running, interrupts first. Returns `initialValue`, `finalValue`, `changed` flag, and `samples` array.
+
+### Recover session
+
+```
+Tool: debug_recover_session
+Args: { "confirm": true }
+```
+
+Agent-facing alias for `gdb_recover_session`. Restarts GDB with the last OctoLink config and reconnects to OpenOCD. Returns `success`, `gdbRestarted`, `reconnected`, status before/after, and step-by-step log.
+
+---
+
 ## Agent Debug Inspector
 
 OctoLink includes a separate **Agent Debug Inspector** window that provides a real-time view of the debug session: target state, breakpoints, watched variables, source code with current-line highlight, and an agent timeline showing every MCP tool call.
@@ -360,7 +530,14 @@ OctoLink includes a separate **Agent Debug Inspector** window that provides a re
 | **Breakpoints** | All breakpoints with ID, type, enabled/disabled, location, condition, hit count |
 | **Variables** | Watched variable expressions, last read values, errors |
 | **Source Code** | Read-only source viewer with line numbers, current-line highlight, breakpoint markers, and search |
+| **Call Stack / Registers** | Raw GDB/MI stack and register views for quick IDE-style inspection |
+| **Locals** | Stack variables via `-stack-list-variables --simple-values` with Refresh button; target must be halted |
+| **Disassembly** | Mixed source+asm around the current location via `-data-disassemble`; requires a stopped target with a known file:line |
+| **Debug Console** | Lightweight command panel for read-oriented GDB/MI queries or expression evaluation |
+| **Session Report** | Markdown report covering target state, breakpoints, watched variables, and recent timeline |
 | **Agent Timeline** | Chronological log of every MCP tool call, target event, and breakpoint hit with success/fail indicators |
+
+The **Debug Console** is for quick inspection, not session setup. It accepts GDB/MI commands that start with `-` and plain expressions for evaluation. It blocks session-destructive commands (`-gdb-exit`, `-exec-run`, `-exec-start`, `-exec-arguments`, `-gdb-set`). Use dedicated OctoLink controls or MCP tools for continue, step, reset, breakpoints, and recovery.
 
 ### Inspector Does NOT Affect the Main Window
 
@@ -372,14 +549,26 @@ The Inspector resolves source file paths relative to a **source root** directory
 
 ### Debug Inspector MCP Tools
 
-Four high-level MCP tools are available for agent-driven debugging with the Inspector:
+High-level MCP tools for agent-driven debugging with the Inspector:
 
 | Tool | Confirm | Description |
 |------|:-------:|-------------|
 | `debug_get_session_state` | No | Returns a snapshot of the Inspector state: target status, breakpoints, recent variables, timeline summary (last 20 events), current source location, and **recommendations** for next action. |
+| `debug_diagnose_session` | No | Recommended first call in an active debug session. Returns target summary, recommendations, recent errors, timeline, breakpoint hits, and variable-change summary. |
 | `debug_get_source_context` | No | Returns a source code snippet around a given file:line. If file/line are omitted, uses the Inspector's current execution position. Supports `contextLines` (default 20, max 100) and `sourceRoot` for path resolution. |
 | `debug_open_source_location` | No | Sets the Inspector's current source location (file + line). The Inspector window will jump to this position on next refresh. Records a timeline event. |
 | `debug_clear_session_timeline` | No | Clears the Inspector timeline log. Does not affect breakpoints or variable cache. |
+| `debug_export_session_report` | No | Exports the current Inspector session as Markdown for debug review, handoff, or issue reports. |
+| `debug_get_session_timeline` | No | Returns timeline events with optional filters (`limit`, `eventType`, `toolName`, `success`) for MCP calls, target actions, failures, and breakpoint hits. |
+| `debug_get_breakpoint_hits` | No | Returns breakpoint-hit timeline events plus current breakpoint hit counts. |
+| `debug_get_variable_history` | No | Returns recent Inspector variable samples for trend review. Supports optional `expression` filter and `limit`. |
+| `debug_capture_fault_context` | No | Read-only fault snapshot: GDB status, registers, Cortex-M fault registers, frame, backtrace. Best-effort. |
+| `debug_write_and_verify` | **Yes** | Write with auto halt, read-back verify, structured response. |
+| `debug_run_to_breakpoint` | **Yes** | Set breakpoint, continue, wait for hit. Returns hit status and stopped reason. |
+| `debug_step_until` | **Yes** | Step until expression changes or condition is true. Returns per-step samples. |
+| `debug_watch_expression_until_changed` | **Yes** | Poll expression until value changes. Optional halt-if-running. |
+| `debug_collect_variable_dataset` | **Yes** | Collect a short multi-expression GDB dataset. Halts target by default; use telemetry tools for live-running data. |
+| `debug_recover_session` | **Yes** | Agent-facing GDB session recovery (alias for `gdb_recover_session`). |
 
 ### Recommended Agent Debug Flow
 
@@ -387,6 +576,7 @@ When debugging with the Inspector, follow this sequence:
 
 ```
 # 1. Get overall session state
+Tool: debug_diagnose_session
 Tool: debug_get_session_state
 
 # 2. Set breakpoints or control execution
@@ -406,13 +596,23 @@ Tool: debug_open_source_location
 Args: { "file": "drivers/sensor.c", "line": 128 }
 
 # 6. Summarize findings and continue or resume
+Tool: debug_get_breakpoint_hits
+Tool: debug_get_session_timeline
+Tool: debug_get_variable_history
+Tool: debug_export_session_report
 Tool: target_continue        (confirm: true)
 ```
 
 **Key points:**
 - `debug_get_session_state` is the recommended first call — it gives you target state, breakpoints, recent timeline, and **recommendations** in one shot.
 - To read variables at runtime, the target must be halted. Use `target_interrupt` or let a breakpoint hit first. If the target is running, `gdb_read_expressions_safe` will auto-halt for you.
+- OctoLink guards synchronous GDB/MI reads while the target is running, but breakpoint commands are allowed during execution. If a read reports that the target is running, do not retry it in a loop; pause first, wait for a breakpoint, or use telemetry history.
+- `target_interrupt` behaves like an IDE pause button: it sends GDB/MI `exec-interrupt` first and waits for a fresh stop event. If it cannot confirm a stop, assume the remote GDB session may be wedged and use `gdb_recover_session` instead of repeatedly interrupting.
 - `debug_get_source_context` uses the same path resolution as the Inspector's source root setting.
+- For automated workflows, use `debug_run_to_breakpoint` (set + continue + wait in one call) and `debug_step_until` (step until condition) instead of manual multi-step sequences.
+- For tuning datasets, prefer `telemetry_get_history` / `telemetry_start_capture` while the MCU is running. Use `debug_collect_variable_dataset` only when it is acceptable to halt the target for a bounded GDB sample window.
+- After a fault, call `debug_capture_fault_context` to snapshot registers and fault status before recovery.
+- Use `debug_recover_session` when GDB becomes unresponsive — it restarts GDB and reconnects to OpenOCD.
 - `debug_open_source_location` only changes the Inspector's view — it does not affect target execution.
 
 ---

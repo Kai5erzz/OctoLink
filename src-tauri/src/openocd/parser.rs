@@ -24,13 +24,20 @@ pub fn parse_openocd_line(
 
     // Server ready
     if lower.contains("listening on port 3333") || lower.contains("starting gdb server on 3333") {
-        if let Ok(mut r) = gdb.lock() { *r = true; }
+        if let Ok(mut r) = gdb.lock() {
+            *r = true;
+        }
     }
-    if lower.contains("listening on port 4444") || lower.contains("starting telnet server on 4444") {
-        if let Ok(mut r) = tel.lock() { *r = true; }
+    if lower.contains("listening on port 4444") || lower.contains("starting telnet server on 4444")
+    {
+        if let Ok(mut r) = tel.lock() {
+            *r = true;
+        }
     }
     if lower.contains("listening on port 6666") || lower.contains("starting tcl server on 6666") {
-        if let Ok(mut r) = tcl.lock() { *r = true; }
+        if let Ok(mut r) = tcl.lock() {
+            *r = true;
+        }
     }
 
     // Target ready
@@ -40,8 +47,12 @@ pub fn parse_openocd_line(
         || lower.contains("examination succeed")
         || lower.contains("swd dpidr")
     {
-        if let Ok(mut r) = tgt.lock() { *r = true; }
-        if let Ok(mut i) = ti.lock() { *i = Some(line.trim().to_string()); }
+        if let Ok(mut r) = tgt.lock() {
+            *r = true;
+        }
+        if let Ok(mut i) = ti.lock() {
+            *i = Some(line.trim().to_string());
+        }
     }
 
     // Target errors
@@ -52,10 +63,16 @@ pub fn parse_openocd_line(
         || lower.contains("target examination failed")
         || lower.contains("protocol error with rcmd")
     {
-        if let Ok(mut r) = tgt.lock() { *r = false; }
-        if let Ok(mut e) = le.lock() { *e = Some(line.trim().to_string()); }
+        if let Ok(mut r) = tgt.lock() {
+            *r = false;
+        }
+        if let Ok(mut e) = le.lock() {
+            *e = Some(line.trim().to_string());
+        }
     }
     if lower.starts_with("error:") {
-        if let Ok(mut e) = le.lock() { *e = Some(line.trim().to_string()); }
+        if let Ok(mut e) = le.lock() {
+            *e = Some(line.trim().to_string());
+        }
     }
 }

@@ -11,6 +11,10 @@ type PetMood =
   | "writing"
   | "receiving"
   | "mcp"
+  | "stepping"
+  | "resetting"
+  | "reading"
+  | "serial"
   | "dragging";
 
 interface PetStatusEvent {
@@ -34,6 +38,10 @@ const MOOD_LABEL: Record<PetMood, string> = {
   writing: "writing variable",
   receiving: "receiving data",
   mcp: "agent linked",
+  stepping: "step over",
+  resetting: "reset target",
+  reading: "reading memory",
+  serial: "serial traffic",
   dragging: "following cursor",
 };
 
@@ -42,19 +50,42 @@ const clamp = (value: number, min: number, max: number) => Math.max(min, Math.mi
 function moodFromLog(line: string): PetStatusEvent | null {
   const lower = line.toLowerCase();
   if (lower.includes("breakpoint") || lower.includes("reason=\"breakpoint-hit\"")) {
-    return { mood: "breakpoint", ttlMs: 2800 };
+    if (lower.includes("delete")) return { mood: "debugging", label: "delete breakpoint", ttlMs: 2400 };
+    if (lower.includes("insert") || lower.includes("set breakpoint")) return { mood: "debugging", label: "set breakpoint", ttlMs: 2400 };
+    return { mood: "breakpoint", label: "breakpoint hit", ttlMs: 3200 };
   }
   if (lower.includes("error") || lower.includes("^error")) {
     return { mood: "error", ttlMs: 3600 };
   }
+  if (lower.includes("exec-next") || lower.includes("step over")) {
+    return { mood: "stepping", label: "step over", ttlMs: 2200 };
+  }
+  if (lower.includes("exec-step") || lower.includes("step into")) {
+    return { mood: "stepping", label: "step into", ttlMs: 2200 };
+  }
+  if (lower.includes("exec-finish") || lower.includes("step out")) {
+    return { mood: "stepping", label: "step out", ttlMs: 2200 };
+  }
+  if (lower.includes("reset halt")) {
+    return { mood: "resetting", label: "reset halt", ttlMs: 2800 };
+  }
+  if (lower.includes("reset run")) {
+    return { mood: "resetting", label: "reset run", ttlMs: 2600 };
+  }
+  if (lower.includes("exec-interrupt") || lower.includes("ctrl-c")) {
+    return { mood: "debugging", label: "pause target", ttlMs: 2400 };
+  }
   if (lower.includes("*running") || lower.includes("^running")) {
-    return { mood: "debugging" };
+    return { mood: "debugging", label: "target running" };
   }
   if (lower.includes("*stopped") || lower.includes("stopped")) {
     return { mood: "debugging", label: "target stopped" };
   }
   if (lower.includes("data-evaluate") || lower.includes("var-update")) {
-    return { mood: "receiving", ttlMs: 1800 };
+    return { mood: "reading", label: "read variable", ttlMs: 1800 };
+  }
+  if (lower.includes("serial")) {
+    return { mood: "serial", label: "serial traffic", ttlMs: 1800 };
   }
   if (lower.includes("gdb") || lower.includes("mcp")) {
     return { mood: "mcp" };
@@ -297,6 +328,9 @@ export function OctoPetApp() {
             <span className="pet-prop prop-alert">!</span>
             <span className="pet-prop prop-sweat" />
             <span className="pet-prop prop-antenna"><span /><span /></span>
+            <span className="pet-prop prop-wrench" />
+            <span className="pet-prop prop-flag" />
+            <span className="pet-prop prop-chip"><span /><span /></span>
           </span>
           <span className="octopet-tentacle tentacle-left" />
           <span className="octopet-tentacle tentacle-mid-left" />

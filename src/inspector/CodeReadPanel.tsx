@@ -219,10 +219,12 @@ export function CodeReadPanel({
     };
   }, [effectiveFile, sourceRoot, fetchSource]);
 
-  // Parse content into lines
-  const lines: string[] = sourceResult?.content != null
-    ? sourceResult.content.split("\n")
-    : [];
+  // Parse content into lines. Keep a stable reference so search effects do not
+  // rerun on every render while stepping through large source files.
+  const lines: string[] = useMemo(
+    () => (sourceResult?.content != null ? sourceResult.content.split("\n") : []),
+    [sourceResult?.content]
+  );
 
   // ── Global Ctrl+F handler ────────────────────────────────────────────
   useEffect(() => {
@@ -267,7 +269,7 @@ export function CodeReadPanel({
         const containerRect = container.getBoundingClientRect();
         const elRect = rowEl.getBoundingClientRect();
         const offset = elRect.top - containerRect.top + container.scrollTop - containerRect.height / 3;
-        container.scrollTo({ top: Math.max(0, offset), behavior: "smooth" });
+        container.scrollTo({ top: Math.max(0, offset), behavior: "auto" });
       }
     }
   }, [searchMatchIdx, searchMatchLines]);
@@ -293,7 +295,7 @@ export function CodeReadPanel({
       const containerRect = container.getBoundingClientRect();
       const elRect = el.getBoundingClientRect();
       const offset = elRect.top - containerRect.top + container.scrollTop - containerRect.height / 3;
-      container.scrollTo({ top: Math.max(0, offset), behavior: "smooth" });
+      container.scrollTo({ top: Math.max(0, offset), behavior: "auto" });
       return;
     }
 
@@ -305,7 +307,7 @@ export function CodeReadPanel({
     const isBelow = elRect.bottom > containerRect.bottom;
     if (isAbove || isBelow) {
       // Line is out of viewport — scroll minimally (nearest edge)
-      el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      el.scrollIntoView({ block: "nearest", behavior: "auto" });
     }
     // If already visible, don't scroll at all
   }, [effectiveLine, effectiveFile, sourceResult]);
@@ -341,6 +343,16 @@ export function CodeReadPanel({
     searchMatchLines.length > 0 && searchMatchIdx >= 0
       ? searchMatchLines[searchMatchIdx]
       : null;
+  const focusLine = currentMatchLine ?? effectiveLine ?? 1;
+  const shouldWindowLines = lines.length > 900;
+  const windowRadius = 260;
+  const displayStart = shouldWindowLines
+    ? Math.max(1, Math.min(lines.length, focusLine) - windowRadius)
+    : 1;
+  const displayEnd = shouldWindowLines
+    ? Math.min(lines.length, Math.max(1, focusLine) + windowRadius)
+    : lines.length;
+  const visibleLines = lines.slice(displayStart - 1, displayEnd);
 
   const hasSource = effectiveFile != null;
   const fileExists = sourceResult?.exists === true;
@@ -511,8 +523,13 @@ export function CodeReadPanel({
           </div>
         ) : (
           <div className={`inspector-code-content${softWrap ? " soft-wrap" : ""}`}>
-            {lines.map((line, idx) => {
-              const lineNum = idx + 1;
+            {shouldWindowLines && displayStart > 1 && (
+              <div className="inspector-code-window-note">
+                Lines 1-{displayStart - 1} hidden while focusing current debug context
+              </div>
+            )}
+            {visibleLines.map((line, idx) => {
+              const lineNum = displayStart + idx;
               const isCurrentLine = lineNum === effectiveLine;
               const isPreviousLine = !isCurrentLine && lineNum === prevLineRef.current;
               const isBreakpoint = breakpointLines.has(lineNum);
@@ -558,6 +575,11 @@ export function CodeReadPanel({
                 </div>
               );
             })}
+            {shouldWindowLines && displayEnd < lines.length && (
+              <div className="inspector-code-window-note">
+                Lines {displayEnd + 1}-{lines.length} hidden while focusing current debug context
+              </div>
+            )}
           </div>
         )}
       </div>
