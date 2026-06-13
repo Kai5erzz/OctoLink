@@ -307,6 +307,41 @@ pub fn write_gdb_variable(
     let console_cmd = format!("set var {} = {}", expression, value);
     let escaped = escape_mi_string(&console_cmd);
     let command_body = format!("-interpreter-exec console \"{}\"", escaped);
+    let target_state = state
+        .target_state
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| "unknown".to_string());
+
+    if target_state == "running" {
+        match send_gdb_mi_command_no_wait(&command_body, &state, Some(&app), true) {
+            Ok(()) => {
+                return Ok(WriteGdbVariableResult {
+                    expression,
+                    requested_value: value,
+                    success: true,
+                    verified: false,
+                    read_back_value: None,
+                    write_raw_response: "set var sent asynchronously while target is running"
+                        .to_string(),
+                    read_raw_response: String::new(),
+                    error: None,
+                });
+            }
+            Err(e) => {
+                return Ok(WriteGdbVariableResult {
+                    expression,
+                    requested_value: value,
+                    success: false,
+                    verified: false,
+                    read_back_value: None,
+                    write_raw_response: String::new(),
+                    read_raw_response: String::new(),
+                    error: Some(e),
+                });
+            }
+        }
+    }
 
     let write_result = send_gdb_mi_command_wait(&command_body, timeout, &state, Some(&app), true);
     match write_result {

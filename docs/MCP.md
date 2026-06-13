@@ -136,9 +136,9 @@ These tools read OctoLink's cached telemetry stream instead of repeatedly touchi
 
 | Tool | Description | Required params |
 |------|-------------|-----------------|
-| `telemetry_get_history` | Returns recent cached datasets by `source`, `key`, `sinceMs`, or `timeWindowMs`. Use this to fetch many samples in one MCP call. | - |
-| `telemetry_start_capture` | Creates a capture session that starts/stops when incoming samples satisfy trigger expressions. | - |
-| `telemetry_get_capture` | Returns one capture session and its recorded samples. | `id` |
+| `telemetry_get_history` | Returns recent cached datasets by `source`, `key`, `sinceMs`, or `timeWindowMs`. Each series includes `summary` stats (`lastValue`, `min`, `max`, `mean`, `delta`, `sampleRateHz`, `ageMs`). Use this to fetch many samples in one MCP call. | - |
+| `telemetry_start_capture` | Creates a capture session that starts/stops when incoming samples satisfy trigger expressions. Supports `maxDurationMs` as a safety stop after recording starts. | - |
+| `telemetry_get_capture` | Returns one capture session, recorded samples, and summary stats. Pass `includeSamples:false` for compact stats-only output. | `id` |
 | `telemetry_list_captures` | Lists capture sessions and their status (`waiting`, `recording`, `stopped`). | - |
 | `telemetry_stop_capture` | Manually stops a capture and returns the final dataset. | `id` |
 
@@ -160,9 +160,13 @@ Example: get the last 5 seconds of stream data:
 {
   "source": "stream",
   "timeWindowMs": 5000,
-  "limitPerSeries": 1000
+  "limitPerSeries": 1000,
+  "maxSeries": 32,
+  "includeSamples": false
 }
 ```
+
+Use `includeSamples:false` for quick agent decisions. Use raw samples only for plots, fitting, or exporting a dataset.
 
 Example: capture GDB watch samples for `uwTick` after a threshold:
 
@@ -172,11 +176,12 @@ Example: capture GDB watch samples for `uwTick` after a threshold:
   "source": "gdb",
   "key": "uwTick",
   "startCondition": "value > 1000",
-  "stopCondition": "value > 5000"
+  "stopCondition": "value > 5000",
+  "maxDurationMs": 10000
 }
 ```
 
-If the threshold, variable, or stop rule is unclear, agents should ask the user before calling `telemetry_start_capture`. Capture sessions observe incoming telemetry; they do not automatically add UI watches, start serial ports, or poll GDB by themselves.
+If the threshold, variable, or stop rule is unclear, agents should ask the user before calling `telemetry_start_capture`. Capture sessions observe incoming telemetry; they do not automatically add UI watches, start serial ports, or poll GDB by themselves. For live tuning while the target is running, prefer telemetry tools over repeated synchronous GDB reads to avoid GDB timeout cascades.
 
 ### Agent Debug Inspector Window
 
@@ -267,7 +272,7 @@ Use `resumeAfterRead:false` when the user wants the target to stay halted for fo
 
 ### Writing Variables
 
-`write_gdb_variable` now refuses to write while `target_state` is `running`. Halt the target first with `target_interrupt` or `target_reset_halt` before writing. This avoids long GDB timeouts and makes write/verify results more trustworthy.
+`write_gdb_variable` supports two modes. When the target is stopped, OctoLink writes and reads back for verification. When `target_state` is `running`, OctoLink sends `set var` asynchronously and returns `verified:false`; verify the effect through `telemetry_get_history` or a related stream/GDB watch instead of forcing an immediate halt.
 
 ### GDB Health And Recovery
 

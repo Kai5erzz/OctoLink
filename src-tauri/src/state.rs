@@ -319,6 +319,7 @@ pub struct TelemetryCaptureSession {
     pub key: Option<String>,
     pub start_condition: Option<String>,
     pub stop_condition: Option<String>,
+    pub max_duration_ms: Option<u64>,
     pub status: String,
     pub created_at_ms: u128,
     pub started_at_ms: Option<u128>,
@@ -439,6 +440,18 @@ impl TelemetryHistoryState {
                         capture.status = "stopped".to_string();
                         capture.stopped_at_ms = Some(sample.timestamp_ms);
                         capture.stop_reason = Some("stopCondition".to_string());
+                    } else if capture
+                        .max_duration_ms
+                        .zip(capture.started_at_ms)
+                        .map(|(max_duration_ms, started_at_ms)| {
+                            sample.timestamp_ms.saturating_sub(started_at_ms)
+                                >= max_duration_ms as u128
+                        })
+                        .unwrap_or(false)
+                    {
+                        capture.status = "stopped".to_string();
+                        capture.stopped_at_ms = Some(sample.timestamp_ms);
+                        capture.stop_reason = Some("maxDurationMs".to_string());
                     }
                 }
             }
@@ -496,6 +509,7 @@ impl TelemetryHistoryState {
         key: Option<String>,
         start_condition: Option<String>,
         stop_condition: Option<String>,
+        max_duration_ms: Option<u64>,
     ) -> TelemetryCaptureSession {
         let id = {
             let mut next = self
@@ -513,6 +527,7 @@ impl TelemetryHistoryState {
             key,
             start_condition,
             stop_condition,
+            max_duration_ms,
             status: "waiting".to_string(),
             created_at_ms: crate::utils::time::timestamp_ms(),
             started_at_ms: None,
@@ -735,6 +750,7 @@ mod tests {
             Some("motor".to_string()),
             Some("value >= 10".to_string()),
             Some("value >= 20".to_string()),
+            None,
         );
 
         state.record_samples(vec![sample("stream", "motor", 100, 5.0)]);
@@ -751,5 +767,32 @@ mod tests {
         assert_eq!(capture.stopped_at_ms, Some(300));
         assert_eq!(capture.sample_count, 2);
         assert_eq!(capture.stop_reason.as_deref(), Some("stopCondition"));
+    }
+
+    #[test]
+    fn telemetry_capture_stops_on_max_duration() {
+        let state = init_telemetry_history_state();
+        let capture = state.start_capture(
+            Some("duration".to_string()),
+            Some("stream".to_string()),
+            Some("motor".to_string()),
+            None,
+            None,
+            Some(100),
+        );
+
+        state.record_samples(vec![
+            sample("stream", "motor", 100, 1.0),
+            sample("stream", "motor", 150, 2.0),
+            sample("stream", "motor", 201, 3.0),
+            sample("stream", "motor", 250, 4.0),
+        ]);
+
+        let capture = state.get_capture(&capture.id).unwrap();
+        assert_eq!(capture.status, "stopped");
+        assert_eq!(capture.started_at_ms, Some(100));
+        assert_eq!(capture.stopped_at_ms, Some(201));
+        assert_eq!(capture.sample_count, 3);
+        assert_eq!(capture.stop_reason.as_deref(), Some("maxDurationMs"));
     }
 }

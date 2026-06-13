@@ -675,7 +675,7 @@ export function InspectorApp() {
       setState((prev) => upsertInspectorVariable(prev, {
         expression,
         value: result.verified ? result.readBackValue ?? null : null,
-        error: result.verified ? null : result.error ?? "write verify failed",
+        error: result.success ? null : result.error ?? "write failed",
         lastUpdateMs: Date.now(),
       }));
       return result;
@@ -1047,7 +1047,6 @@ export function InspectorApp() {
               <BreakpointPanel
                 t={t}
                 breakpoints={state.breakpoints}
-                onDeleteBreakpoint={handleDeleteBreakpoint}
               />
             )}
             {leftTab === "variables" && (
@@ -1097,7 +1096,6 @@ export function InspectorApp() {
             sourceRoot={sourceRoot}
             breakpoints={state.breakpoints}
             selectedLocation={selectedSourceLocation}
-            onToggleBreakpoint={handleToggleBreakpoint}
           />
         </div>
 

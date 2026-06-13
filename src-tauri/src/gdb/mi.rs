@@ -23,6 +23,7 @@ fn command_allowed_while_running(command_body: &str) -> bool {
         || cmd.starts_with("gdb-version")
         || cmd.starts_with("-gdb-exit")
         || cmd.starts_with("gdb-exit")
+        || cmd.contains("set var ")
         || cmd.contains("monitor reset halt")
         || cmd.contains("monitor reset run")
 }

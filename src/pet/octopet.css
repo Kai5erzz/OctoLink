@@ -560,17 +560,43 @@
   animation: octopet-write 500ms steps(3, end) infinite;
 }
 
+.octopet.mood-writing .tentacle-right {
+  animation: octopet-tentacle-write 500ms steps(3, end) infinite;
+}
+
 .octopet.mood-receiving {
   --state: #06b6d4;
 }
 
-.octopet.mood-receiving .prop-book {
+.octopet.mood-receiving .prop-book,
+.octopet.mood-receiving .prop-pencil {
   display: block;
+}
+
+.octopet.mood-receiving .prop-book {
   animation: octopet-read 1.1s steps(2, end) infinite;
+}
+
+.octopet.mood-receiving .prop-book span {
+  animation: octopet-page-turn 700ms steps(3, end) infinite;
+}
+
+.octopet.mood-receiving .prop-pencil {
+  left: 88px;
+  top: 91px;
+  animation: octopet-jot 700ms steps(3, end) infinite;
 }
 
 .octopet.mood-receiving .octopet-eye {
   transform: translate(calc(var(--look-x) * 1px), 3px);
+}
+
+.octopet.mood-receiving .tentacle-left {
+  animation: octopet-tentacle-page-left 700ms steps(3, end) infinite;
+}
+
+.octopet.mood-receiving .tentacle-right {
+  animation: octopet-tentacle-page-right 700ms steps(3, end) infinite;
 }
 
 .octopet.mood-mcp {
@@ -618,9 +644,17 @@
   --state: #0ea5e9;
 }
 
-.octopet.mood-serial .prop-antenna {
+.octopet.mood-serial .prop-book {
   display: block;
-  animation: octopet-speed-lines 420ms steps(2, end) infinite;
+  animation: octopet-read 1.1s steps(2, end) infinite;
+}
+
+.octopet.mood-wandering .tentacle-right {
+  animation: octopet-idle-scratch 4.8s steps(7, end) infinite;
+}
+
+.octopet.mood-wandering .tentacle-left {
+  animation: octopet-idle-wave 5.6s steps(7, end) infinite;
 }
 
 .octopet.mood-dragging {
@@ -750,9 +784,20 @@
   50% { transform: translate(-5px, 4px) rotate(-24deg); }
 }
 
+@keyframes octopet-jot {
+  0%, 100% { transform: translate(0, 0) rotate(-15deg); }
+  33% { transform: translate(-4px, 3px) rotate(-21deg); }
+  66% { transform: translate(3px, 5px) rotate(-10deg); }
+}
+
 @keyframes octopet-read {
   0%, 100% { transform: translateY(0); }
   50% { transform: translateY(2px); }
+}
+
+@keyframes octopet-page-turn {
+  0%, 100% { transform: translateX(0) scaleX(1); opacity: .85; }
+  50% { transform: translateX(5px) scaleX(.65); opacity: 1; }
 }
 
 @keyframes octopet-cap-bob {
@@ -784,4 +829,91 @@
 @keyframes octopet-chip-pulse {
   0%, 100% { filter: brightness(1); transform: translateY(0); }
   50% { filter: brightness(1.45); transform: translateY(-2px); }
+}
+
+@keyframes octopet-tentacle-write {
+  0%, 100% {
+    transform:
+      translateX(var(--sway))
+      translateY(var(--drop))
+      rotate(calc(var(--curl) + 4deg));
+  }
+  50% {
+    transform:
+      translateX(calc(var(--sway) - 4px))
+      translateY(calc(var(--drop) + 5px))
+      rotate(calc(var(--curl) - 7deg));
+  }
+}
+
+@keyframes octopet-tentacle-page-left {
+  0%, 100% {
+    transform:
+      translateX(calc(var(--sway) - 1px))
+      translateY(var(--drop))
+      rotate(calc(var(--curl) - 3deg));
+  }
+  50% {
+    transform:
+      translateX(calc(var(--sway) + 5px))
+      translateY(calc(var(--drop) + 2px))
+      rotate(calc(var(--curl) + 7deg));
+  }
+}
+
+@keyframes octopet-tentacle-page-right {
+  0%, 100% {
+    transform:
+      translateX(calc(var(--sway) + 1px))
+      translateY(var(--drop))
+      rotate(calc(var(--curl) + 3deg));
+  }
+  50% {
+    transform:
+      translateX(calc(var(--sway) - 5px))
+      translateY(calc(var(--drop) + 2px))
+      rotate(calc(var(--curl) - 7deg));
+  }
+}
+
+@keyframes octopet-idle-scratch {
+  0%, 70%, 100% {
+    transform:
+      translateX(var(--sway))
+      translateY(var(--drop))
+      rotate(calc(var(--curl) + 3deg));
+  }
+  78%, 90% {
+    transform:
+      translateX(calc(var(--sway) - 9px))
+      translateY(calc(var(--drop) - 26px))
+      rotate(calc(var(--curl) - 28deg));
+  }
+  84%, 96% {
+    transform:
+      translateX(calc(var(--sway) - 6px))
+      translateY(calc(var(--drop) - 22px))
+      rotate(calc(var(--curl) - 18deg));
+  }
+}
+
+@keyframes octopet-idle-wave {
+  0%, 76%, 100% {
+    transform:
+      translateX(var(--sway))
+      translateY(var(--drop))
+      rotate(calc(var(--curl) - 3deg));
+  }
+  84% {
+    transform:
+      translateX(calc(var(--sway) + 7px))
+      translateY(calc(var(--drop) - 7px))
+      rotate(calc(var(--curl) + 12deg));
+  }
+  92% {
+    transform:
+      translateX(calc(var(--sway) + 2px))
+      translateY(calc(var(--drop) - 4px))
+      rotate(calc(var(--curl) - 10deg));
+  }
 }

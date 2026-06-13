@@ -19,7 +19,8 @@ use crate::gdb::target::{
 use crate::serial::port::make_serial_status;
 use crate::state::{
     DebugInspectorState, DebugInspectorStateSnapshot, GdbProcessState, OfflineSymbolIndexerState,
-    OpenOcdProcessState, SerialPortState, TelemetryHistoryState,
+    OpenOcdProcessState, SerialPortState, TelemetryCaptureSession, TelemetryHistoryState,
+    TelemetrySample, TelemetrySeriesSnapshot,
 };
 use crate::types::{
     EvaluateExpressionResult, GdbCommandResult, GdbConfig, GdbReadSafeResult,
@@ -142,6 +143,125 @@ fn gdb_value_truthy(value: Option<&str>) -> bool {
         return v != 0.0;
     }
     true
+}
+
+fn telemetry_sample_stats(samples: &[TelemetrySample], generated_at_ms: u128) -> Value {
+    let count = samples.len();
+    let first_timestamp_ms = samples.first().map(|sample| sample.timestamp_ms);
+    let last_timestamp_ms = samples.last().map(|sample| sample.timestamp_ms);
+    let duration_ms = first_timestamp_ms
+        .zip(last_timestamp_ms)
+        .map(|(first, last)| last.saturating_sub(first));
+    let age_ms = last_timestamp_ms.map(|last| generated_at_ms.saturating_sub(last));
+    let mut numeric_count = 0usize;
+    let mut min_value: Option<f64> = None;
+    let mut max_value: Option<f64> = None;
+    let mut sum = 0.0f64;
+    let mut first_value: Option<f64> = None;
+    let mut last_value: Option<f64> = None;
+    for value in samples.iter().filter_map(|sample| sample.value) {
+        if !value.is_finite() {
+            continue;
+        }
+        numeric_count += 1;
+        if first_value.is_none() {
+            first_value = Some(value);
+        }
+        last_value = Some(value);
+        min_value = Some(min_value.map(|current| current.min(value)).unwrap_or(value));
+        max_value = Some(max_value.map(|current| current.max(value)).unwrap_or(value));
+        sum += value;
+    }
+    let sample_rate_hz = duration_ms.and_then(|duration| {
+        if duration > 0 && count > 1 {
+            Some(((count - 1) as f64) * 1000.0 / duration as f64)
+        } else {
+            None
+        }
+    });
+    let latest = samples.last();
+    json!({
+        "count": count,
+        "numericCount": numeric_count,
+        "textCount": samples.iter().filter(|sample| sample.text.is_some()).count(),
+        "firstTimestampMs": first_timestamp_ms,
+        "lastTimestampMs": last_timestamp_ms,
+        "durationMs": duration_ms,
+        "ageMs": age_ms,
+        "sampleRateHz": sample_rate_hz,
+        "firstValue": first_value,
+        "lastValue": last_value,
+        "min": min_value,
+        "max": max_value,
+        "mean": if numeric_count > 0 { Some(sum / numeric_count as f64) } else { None },
+        "delta": first_value.zip(last_value).map(|(first, last)| last - first),
+        "latestText": latest.and_then(|sample| sample.text.clone()),
+        "latestRaw": latest.and_then(|sample| sample.raw.clone()),
+    })
+}
+
+fn telemetry_series_response(
+    series: Vec<TelemetrySeriesSnapshot>,
+    generated_at_ms: u128,
+    include_samples: bool,
+) -> Vec<Value> {
+    series
+        .into_iter()
+        .map(|snapshot| {
+            let summary = telemetry_sample_stats(&snapshot.samples, generated_at_ms);
+            if include_samples {
+                json!({
+                    "source": snapshot.source,
+                    "key": snapshot.key,
+                    "label": snapshot.label,
+                    "count": snapshot.count,
+                    "summary": summary,
+                    "samples": snapshot.samples,
+                })
+            } else {
+                json!({
+                    "source": snapshot.source,
+                    "key": snapshot.key,
+                    "label": snapshot.label,
+                    "count": snapshot.count,
+                    "summary": summary,
+                })
+            }
+        })
+        .collect()
+}
+
+fn telemetry_capture_response(
+    capture: TelemetryCaptureSession,
+    generated_at_ms: u128,
+    include_samples: bool,
+) -> Value {
+    let summary = telemetry_sample_stats(&capture.samples, generated_at_ms);
+    if include_samples {
+        json!({
+            "capture": capture,
+            "summary": summary,
+        })
+    } else {
+        json!({
+            "capture": {
+                "id": capture.id,
+                "name": capture.name,
+                "source": capture.source,
+                "key": capture.key,
+                "startCondition": capture.start_condition,
+                "stopCondition": capture.stop_condition,
+                "maxDurationMs": capture.max_duration_ms,
+                "status": capture.status,
+                "createdAtMs": capture.created_at_ms,
+                "startedAtMs": capture.started_at_ms,
+                "stoppedAtMs": capture.stopped_at_ms,
+                "stopReason": capture.stop_reason,
+                "sampleCount": capture.sample_count,
+            },
+            "summary": summary,
+        })
+    }
 }
 
 fn evaluate_debug_expression(
@@ -1220,7 +1340,7 @@ pub fn tool_definitions() -> Vec<Tool> {
         },
         Tool {
             name: "telemetry_get_history".to_string(),
-            description: "Returns recent cached telemetry datasets from GDB watches and stream variables. Use this for tuning: ask for a time window and get many samples at once without repeatedly polling the target. Read-only, no confirm required."
+            description: "Returns recent cached telemetry datasets from GDB watches and stream variables, with per-series summary stats (latest/min/max/mean/delta/sampleRate/age). Use this for live tuning instead of repeatedly polling GDB while the target is running. Read-only, no confirm required."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
@@ -1244,6 +1364,14 @@ pub fn tool_definitions() -> Vec<Tool> {
                     "limitPerSeries": {
                         "type": "integer",
                         "description": "Maximum samples per series. Default 500, max 5000."
+                    },
+                    "maxSeries": {
+                        "type": "integer",
+                        "description": "Maximum number of series returned. Default 64, max 128."
+                    },
+                    "includeSamples": {
+                        "type": "boolean",
+                        "description": "Whether to include raw samples. Default true. Set false for a compact stats-only response."
                     }
                 },
                 "required": []
@@ -1251,7 +1379,7 @@ pub fn tool_definitions() -> Vec<Tool> {
         },
         Tool {
             name: "telemetry_start_capture".to_string(),
-            description: "Creates a trigger-based telemetry capture session. Matching incoming GDB/stream samples are recorded after startCondition becomes true and stop when stopCondition becomes true. Conditions support simple numeric comparisons over 'value' or 'v', such as 'value > 10'. Read-only setup, no confirm required."
+            description: "Creates a trigger-based telemetry capture session. Matching incoming GDB/stream samples are recorded after startCondition becomes true and stop when stopCondition becomes true or maxDurationMs elapses. Conditions support simple numeric comparisons over 'value' or 'v', such as 'value > 10'. Read-only setup, no confirm required."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
@@ -1275,6 +1403,10 @@ pub fn tool_definitions() -> Vec<Tool> {
                     "stopCondition": {
                         "type": "string",
                         "description": "Optional numeric condition that stops capture when true. Examples: 'value < 0.1', 'v >= 100'."
+                    },
+                    "maxDurationMs": {
+                        "type": "integer",
+                        "description": "Optional maximum recording duration after capture starts. Prevents forgotten captures from growing indefinitely."
                     }
                 },
                 "required": []
@@ -1290,6 +1422,10 @@ pub fn tool_definitions() -> Vec<Tool> {
                     "id": {
                         "type": "string",
                         "description": "Capture id returned by telemetry_start_capture."
+                    },
+                    "includeSamples": {
+                        "type": "boolean",
+                        "description": "Whether to include raw samples. Default true. Set false for a compact stats-only response."
                     }
                 },
                 "required": ["id"]
@@ -3065,6 +3201,33 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 .lock()
                 .map(|g| g.clone())
                 .unwrap_or_else(|_| "unknown".to_string());
+            let console_cmd = format!("set var {} = {}", expr, val);
+            let escaped = escape_mi_string(&console_cmd);
+            let command_body = format!("-interpreter-exec console \"{}\"", escaped);
+            if target_state == "running" {
+                return match send_gdb_mi_command_no_wait(&command_body, &state, Some(app), false) {
+                    Ok(()) => json_text(json!({
+                        "expression": expr,
+                        "requested_value": val,
+                        "success": true,
+                        "verified": false,
+                        "target_state": target_state,
+                        "write_raw_response": "set var sent asynchronously while target is running",
+                        "read_raw_response": "",
+                        "read_back_value": null,
+                        "message": "Variable write was sent while target is running. Read-back verification is skipped to avoid halting or wedging GDB."
+                    })),
+                    Err(e) => json_text(json!({
+                        "expression": expr,
+                        "requested_value": val,
+                        "success": false,
+                        "verified": false,
+                        "target_state": target_state,
+                        "error": e,
+                        "next_suggestion": "Check gdb_health_check. If GDB is wedged, call gdb_recover_session with confirm:true."
+                    })),
+                };
+            }
             if target_state == "running" {
                 // Probe GDB to check if target is actually halted despite missing *stopped event
                 match verify_target_halted(&state, Some(app), false) {
@@ -4228,6 +4391,10 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             let limit = extract_opt_usize(args, "limitPerSeries")
                 .unwrap_or(500)
                 .clamp(1, 5000);
+            let max_series = extract_opt_usize(args, "maxSeries")
+                .unwrap_or(64)
+                .clamp(1, 128);
+            let include_samples = extract_opt_bool(args, "includeSamples").unwrap_or(true);
             let source = args
                 .get("source")
                 .and_then(|v| v.as_str())
@@ -4245,7 +4412,13 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                     extract_opt_u64(args, "timeWindowMs")
                         .map(|window| generated_at_ms.saturating_sub(window as u128))
                 });
-            let series = telemetry.get_history(source, key, since_ms, limit);
+            let mut series = telemetry.get_history(source, key, since_ms, limit);
+            let total_series_count = series.len();
+            if series.len() > max_series {
+                series.truncate(max_series);
+            }
+            let response_series =
+                telemetry_series_response(series, generated_at_ms, include_samples);
 
             json_text(json!({
                 "generatedAtMs": generated_at_ms,
@@ -4253,13 +4426,23 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 "key": key,
                 "sinceMs": since_ms,
                 "limitPerSeries": limit,
-                "seriesCount": series.len(),
-                "series": series,
+                "maxSeries": max_series,
+                "includeSamples": include_samples,
+                "seriesCount": response_series.len(),
+                "totalSeriesCount": total_series_count,
+                "omittedSeriesCount": total_series_count.saturating_sub(response_series.len()),
+                "series": response_series,
                 "notes": [
                     "Samples come from OctoLink's frontend telemetry cache.",
                     "GDB data is available when watched expressions are being refreshed.",
-                    "Stream data is available when serial stream variables are being received."
-                ]
+                    "Stream data is available when serial stream variables are being received.",
+                    "Use includeSamples:false when you only need latest/min/max/mean/sampleRate summaries."
+                ],
+                "nextSuggestion": if response_series.is_empty() {
+                    "No matching cached telemetry. Ask the user to enable the GDB watch or stream variable in OctoLink, then retry with a recent timeWindowMs."
+                } else {
+                    "Use the per-series summary for trend decisions; fetch raw samples only when plotting or doing numerical fitting."
+                }
             }))
         }
 
@@ -4278,10 +4461,12 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 clean_string("key"),
                 clean_string("startCondition"),
                 clean_string("stopCondition"),
+                extract_opt_u64(args, "maxDurationMs"),
             );
             json_text(json!({
                 "capture": session,
                 "conditionSyntax": "Use numeric comparisons over 'value' or 'v': value > 10, v <= 0.5, value == 1.",
+                "durationGuard": "Set maxDurationMs to stop automatically after capture starts, or call telemetry_stop_capture manually.",
                 "userFlow": "If the variable/threshold is unclear, ask the user which source/key and start/stop condition they want before creating the capture.",
                 "next": "Wait for matching telemetry to arrive, then call telemetry_get_capture or telemetry_list_captures."
             }))
@@ -4292,9 +4477,15 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 Ok(v) => v,
                 Err(e) => return e,
             };
+            let include_samples = extract_opt_bool(args, "includeSamples").unwrap_or(true);
+            let generated_at_ms = timestamp_ms();
             let telemetry = app.state::<TelemetryHistoryState>();
             match telemetry.get_capture(&id) {
-                Some(capture) => json_text(json!({ "capture": capture })),
+                Some(capture) => json_text(telemetry_capture_response(
+                    capture,
+                    generated_at_ms,
+                    include_samples,
+                )),
                 None => ToolResult::error(format!("Telemetry capture '{}' not found", id)),
             }
         }
@@ -4321,7 +4512,9 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 .unwrap_or("manualStop");
             let telemetry = app.state::<TelemetryHistoryState>();
             match telemetry.stop_capture(&id, reason) {
-                Some(capture) => json_text(json!({ "capture": capture })),
+                Some(capture) => {
+                    json_text(telemetry_capture_response(capture, timestamp_ms(), true))
+                }
                 None => ToolResult::error(format!("Telemetry capture '{}' not found", id)),
             }
         }

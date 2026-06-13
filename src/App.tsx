@@ -518,13 +518,13 @@ function App() {
       mood = "writing";
       ttlMs = 1600;
     } else if (rxChanged) {
-      mood = "serial";
-      label = `RX ${serialStatus.rxBytes - prevCounters.rxBytes}B`;
-      ttlMs = 1600;
+      mood = "receiving";
+      label = "reading stream";
+      ttlMs = 1300;
     } else if (txChanged) {
-      mood = "serial";
-      label = `TX ${serialStatus.txBytes - prevCounters.txBytes}B`;
-      ttlMs = 1500;
+      mood = "writing";
+      label = "sending packet";
+      ttlMs = 1200;
     } else if (watchRunning) {
       mood = "reading";
       label = "watching vars";
@@ -750,6 +750,12 @@ function App() {
       setProfileDirty(true);
       setProfileMessage({ type: "success", text: `${language === "zh" ? "已写入并回读" : "Written and read back"}: ${expression} = ${result.readBackValue}` });
       return { success: true, readBackValue: result.readBackValue };
+    }
+
+    if (result.success) {
+      const msg = language === "zh" ? "已发送，运行中未回读" : "Sent, read-back skipped";
+      setProfileMessage({ type: "success", text: `${msg}: ${expression}` });
+      return { success: true };
     }
 
     const error = result.error || (language === "zh" ? "写入失败" : "Write failed");

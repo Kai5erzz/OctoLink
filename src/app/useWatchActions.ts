@@ -367,6 +367,11 @@ export function useWatchActions(d: WatchActionsDeps) {
           [v.id]: { state: "ok", message: `${d.language === "zh" ? "回读" : "Read"}: ${result.readBackValue}` },
         }));
         d.setProfileMessage({ type: "success", text: `${d.language === "zh" ? "已写入并回读" : "Written and read back"}: ${v.expression} = ${result.readBackValue}` });
+      } else if (result.success) {
+        const msg = d.language === "zh" ? "已发送，运行中未回读" : "Sent, read-back skipped";
+        d.setWatchWriteDrafts((prev) => ({ ...prev, [v.id]: "" }));
+        d.setWatchWriteStatus((prev) => ({ ...prev, [v.id]: { state: "ok", message: msg } }));
+        d.setProfileMessage({ type: "success", text: `${msg}: ${v.expression}` });
       } else {
         const msg = result.error || (d.language === "zh" ? "写入失败" : "Write failed");
         d.setWatchVars((prev) => prev.map((item) => item.id === v.id ? {

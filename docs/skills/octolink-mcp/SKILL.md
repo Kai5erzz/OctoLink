@@ -134,6 +134,17 @@ OctoLink records two telemetry sources in memory:
 - `gdb` - samples from OctoLink GDB watch variables while they are refreshing.
 - `stream` - samples decoded from serial stream variables.
 
+### Telemetry-first rule for live tuning
+
+When `get_debug_context` reports `gdb.target_state: "running"` and the user asks for trend, tuning, recent data, real-time behavior, a time window, a dataset, or 调参:
+
+1. Prefer `telemetry_get_history` first.
+2. Do not call `gdb_evaluate_expression`, `gdb_list_breakpoints`, or other synchronous GDB reads in a retry loop while the target is running.
+3. If no telemetry is cached, ask the user to enable the matching GDB watch or stream variable in OctoLink, or ask for permission to halt/recover the target.
+4. Use `includeSamples:false` for quick decisions and `includeSamples:true` only when raw points are needed for plotting or numerical fitting.
+
+This keeps the MCU running and avoids GDB timeout cascades.
+
 ### Get recent history
 
 Use this when the user asks for "the last few seconds", "a dataset", "trend", "调参数据", or "实时性更好一点":
@@ -143,7 +154,32 @@ Tool: telemetry_get_history
 Args: {
   "source": "stream",
   "timeWindowMs": 5000,
-  "limitPerSeries": 1000
+  "limitPerSeries": 1000,
+  "maxSeries": 32,
+  "includeSamples": false
+}
+```
+
+Read `series[].summary` before raw samples:
+
+| Field | Use |
+|------|-----|
+| `lastValue` | Latest numeric value |
+| `min` / `max` / `mean` | Basic trend range |
+| `delta` | Net change over the returned window |
+| `sampleRateHz` | Whether data is fresh enough for tuning |
+| `ageMs` | Whether the latest sample is stale |
+
+Fetch raw points only when plotting or fitting:
+
+```
+Tool: telemetry_get_history
+Args: {
+  "source": "stream",
+  "key": "motor_speed",
+  "timeWindowMs": 3000,
+  "limitPerSeries": 1000,
+  "includeSamples": true
 }
 ```
 
@@ -155,7 +191,8 @@ Args: {
   "source": "gdb",
   "key": "uwTick",
   "timeWindowMs": 3000,
-  "limitPerSeries": 500
+  "limitPerSeries": 500,
+  "includeSamples": false
 }
 ```
 
@@ -181,9 +218,12 @@ Args: {
   "source": "stream",
   "key": "motor_speed",
   "startCondition": "value > 100",
-  "stopCondition": "value > 2000"
+  "stopCondition": "value > 2000",
+  "maxDurationMs": 10000
 }
 ```
+
+Always set either `stopCondition` or `maxDurationMs` unless the user explicitly wants a manually stopped capture.
 
 Check progress:
 
@@ -195,7 +235,7 @@ Fetch one capture:
 
 ```
 Tool: telemetry_get_capture
-Args: { "id": "cap-1" }
+Args: { "id": "cap-1", "includeSamples": false }
 ```
 
 Manually stop:
@@ -220,6 +260,12 @@ Example phrasing:
 
 Capture sessions observe incoming telemetry only. They do not automatically add a GDB watch, open the serial port, or start polling. If no samples arrive, ask the user to enable the relevant watch/stream first.
 
+Recommended concise prompt when trigger details are missing:
+
+> I can collect an OctoLink telemetry dataset. Should I watch a stream variable or a GDB watch expression, what is the variable name, and do you want the last N seconds or a triggered capture?
+
+If the user asks the agent to decide, prefer `stream` for high-rate real-time data, prefer `gdb` only for slow watched expressions already visible in OctoLink, omit `startCondition` to start on the first matching sample unless a threshold is obvious, and set `maxDurationMs` to 5000-10000 ms as a safety guard.
+
 ### Writing variables (destructive - requires confirm)
 
 ```
@@ -233,10 +279,10 @@ Args: {
 
 **Workflow:**
 
-1. **Halt the target first** - `write_gdb_variable` refuses to write while target is running. Use `target_interrupt` or `target_reset_halt`.
-2. **Write with `confirm: true`** - the tool writes the value then reads it back.
-3. **Verify** - check `verified: true/false` and `readBackValue` in the response.
-4. **Resume only when appropriate** - call `target_continue` (with `confirm: true`) only after the user confirms it's safe.
+1. **Prefer stopped-target writes when exact verification matters** - halt first, then write and read back.
+2. **Running-target writes are allowed for live tuning** - OctoLink sends `set var` asynchronously and returns `verified:false` because it cannot safely read back while the target is running.
+3. **Verify through telemetry** - after a running write, call `telemetry_get_history` for the related stream/GDB watch instead of immediately forcing a halt.
+4. **Resume only when appropriate** - if you halted the target, call `target_continue` (with `confirm: true`) only after the user confirms it's safe.
 
 ### Read memory
 
@@ -724,7 +770,7 @@ A: Call `debug_clear_session_timeline`. This only clears the Inspector's event l
 | Symptom | Cause | Fix |
 |---------|-------|-----|
 | GDB tools timeout repeatedly | GDB/OpenOCD connection wedged | Call `get_gdb_status` + `get_openocd_status`. Restart GDB from OctoLink. If persists, restart OpenOCD too. Then `target_reset_halt` and retry. |
-| `write_gdb_variable` refuses to write | Target is running | Halt first with `target_interrupt` or `target_reset_halt`. |
+| `write_gdb_variable` returns `verified:false` | Target is running, so OctoLink sent an async write without read-back | Verify the effect through `telemetry_get_history` or halt later for exact read-back. |
 | `gdb_read_expressions_safe` returns `readAttempted: false` | Halt failed, target may be stuck | Do NOT retry reads. Ask user, then try `target_reset_halt` with `confirm: true`. |
 | `recommendedNextTool: "target_reset_halt"` | Halt failed early | Explain to user that this resets the MCU. Only proceed with user consent. |
 | Proxy exits with code 2 | MCP server not running | Open Agent Bridge -> Start MCP Server. |

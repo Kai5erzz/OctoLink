@@ -41,11 +41,31 @@ const MOOD_LABEL: Record<PetMood, string> = {
   stepping: "step over",
   resetting: "reset target",
   reading: "reading memory",
-  serial: "serial traffic",
+  serial: "reading stream",
   dragging: "following cursor",
 };
 
+const IDLE_LABELS = ["wandering", "scratching head", "waiting for work", "desk patrol"];
+const STREAM_LABELS = ["reading stream", "logging samples", "decoding frames", "turning pages"];
+
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+
+function moodPriority(mood: PetMood): number {
+  switch (mood) {
+    case "dragging": return 100;
+    case "error": return 95;
+    case "breakpoint": return 88;
+    case "resetting": return 82;
+    case "writing": return 74;
+    case "stepping": return 68;
+    case "debugging": return 58;
+    case "mcp": return 50;
+    case "receiving": return 34;
+    case "serial": return 30;
+    case "reading": return 28;
+    case "wandering": return 0;
+  }
+}
 
 function moodFromLog(line: string): PetStatusEvent | null {
   const lower = line.toLowerCase();
@@ -85,7 +105,7 @@ function moodFromLog(line: string): PetStatusEvent | null {
     return { mood: "reading", label: "read variable", ttlMs: 1800 };
   }
   if (lower.includes("serial")) {
-    return { mood: "serial", label: "serial traffic", ttlMs: 1800 };
+    return { mood: "receiving", label: "reading stream", ttlMs: 1300 };
   }
   if (lower.includes("gdb") || lower.includes("mcp")) {
     return { mood: "mcp" };
@@ -102,20 +122,93 @@ export function OctoPetApp() {
   const [entering, setEntering] = useState(true);
   const [motion, setMotion] = useState<PetMotion>({ dragX: 0, dragY: 0, lookX: 0, lookY: 0 });
   const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const moodRef = useRef<PetMood>("wandering");
+  const busyUntilRef = useRef(0);
+  const lastStreamMoodAtRef = useRef(0);
+  const streamActiveUntilRef = useRef(0);
+  const streamLabelIndexRef = useRef(0);
+  const idleLabelIndexRef = useRef(0);
   const dragStartRef = useRef<{ x: number; y: number } | null>(null);
   const manualDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number; active: boolean } | null>(null);
   const clickSuppressedRef = useRef(false);
   const dragUiTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const applyMood = useCallback((next: PetMood, nextLabel?: string, ttlMs?: number) => {
+  const applyMood = useCallback((incoming: PetMood, incomingLabel?: string, ttlMs?: number) => {
+    const now = Date.now();
+    let next = incoming;
+    let nextLabel = incomingLabel;
+    let nextTtlMs = ttlMs;
+
+    if (next === "serial") {
+      const label = (incomingLabel || "").toUpperCase();
+      if (label.startsWith("TX")) {
+        next = "writing";
+        nextLabel = "sending packet";
+        nextTtlMs = nextTtlMs ?? 1200;
+      } else {
+        next = "receiving";
+        nextLabel = STREAM_LABELS[streamLabelIndexRef.current % STREAM_LABELS.length];
+        streamLabelIndexRef.current += 1;
+        nextTtlMs = nextTtlMs ?? 1300;
+      }
+    }
+
+    if (next === "receiving") {
+      streamActiveUntilRef.current = now + 4200;
+      if (now - lastStreamMoodAtRef.current < 2200) return;
+      lastStreamMoodAtRef.current = now;
+      if (!nextLabel || /^RX\b/i.test(nextLabel)) {
+        nextLabel = STREAM_LABELS[streamLabelIndexRef.current % STREAM_LABELS.length];
+        streamLabelIndexRef.current += 1;
+      }
+      nextTtlMs = Math.min(nextTtlMs ?? 1300, 1500);
+    }
+
+    if (
+      streamActiveUntilRef.current > now
+      && moodRef.current === "receiving"
+      && (next === "wandering" || next === "reading")
+    ) {
+      return;
+    }
+
+    if (
+      busyUntilRef.current > now
+      && moodPriority(next) < moodPriority(moodRef.current)
+    ) {
+      return;
+    }
+
     if (resetTimer.current) window.clearTimeout(resetTimer.current);
+    moodRef.current = next;
     setMood(next);
     setLabel(nextLabel || MOOD_LABEL[next]);
-    if (typeof ttlMs === "number") {
+    if (typeof nextTtlMs === "number") {
+      busyUntilRef.current = now + nextTtlMs;
       resetTimer.current = window.setTimeout(() => {
+        const timeoutNow = Date.now();
+        if (next === "receiving" && streamActiveUntilRef.current > timeoutNow) {
+          moodRef.current = "receiving";
+          busyUntilRef.current = streamActiveUntilRef.current;
+          setMood("receiving");
+          setLabel(nextLabel || "reading stream");
+          resetTimer.current = window.setTimeout(() => {
+            moodRef.current = "wandering";
+            busyUntilRef.current = 0;
+            setMood("wandering");
+            setLabel(IDLE_LABELS[idleLabelIndexRef.current % IDLE_LABELS.length]);
+            idleLabelIndexRef.current += 1;
+          }, streamActiveUntilRef.current - timeoutNow);
+          return;
+        }
+        moodRef.current = "wandering";
+        busyUntilRef.current = 0;
         setMood("wandering");
-        setLabel(MOOD_LABEL.wandering);
-      }, ttlMs);
+        setLabel(IDLE_LABELS[idleLabelIndexRef.current % IDLE_LABELS.length]);
+        idleLabelIndexRef.current += 1;
+      }, nextTtlMs);
+    } else {
+      busyUntilRef.current = 0;
     }
   }, []);
 
@@ -123,6 +216,15 @@ export function OctoPetApp() {
     const id = window.setTimeout(() => setEntering(false), 620);
     return () => window.clearTimeout(id);
   }, []);
+
+  useEffect(() => {
+    const idleId = window.setInterval(() => {
+      if (moodRef.current !== "wandering" || dragging) return;
+      idleLabelIndexRef.current += 1;
+      setLabel(IDLE_LABELS[idleLabelIndexRef.current % IDLE_LABELS.length]);
+    }, 5400);
+    return () => window.clearInterval(idleId);
+  }, [dragging]);
 
   useEffect(() => {
     const blinkId = window.setInterval(() => {
