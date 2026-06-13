@@ -118,11 +118,57 @@ export interface StreamBindingResult {
   shape?: number[];
 }
 
+export interface DefaultStreamBinding {
+  displayName?: string;
+  unit?: string;
+}
+
+export function defaultStreamBindingForKey(key: string): DefaultStreamBinding {
+  if (key === "stream:214") return { displayName: "mini_gimbal_imu_yaw", unit: "deg" };
+  if (key === "stream:213") return { displayName: "pitch", unit: "deg" };
+  return {};
+}
+
+function streamVarIdFromKey(key: string): number | undefined {
+  const m = /^stream:(\d+)$/.exec(key);
+  if (!m) return undefined;
+  const id = Number(m[1]);
+  return Number.isFinite(id) ? id : undefined;
+}
+
+function normalizeStreamLookupName(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[\s.\-:/\\]+/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_|_$/g, "");
+}
+
+function resolveStreamVariable(
+  expression: string,
+  streamLatest: Record<string, StreamVariable>,
+): StreamVariable | undefined {
+  const direct = streamLatest[expression];
+  if (direct) return direct;
+  const wanted = normalizeStreamLookupName(expression);
+  if (!wanted) return undefined;
+  return Object.values(streamLatest).find((sv) => {
+    const aliases = [
+      sv.key,
+      sv.name,
+      sv.displayName,
+      defaultStreamBindingForKey(sv.key).displayName,
+    ].filter((v): v is string => typeof v === "string" && v.length > 0);
+    return aliases.some((alias) => normalizeStreamLookupName(alias) === wanted);
+  });
+}
+
 export function getStreamValueByExpression(
   expression: string,
   streamLatest: Record<string, StreamVariable>,
 ): StreamBindingResult {
-  const sv = streamLatest[expression];
+  const sv = resolveStreamVariable(expression, streamLatest);
   if (!sv)
     return { found: false, valueRaw: null, numericValue: null, status: "missing" };
   const displayValue =
@@ -265,14 +311,15 @@ export function buildNextStreamVariable(
   now: number,
   shape?: number[],
 ): StreamVariable {
+  const defaults = defaultStreamBindingForKey(key);
   return {
     key,
     name: existing?.name ?? name,
-    displayName: existing?.displayName ?? name,
-    varId: existing?.varId,
+    displayName: existing?.displayName ?? defaults.displayName ?? name,
+    varId: existing?.varId ?? streamVarIdFromKey(key),
     valueType: valueType || existing?.valueType || "float",
     source: "serial",
-    unit: existing?.unit,
+    unit: existing?.unit ?? defaults.unit,
     shape: shape ?? existing?.shape,
     lastRaw: raw,
     lastValue,

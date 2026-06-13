@@ -32,7 +32,7 @@ use crate::utils::time::timestamp_ms;
 
 use super::protocol::{Tool, ToolResult};
 
-// ── GDB/MI command safety ──────────────────────────────────────────────────
+// GDB/MI command safety
 
 /// Commands that must never be sent through gdb_send_mi_command.
 const BLOCKED_MI_COMMANDS: &[&str] = &[
@@ -60,7 +60,7 @@ fn is_mi_command_safe(command: &str) -> Result<(), String> {
     Ok(())
 }
 
-// ── Helpers ────────────────────────────────────────────────────────────────
+// Helpers
 
 fn extract_string_arg<'a>(args: &'a Value, key: &str) -> Result<String, ToolResult> {
     args.get(key)
@@ -106,6 +106,22 @@ fn ensure_single_line(value: &str, label: &str) -> Result<(), ToolResult> {
     } else {
         Ok(())
     }
+}
+
+/// Normalize a key, label, or query string for fuzzy matching.
+///
+/// Strips common separators (spaces, underscores, hyphens) and lowercases,
+/// so `"mini gimbal pitch error"`, `"miniGimbalPitchError"`, and
+/// `"mini_gimbal_pitch_error"` all normalize to `"minigimbalpitcherror"`.
+fn normalize_for_match(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            ' ' | '_' | '-' => {}
+            _ => out.extend(ch.to_lowercase()),
+        }
+    }
+    out
 }
 
 fn json_text(value: Value) -> ToolResult {
@@ -209,11 +225,17 @@ fn telemetry_series_response(
         .into_iter()
         .map(|snapshot| {
             let summary = telemetry_sample_stats(&snapshot.samples, generated_at_ms);
+            let semantic_key = telemetry_semantic_key(&snapshot);
+            let display_name = telemetry_display_name(&snapshot);
+            let unit = telemetry_unit_for_name(&display_name);
             if include_samples {
                 json!({
                     "source": snapshot.source,
                     "key": snapshot.key,
+                    "semanticKey": semantic_key,
+                    "displayName": display_name,
                     "label": snapshot.label,
+                    "unit": unit,
                     "count": snapshot.count,
                     "summary": summary,
                     "samples": snapshot.samples,
@@ -222,7 +244,10 @@ fn telemetry_series_response(
                 json!({
                     "source": snapshot.source,
                     "key": snapshot.key,
+                    "semanticKey": semantic_key,
+                    "displayName": display_name,
                     "label": snapshot.label,
+                    "unit": unit,
                     "count": snapshot.count,
                     "summary": summary,
                 })
@@ -262,6 +287,549 @@ fn telemetry_capture_response(
             "summary": summary,
         })
     }
+}
+
+fn default_semantic_key(source: &str, key: &str) -> Option<&'static str> {
+    match (source, key) {
+        ("stream", "stream:214") => Some("mini_gimbal_imu_yaw"),
+        ("stream", "stream:213") => Some("pitch"),
+        _ => None,
+    }
+}
+
+fn clean_semantic_label(label: Option<&str>, source: &str, key: &str) -> Option<String> {
+    let label = label?.trim();
+    if label.is_empty() || label == key {
+        return None;
+    }
+    let first = label.split_whitespace().next().unwrap_or(label).trim();
+    if first.is_empty()
+        || first == key
+        || first.eq_ignore_ascii_case("raw")
+        || first.starts_with("var_")
+        || first.starts_with("stream:")
+    {
+        return None;
+    }
+    if source == "stream" || source == "gdb" {
+        Some(first.to_string())
+    } else {
+        None
+    }
+}
+
+fn telemetry_semantic_key(snapshot: &TelemetrySeriesSnapshot) -> Option<String> {
+    default_semantic_key(&snapshot.source, &snapshot.key)
+        .map(ToString::to_string)
+        .or_else(|| {
+            clean_semantic_label(snapshot.label.as_deref(), &snapshot.source, &snapshot.key)
+        })
+}
+
+fn telemetry_display_name(snapshot: &TelemetrySeriesSnapshot) -> String {
+    telemetry_semantic_key(snapshot)
+        .or_else(|| snapshot.label.clone())
+        .unwrap_or_else(|| snapshot.key.clone())
+}
+
+fn telemetry_unit_for_name(name: &str) -> Option<&'static str> {
+    let n = normalize_for_match(name);
+    if n.contains("yaw") || n.contains("pitch") || n.contains("roll") || n.contains("angle") {
+        Some("deg")
+    } else if n.contains("gyro") || n.contains("rate") || n.contains("speed") {
+        Some("deg/s")
+    } else if n.contains("current") || n.contains("amp") {
+        Some("A")
+    } else if n.contains("volt") || n.contains("vbus") {
+        Some("V")
+    } else {
+        None
+    }
+}
+
+fn telemetry_query_score(
+    snapshot: &TelemetrySeriesSnapshot,
+    query: Option<&str>,
+) -> (i32, Vec<String>) {
+    let generated_at_ms = timestamp_ms();
+    let mut score = 0i32;
+    let mut reasons = Vec::new();
+    let display = telemetry_display_name(snapshot);
+    let semantic = telemetry_semantic_key(snapshot);
+    let unit = telemetry_unit_for_name(&display);
+
+    if let Some(last_ts) = snapshot.samples.last().map(|s| s.timestamp_ms) {
+        let age_ms = generated_at_ms.saturating_sub(last_ts);
+        if age_ms < 1000 {
+            score += 100;
+            reasons.push("very fresh (<1s)".to_string());
+        } else if age_ms < 5000 {
+            score += 50;
+            reasons.push("recent (<5s)".to_string());
+        } else if age_ms < 10000 {
+            score += 20;
+            reasons.push("within window".to_string());
+        }
+    }
+
+    let count = snapshot.samples.len();
+    if count > 100 {
+        score += 30;
+        reasons.push(format!("{} samples - high density", count));
+    } else if count > 10 {
+        score += 15;
+        reasons.push(format!("{} samples", count));
+    } else {
+        reasons.push(format!("{} samples - sparse", count));
+    }
+
+    let duration_ms = snapshot
+        .samples
+        .first()
+        .zip(snapshot.samples.last())
+        .map(|(f, l)| l.timestamp_ms.saturating_sub(f.timestamp_ms));
+    let rate = duration_ms.and_then(|d| {
+        if d > 0 && count > 1 {
+            Some((count - 1) as f64 * 1000.0 / d as f64)
+        } else {
+            None
+        }
+    });
+    if let Some(rate) = rate {
+        if rate >= 10.0 {
+            score += 25;
+            reasons.push(format!("~{:.0} Hz - high rate", rate));
+        } else if rate >= 1.0 {
+            score += 10;
+            reasons.push(format!("~{:.1} Hz", rate));
+        }
+    }
+
+    if let Some(q) = query {
+        let key_norm = normalize_for_match(&snapshot.key);
+        let label_norm = snapshot.label.as_deref().map(normalize_for_match);
+        let semantic_norm = semantic.as_deref().map(normalize_for_match);
+        let display_norm = normalize_for_match(&display);
+        if key_norm == q || semantic_norm.as_deref() == Some(q) || display_norm == q {
+            score += 240;
+            reasons.push("exact semantic/key match".to_string());
+        } else if semantic_norm
+            .as_deref()
+            .map(|value| value.contains(q) || q.contains(value))
+            .unwrap_or(false)
+        {
+            score += 180;
+            reasons.push("semantic name matches query".to_string());
+        } else if key_norm.contains(q) || q.contains(&key_norm) {
+            score += 120;
+            reasons.push("raw key matches query".to_string());
+        } else if display_norm.contains(q) || q.contains(&display_norm) {
+            score += 100;
+            reasons.push("display name matches query".to_string());
+        } else if label_norm
+            .as_deref()
+            .map(|value| value.contains(q))
+            .unwrap_or(false)
+        {
+            score += 80;
+            reasons.push("label contains query".to_string());
+        }
+    }
+
+    if let Some(unit) = unit {
+        reasons.push(format!("unit inferred as {}", unit));
+    }
+    if let Some(v) = snapshot.samples.last().and_then(|s| s.value) {
+        reasons.push(format!("latest value: {:.4}", v));
+    }
+    (score, reasons)
+}
+
+fn telemetry_candidate_value(
+    snapshot: TelemetrySeriesSnapshot,
+    generated_at_ms: u128,
+    score: i32,
+    reasons: Vec<String>,
+    include_samples: bool,
+) -> Value {
+    let summary = telemetry_sample_stats(&snapshot.samples, generated_at_ms);
+    let semantic_key = telemetry_semantic_key(&snapshot);
+    let display_name = telemetry_display_name(&snapshot);
+    let unit = telemetry_unit_for_name(&display_name);
+    let samples = if include_samples {
+        json!(snapshot.samples)
+    } else {
+        Value::Null
+    };
+    json!({
+        "source": snapshot.source,
+        "key": snapshot.key,
+        "semanticKey": semantic_key,
+        "displayName": display_name,
+        "label": snapshot.label,
+        "unit": unit,
+        "score": score,
+        "reason": reasons.join("; "),
+        "summary": summary,
+        "count": snapshot.count,
+        "samples": samples,
+    })
+}
+
+fn find_telemetry_candidates(
+    telemetry: &TelemetryHistoryState,
+    source: Option<&str>,
+    query: Option<&str>,
+    since_ms: Option<u128>,
+    limit_per_series: usize,
+    max_series: usize,
+) -> Vec<(i32, Vec<String>, TelemetrySeriesSnapshot)> {
+    let normalized_query = query.map(normalize_for_match);
+    let mut scored: Vec<_> = telemetry
+        .get_history(source, None, since_ms, limit_per_series)
+        .into_iter()
+        .map(|snapshot| {
+            let (score, reasons) = telemetry_query_score(&snapshot, normalized_query.as_deref());
+            (score, reasons, snapshot)
+        })
+        .collect();
+    scored.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| {
+                let a_ts = a.2.samples.last().map(|s| s.timestamp_ms).unwrap_or(0);
+                let b_ts = b.2.samples.last().map(|s| s.timestamp_ms).unwrap_or(0);
+                b_ts.cmp(&a_ts)
+            })
+            .then(a.2.source.cmp(&b.2.source))
+            .then(a.2.key.cmp(&b.2.key))
+    });
+    if let Some(q) = normalized_query.as_deref() {
+        scored.retain(|(score, _reasons, snapshot)| {
+            *score > 0
+                || normalize_for_match(&snapshot.key).contains(q)
+                || snapshot
+                    .label
+                    .as_deref()
+                    .map(|label| normalize_for_match(label).contains(q))
+                    .unwrap_or(false)
+                || telemetry_semantic_key(snapshot)
+                    .as_deref()
+                    .map(|key| normalize_for_match(key).contains(q))
+                    .unwrap_or(false)
+        });
+    }
+    scored.truncate(max_series);
+    scored
+}
+
+fn resolve_telemetry_key(
+    telemetry: &TelemetryHistoryState,
+    source: Option<&str>,
+    key_or_query: Option<&str>,
+    since_ms: Option<u128>,
+) -> Option<TelemetrySeriesSnapshot> {
+    let exact = telemetry.get_history(source, key_or_query, since_ms, 5000);
+    if let Some(first) = exact.into_iter().next() {
+        return Some(first);
+    }
+    find_telemetry_candidates(telemetry, source, key_or_query, since_ms, 5000, 1)
+        .into_iter()
+        .next()
+        .map(|(_, _, snapshot)| snapshot)
+}
+
+fn numeric_samples(samples: &[TelemetrySample]) -> Vec<(u128, f64)> {
+    samples
+        .iter()
+        .filter_map(|sample| sample.value.map(|value| (sample.timestamp_ms, value)))
+        .filter(|(_, value)| value.is_finite())
+        .collect()
+}
+
+fn tuning_metrics(samples: &[TelemetrySample], target: Option<f64>) -> Value {
+    let values = numeric_samples(samples);
+    if values.is_empty() {
+        return json!({
+            "sampleCount": 0,
+            "usable": false,
+            "message": "No numeric telemetry samples available"
+        });
+    }
+    let sample_count = values.len();
+    let first_ts = values.first().map(|v| v.0).unwrap_or(0);
+    let last_ts = values.last().map(|v| v.0).unwrap_or(first_ts);
+    let duration_ms = last_ts.saturating_sub(first_ts);
+    let first_value = values.first().map(|v| v.1).unwrap_or(0.0);
+    let last_value = values.last().map(|v| v.1).unwrap_or(first_value);
+    let min_value = values.iter().map(|(_, v)| *v).fold(f64::INFINITY, f64::min);
+    let max_value = values
+        .iter()
+        .map(|(_, v)| *v)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let mean = values.iter().map(|(_, v)| *v).sum::<f64>() / sample_count as f64;
+    let tail_start = sample_count.saturating_sub((sample_count / 5).max(1));
+    let tail = &values[tail_start..];
+    let tail_mean = tail.iter().map(|(_, v)| *v).sum::<f64>() / tail.len() as f64;
+    let tail_variance = tail
+        .iter()
+        .map(|(_, v)| {
+            let d = *v - tail_mean;
+            d * d
+        })
+        .sum::<f64>()
+        / tail.len() as f64;
+    let tail_stddev = tail_variance.sqrt();
+    let reference = target.unwrap_or(tail_mean);
+    let steady_state_error = tail_mean - reference;
+    let overshoot = if reference >= first_value {
+        (max_value - reference).max(0.0)
+    } else {
+        (reference - min_value).max(0.0)
+    };
+    let tolerance = (reference.abs() * 0.02).max(0.01);
+    let response_time_ms = values
+        .iter()
+        .find(|(_, value)| (*value - reference).abs() <= tolerance)
+        .map(|(ts, _)| ts.saturating_sub(first_ts));
+    let mut sign_crossings = 0usize;
+    let mut last_sign = 0i8;
+    for (_, value) in &values {
+        let diff = *value - reference;
+        let sign = if diff > tolerance {
+            1
+        } else if diff < -tolerance {
+            -1
+        } else {
+            0
+        };
+        if sign != 0 && last_sign != 0 && sign != last_sign {
+            sign_crossings += 1;
+        }
+        if sign != 0 {
+            last_sign = sign;
+        }
+    }
+    let mut peak_count = 0usize;
+    for window in values.windows(3) {
+        let a = window[0].1;
+        let b = window[1].1;
+        let c = window[2].1;
+        if (b > a && b > c) || (b < a && b < c) {
+            peak_count += 1;
+        }
+    }
+    let oscillation_trend = if sign_crossings >= 4 || peak_count >= 8 {
+        "oscillating"
+    } else if tail_stddev > (max_value - min_value).abs() * 0.15 {
+        "settling_noise"
+    } else {
+        "stable_or_settling"
+    };
+    json!({
+        "sampleCount": sample_count,
+        "usable": true,
+        "durationMs": duration_ms,
+        "firstValue": first_value,
+        "lastValue": last_value,
+        "min": min_value,
+        "max": max_value,
+        "mean": mean,
+        "tailMean": tail_mean,
+        "tailStddev": tail_stddev,
+        "target": target,
+        "reference": reference,
+        "overshoot": overshoot,
+        "steadyStateError": steady_state_error,
+        "responseTimeMs": response_time_ms,
+        "signCrossings": sign_crossings,
+        "peakCount": peak_count,
+        "oscillationTrend": oscillation_trend,
+    })
+}
+
+pub fn mcp_permission_policy_value() -> Value {
+    let readonly = [
+        "get_backend_status",
+        "get_openocd_status",
+        "get_gdb_status",
+        "get_debug_context",
+        "get_serial_status",
+        "list_serial_ports",
+        "get_offline_symbol_status",
+        "gdb_evaluate_expression",
+        "gdb_evaluate_expressions",
+        "gdb_read_expressions_safe",
+        "read_memory_u32",
+        "read_memory_bytes",
+        "gdb_list_breakpoints",
+        "debug_get_session_state",
+        "debug_diagnose_session",
+        "get_mcp_session_health",
+        "get_mcp_permission_policy",
+        "debug_get_source_context",
+        "debug_export_session_report",
+        "debug_get_session_timeline",
+        "debug_get_breakpoint_hits",
+        "debug_get_variable_history",
+        "telemetry_find_series",
+        "telemetry_suggest_series",
+        "telemetry_list_series",
+        "telemetry_get_history",
+        "telemetry_start_capture",
+        "telemetry_get_capture",
+        "telemetry_list_captures",
+        "telemetry_stop_capture",
+        "tuning_compare_before_after",
+    ];
+    let may_halt = [
+        "target_interrupt",
+        "target_step",
+        "target_next",
+        "target_finish",
+        "debug_run_to_breakpoint",
+        "debug_step_until",
+        "debug_watch_expression_until_changed",
+        "debug_collect_variable_dataset",
+        "gdb_recover_session",
+        "debug_recover_session",
+    ];
+    let write_variable = [
+        "write_gdb_variable",
+        "debug_write_and_verify",
+        "tuning_write_and_observe",
+        "tuning_step_response",
+    ];
+    let reset_target = ["target_reset_halt", "target_reset_run"];
+    let serial_tx = [
+        "serial_open",
+        "serial_close",
+        "serial_write",
+        "serial_clear_counters",
+    ];
+    let mut tools = Vec::new();
+    for (level, confirm, names) in [
+        ("readonly", false, readonly.as_slice()),
+        ("may_halt", true, may_halt.as_slice()),
+        ("write_variable", true, write_variable.as_slice()),
+        ("reset_target", true, reset_target.as_slice()),
+        ("serial_tx", true, serial_tx.as_slice()),
+    ] {
+        for name in names {
+            tools.push(json!({
+                "tool": name,
+                "name": name,
+                "permissionLevel": level,
+                "level": level,
+                "requiresConfirm": confirm,
+                "confirmRequired": confirm,
+            }));
+        }
+    }
+    json!({
+        "mode": "confirm_required",
+        "levels": ["readonly", "may_halt", "write_variable", "reset_target", "serial_tx"],
+        "rules": [
+            "readonly tools may run without confirm:true",
+            "target motion, writes, reset, recovery, and serial TX require confirm:true",
+            "automatic recovery only suggests actions; it does not reset or restart by itself"
+        ],
+        "tools": tools,
+    })
+}
+
+pub fn mcp_session_health_value(app: &AppHandle) -> Value {
+    let gdb_state = app.state::<GdbProcessState>();
+    let openocd_state = app.state::<OpenOcdProcessState>();
+    let serial_state = app.state::<SerialPortState>();
+    let inspector = app.state::<DebugInspectorState>();
+    let gdb = get_gdb_status_from_state(&gdb_state);
+    let openocd = get_openocd_status_inner(&openocd_state);
+    let serial = make_serial_status(&serial_state);
+    let mcp = crate::mcp::get_mcp_status();
+    let snapshot = inspector.snapshot();
+    let recent_errors: Vec<_> = snapshot
+        .timeline
+        .iter()
+        .rev()
+        .filter(|event| !event.success)
+        .take(20)
+        .collect();
+    let timeout_count = recent_errors
+        .iter()
+        .filter(|event| {
+            let text = format!(
+                "{} {}",
+                event.summary,
+                event.detail.clone().unwrap_or_default()
+            )
+            .to_lowercase();
+            text.contains("timeout") || text.contains("timed out")
+        })
+        .count();
+    let wedged_hint = timeout_count >= 2
+        || recent_errors.iter().any(|event| {
+            let text = format!(
+                "{} {}",
+                event.summary,
+                event.detail.clone().unwrap_or_default()
+            )
+            .to_lowercase();
+            text.contains("wedged") || text.contains("unresponsive")
+        });
+    let health = if !openocd.running || !openocd.gdb_server_ready {
+        "needs_openocd"
+    } else if !gdb.running || !gdb.connected_to_target {
+        "needs_gdb"
+    } else if wedged_hint {
+        "wedged"
+    } else if gdb.target_state == "running" {
+        "target_running_limited"
+    } else if timeout_count > 0 {
+        "degraded"
+    } else {
+        "ready"
+    };
+    let can_read_variables = gdb.running && gdb.connected_to_target && !wedged_hint;
+    let can_write_variables = can_read_variables;
+    let safe_sync_gdb = can_read_variables && gdb.target_state != "running";
+    let recommended_tool = match health {
+        "needs_openocd" => "get_openocd_status",
+        "needs_gdb" => "gdb_recover_session",
+        "wedged" => "gdb_recover_session",
+        "target_running_limited" => "telemetry_get_history",
+        "degraded" => "gdb_health_check",
+        _ => "get_debug_context",
+    };
+    json!({
+        "generatedAtMs": timestamp_ms(),
+        "health": health,
+        "mcp": mcp,
+        "gdb": gdb,
+        "openocd": openocd,
+        "serial": serial,
+        "targetState": snapshot.target.target_state,
+        "safeReadVariables": can_read_variables,
+        "safeWriteVariables": can_write_variables,
+        "safeSynchronousGdb": safe_sync_gdb,
+        "suggestRecovery": health == "wedged" || health == "needs_gdb",
+        "recentGdbTimeouts": timeout_count,
+        "recentErrorCount": recent_errors.len(),
+        "recommendedTool": recommended_tool,
+        "recommendedAction": match health {
+            "needs_openocd" => "Start or fix OpenOCD before Agent debugging.",
+            "needs_gdb" => "Recover or start GDB, then reconnect to OpenOCD.",
+            "wedged" => "Stop retrying synchronous GDB commands; run gdb_recover_session with confirm:true.",
+            "target_running_limited" => "Target is running; prefer telemetry history/capture or async write tools.",
+            "degraded" => "Run gdb_health_check before more GDB operations.",
+            _ => "Session looks ready.",
+        },
+        "recentErrors": recent_errors.into_iter().map(|event| json!({
+            "timestampMs": event.timestamp_ms,
+            "toolName": event.tool_name,
+            "summary": event.summary,
+            "detail": event.detail,
+        })).collect::<Vec<_>>(),
+    })
 }
 
 fn evaluate_debug_expression(
@@ -450,6 +1018,141 @@ fn debug_session_report_markdown(snapshot: &DebugInspectorStateSnapshot) -> Stri
     out
 }
 
+fn debug_session_report_markdown_with_context(
+    snapshot: &DebugInspectorStateSnapshot,
+    app: &AppHandle,
+) -> String {
+    let mut out = debug_session_report_markdown(snapshot);
+    let health = mcp_session_health_value(app);
+    out.push_str("\n\n## MCP Health\n\n");
+    out.push_str(&format!(
+        "- Health: {}\n",
+        health
+            .get("health")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown")
+    ));
+    out.push_str(&format!(
+        "- Safe read variables: {}\n",
+        health
+            .get("safeReadVariables")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    ));
+    out.push_str(&format!(
+        "- Safe write variables: {}\n",
+        health
+            .get("safeWriteVariables")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    ));
+    out.push_str(&format!(
+        "- Recent GDB timeouts: {}\n",
+        health
+            .get("recentGdbTimeouts")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0)
+    ));
+    out.push_str(&format!(
+        "- Recommended tool: {}\n\n",
+        health
+            .get("recommendedTool")
+            .and_then(|v| v.as_str())
+            .unwrap_or("-")
+    ));
+
+    let write_events: Vec<_> = snapshot
+        .timeline
+        .iter()
+        .filter(|event| {
+            event.tool_name == "write_gdb_variable" || event.tool_name.contains("tuning_")
+        })
+        .collect();
+    out.push_str("## Variable Writes and Tuning Actions\n\n");
+    if write_events.is_empty() {
+        out.push_str("_No write/tuning actions recorded._\n\n");
+    } else {
+        out.push_str("| Time(ms) | Result | Tool | Summary |\n");
+        out.push_str("| ---: | --- | --- | --- |\n");
+        for event in write_events.iter().rev().take(30).rev() {
+            out.push_str(&format!(
+                "| {} | {} | {} | {} |\n",
+                event.timestamp_ms,
+                if event.success { "OK" } else { "FAIL" },
+                markdown_cell(&event.tool_name),
+                markdown_cell(&event.summary)
+            ));
+        }
+        out.push('\n');
+    }
+
+    let telemetry = app.state::<TelemetryHistoryState>();
+    let now = timestamp_ms();
+    let recent_since = now.saturating_sub(10_000);
+    let mut series = telemetry.get_history(None, None, Some(recent_since), 64);
+    series.sort_by(|a, b| {
+        let a_ts = a.samples.last().map(|s| s.timestamp_ms).unwrap_or(0);
+        let b_ts = b.samples.last().map(|s| s.timestamp_ms).unwrap_or(0);
+        b_ts.cmp(&a_ts)
+    });
+    out.push_str("## Recent Telemetry Trends\n\n");
+    if series.is_empty() {
+        out.push_str("_No recent telemetry samples cached._\n\n");
+    } else {
+        out.push_str("| Source | Key | Semantic | Samples | Last | Rate |\n");
+        out.push_str("| --- | --- | --- | ---: | ---: | ---: |\n");
+        for snap in series.into_iter().take(20) {
+            let stats = telemetry_sample_stats(&snap.samples, now);
+            out.push_str(&format!(
+                "| {} | {} | {} | {} | {} | {} |\n",
+                markdown_cell(&snap.source),
+                markdown_cell(&snap.key),
+                markdown_cell(&telemetry_display_name(&snap)),
+                stats.get("count").and_then(|v| v.as_u64()).unwrap_or(0),
+                stats
+                    .get("lastValue")
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "-".to_string()),
+                stats
+                    .get("sampleRateHz")
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "-".to_string())
+            ));
+        }
+        out.push('\n');
+    }
+
+    let captures = telemetry.list_captures();
+    out.push_str("## Telemetry Captures\n\n");
+    if captures.is_empty() {
+        out.push_str("_No telemetry captures recorded._\n\n");
+    } else {
+        out.push_str("| ID | Name | Source | Key | Status | Samples | Stop Reason |\n");
+        out.push_str("| --- | --- | --- | --- | --- | ---: | --- |\n");
+        for capture in captures.iter().rev().take(20).rev() {
+            out.push_str(&format!(
+                "| {} | {} | {} | {} | {} | {} | {} |\n",
+                markdown_cell(&capture.id),
+                markdown_opt(capture.name.as_ref()),
+                markdown_opt(capture.source.as_ref()),
+                markdown_opt(capture.key.as_ref()),
+                markdown_cell(&capture.status),
+                capture.sample_count,
+                markdown_opt(capture.stop_reason.as_ref())
+            ));
+        }
+        out.push('\n');
+    }
+
+    out.push_str("## Suggested Next Steps\n\n");
+    out.push_str("- Use `get_mcp_session_health` before further destructive debug actions.\n");
+    out.push_str(
+        "- Use `telemetry_find_series` before capture or tuning if the exact key is unclear.\n",
+    );
+    out.push_str("- Prefer `tuning_compare_before_after` when evaluating whether a parameter change helped.\n");
+    out
+}
+
 fn debug_position_summary(snapshot: &DebugInspectorStateSnapshot) -> String {
     if !snapshot.target.gdb_running {
         "GDB is not running".to_string()
@@ -583,12 +1286,12 @@ fn start_target_motion(
     }
 }
 
-// ── Tool definitions ───────────────────────────────────────────────────────
+// Tool definitions
 
 /// Returns the list of MCP tools exposed by this server.
 pub fn tool_definitions() -> Vec<Tool> {
     vec![
-        // ── Existing read-only status tools ─────────────────────────────
+        // Existing read-only status tools
         Tool {
             name: "get_backend_status".to_string(),
             description: "Returns OctoLink backend status including app name, version, and readiness."
@@ -796,7 +1499,7 @@ pub fn tool_definitions() -> Vec<Tool> {
                 "required": []
             }),
         },
-        // ── New debug tools ─────────────────────────────────────────────
+        // New debug tools
         Tool {
             name: "gdb_evaluate_expression".to_string(),
             description: "Evaluate a GDB expression on the halted target and return its value. Requires GDB to be running and connected."
@@ -1003,7 +1706,7 @@ pub fn tool_definitions() -> Vec<Tool> {
                 "required": ["expression", "value", "confirm"]
             }),
         },
-        // ── Breakpoint / stepping tools ─────────────────────────────────
+        // Breakpoint / stepping tools
         Tool {
             name: "gdb_list_breakpoints".to_string(),
             description: "List all current breakpoints (read-only). Sends -break-list to GDB and returns the parsed breakpoint table."
@@ -1113,7 +1816,7 @@ pub fn tool_definitions() -> Vec<Tool> {
                 "required": ["confirm"]
             }),
         },
-        // ── Serial write (state-changing, requires confirm) ──────────────
+        // Serial write (state-changing, requires confirm)
         Tool {
             name: "serial_write".to_string(),
             description: "Write data to the currently-open serial port. Supports text (UTF-8) or hex encoding, with optional CR/LF append. Requires confirm:true."
@@ -1143,7 +1846,7 @@ pub fn tool_definitions() -> Vec<Tool> {
                 "required": ["data", "confirm"]
             }),
         },
-        // ── Serial open (state-changing, requires confirm) ───────────────
+        // Serial open (state-changing, requires confirm)
         Tool {
             name: "serial_open".to_string(),
             description: "Open a serial port with the given parameters. Closes any previously-open port first. Requires confirm:true."
@@ -1187,7 +1890,7 @@ pub fn tool_definitions() -> Vec<Tool> {
                 "required": ["portName", "baudRate", "confirm"]
             }),
         },
-        // ── Serial close (state-changing, requires confirm) ──────────────
+        // Serial close (state-changing, requires confirm)
         Tool {
             name: "serial_close".to_string(),
             description: "Close the currently-open serial port. Safe to call even if no port is open. Requires confirm:true."
@@ -1203,7 +1906,7 @@ pub fn tool_definitions() -> Vec<Tool> {
                 "required": ["confirm"]
             }),
         },
-        // ── Serial clear counters (state-changing, requires confirm) ─────
+        // Serial clear counters (state-changing, requires confirm)
         Tool {
             name: "serial_clear_counters".to_string(),
             description: "Reset RX/TX byte counters and clear the last serial error. Requires confirm:true."
@@ -1219,10 +1922,10 @@ pub fn tool_definitions() -> Vec<Tool> {
                 "required": ["confirm"]
             }),
         },
-        // ── Debug Inspector high-level tools ─────────────────────────────
+        // Debug Inspector high-level tools
         Tool {
             name: "debug_get_session_state".to_string(),
-            description: "Returns a snapshot of the Debug Inspector session: target running/stopped status, breakpoint list, recent watched variables, timeline summary (last 20 events), and current source location. Recommended as the first call to understand the current debug context. Read-only, no confirm required. / 返回 Debug Inspector 当前会话状态快照：目标运行状态、断点列表、最近变量、timeline 摘要（最近 20 条）、当前源码位置。推荐作为调试的第一个调用。只读，不需要 confirm。"
+            description: "Returns a snapshot of the Debug Inspector session: target running/stopped status, breakpoint list, recent watched variables, timeline summary, and current source location. Recommended as the first call to understand the current debug context. Read-only, no confirm required."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
@@ -1232,7 +1935,7 @@ pub fn tool_definitions() -> Vec<Tool> {
         },
         Tool {
             name: "debug_clear_session_timeline".to_string(),
-            description: "Clears the Debug Inspector timeline log. Does not affect breakpoints or watched variable cache. Read-only, no confirm required. / 清空 Debug Inspector 的 timeline 记录，不影响断点和变量缓存。只读，不需要 confirm。"
+            description: "Clears the Debug Inspector timeline log. Does not affect breakpoints or watched variable cache. Read-only, no confirm required."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
@@ -1294,7 +1997,7 @@ pub fn tool_definitions() -> Vec<Tool> {
         },
         Tool {
             name: "debug_get_variable_history".to_string(),
-            description: "Returns recent Inspector variable samples for trend review. Supports optional time window filters (sinceMs/untilMs) for fetching historical data over a specific period. Read-only, no confirm required. All returned samples are from the Inspector's in-memory cache — no GDB target access."
+            description: "Returns recent Inspector variable samples for trend review. Supports optional time window filters (sinceMs/untilMs) for fetching historical data over a specific period. Read-only, no confirm required. All returned samples are from the Inspector in-memory cache; no GDB target access."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
@@ -1335,6 +2038,26 @@ pub fn tool_definitions() -> Vec<Tool> {
                         "description": "Recent samples per variable to inspect for change summaries. Default 5, max 120."
                     }
                 },
+                "required": []
+            }),
+        },
+        Tool {
+            name: "get_mcp_session_health".to_string(),
+            description: "Returns a compact health/readiness summary for Agent use before tool calls: GDB/OpenOCD status, target state, recent timeout/error count, safe read/write flags, and recommended recovery action. Read-only, no confirm required."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "required": []
+            }),
+        },
+        Tool {
+            name: "get_mcp_permission_policy".to_string(),
+            description: "Returns OctoLink MCP tool permission levels (readonly, may_halt, write_variable, reset_target, serial_tx) and whether confirm:true is required. Read-only, no confirm required."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
                 "required": []
             }),
         },
@@ -1405,8 +2128,62 @@ pub fn tool_definitions() -> Vec<Tool> {
             }),
         },
         Tool {
+            name: "telemetry_suggest_series".to_string(),
+            description: "Agent-friendly discovery tool: ranks currently active telemetry series by relevance to a natural-language query or source filter, with human-readable reasons. Use this before telemetry_start_capture when the exact source+key is not yet known. Read-only, no confirm required."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Optional natural-language or keyword filter matched against key and label, such as 'yaw', 'motor', '214', or 'uwTick'."
+                    },
+                    "source": {
+                        "type": "string",
+                        "description": "Optional source filter, usually 'gdb' or 'stream'."
+                    },
+                    "timeWindowMs": {
+                        "type": "integer",
+                        "description": "Only consider series with samples in the recent window. Default 10000."
+                    },
+                    "maxSeries": {
+                        "type": "integer",
+                        "description": "Maximum number of candidates returned. Default 16, max 64."
+                    }
+                },
+                "required": []
+            }),
+        },
+        Tool {
+            name: "telemetry_find_series".to_string(),
+            description: "Alias of telemetry_suggest_series for natural-language Agent discovery. Input yaw, pitch error, imu, or a semantic/raw key; returns ranked likely telemetry sources with semanticKey/displayName/unit and reasons. Read-only, no confirm required."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Natural-language query or key, such as 'yaw', 'pitch error', 'imu', 'stream:214', or 'mini_gimbal_imu_yaw'."
+                    },
+                    "source": {
+                        "type": "string",
+                        "description": "Optional source filter, usually 'stream' or 'gdb'."
+                    },
+                    "timeWindowMs": {
+                        "type": "integer",
+                        "description": "Only consider series with samples in this recent window. Default 10000."
+                    },
+                    "maxSeries": {
+                        "type": "integer",
+                        "description": "Maximum candidates returned. Default 16, max 64."
+                    }
+                },
+                "required": []
+            }),
+        },
+        Tool {
             name: "telemetry_start_capture".to_string(),
-            description: "Creates a trigger-based telemetry capture session. Matching incoming GDB/stream samples are recorded after startCondition becomes true and stop when stopCondition becomes true or maxDurationMs elapses. Conditions support simple numeric comparisons over 'value' or 'v', such as 'value > 10'. Read-only setup, no confirm required."
+            description: "Creates a trigger-based telemetry capture session. Matching incoming GDB/stream samples are recorded after startCondition becomes true and stop when stopCondition becomes true or maxDurationMs elapses. Conditions support simple numeric comparisons over value or v, such as value > 10. By default, if the requested source/key has no recent samples, the tool returns captureUsable:false without creating a capture. Call telemetry_suggest_series or telemetry_list_series first to discover available keys. Pass allowEmptyCapture:true to force creation anyway. Read-only setup, no confirm required."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
@@ -1434,6 +2211,14 @@ pub fn tool_definitions() -> Vec<Tool> {
                     "maxDurationMs": {
                         "type": "integer",
                         "description": "Optional maximum recording duration after capture starts. Prevents forgotten captures from growing indefinitely."
+                    },
+                    "allowEmptyCapture": {
+                        "type": "boolean",
+                        "description": "If true, create the capture even when the requested source/key has no recent samples. Default false; the tool rejects and suggests alternatives instead."
+                    },
+                    "recentWindowMs": {
+                        "type": "integer",
+                        "description": "Window used to decide whether source/key has recent samples before creating the capture. Default 10000."
                     }
                 },
                 "required": []
@@ -1488,27 +2273,84 @@ pub fn tool_definitions() -> Vec<Tool> {
             }),
         },
         Tool {
+            name: "tuning_write_and_observe".to_string(),
+            description: "Writes a GDB variable, then observes a matching telemetry series for a short window and returns tuning metrics. Requires confirm:true because it writes target state."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "expression": { "type": "string", "description": "GDB variable/expression to write." },
+                    "value": { "type": "string", "description": "Value passed to GDB set var." },
+                    "telemetryKey": { "type": "string", "description": "Raw or semantic telemetry key to observe. If omitted, query is used." },
+                    "query": { "type": "string", "description": "Natural language query used to find telemetry, e.g. yaw or pitch error." },
+                    "source": { "type": "string", "description": "Preferred telemetry source, default stream." },
+                    "observeMs": { "type": "integer", "description": "Observation window after write. Default 4000, clamped 1000..10000." },
+                    "targetValue": { "type": "number", "description": "Optional expected target/reference value for step metrics." },
+                    "confirm": { "type": "boolean", "description": "Must be true to write the variable." }
+                },
+                "required": ["expression", "value", "confirm"]
+            }),
+        },
+        Tool {
+            name: "tuning_step_response".to_string(),
+            description: "Runs a step-response observation, optionally writing a setpoint/control variable first, and returns overshoot, steady-state error, response speed, and oscillation trend. Requires confirm:true when writing."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "inputExpression": { "type": "string", "description": "Optional GDB variable to write before observing, such as a setpoint or kp." },
+                    "inputValue": { "type": "string", "description": "Value for inputExpression." },
+                    "telemetryKey": { "type": "string", "description": "Raw or semantic telemetry key to observe." },
+                    "query": { "type": "string", "description": "Natural-language telemetry query." },
+                    "source": { "type": "string", "description": "Preferred telemetry source, default stream." },
+                    "targetValue": { "type": "number", "description": "Expected final target/reference value." },
+                    "observeMs": { "type": "integer", "description": "Observation window after optional write. Default 5000, clamped 1000..15000." },
+                    "confirm": { "type": "boolean", "description": "Must be true when inputExpression/inputValue is provided." }
+                },
+                "required": []
+            }),
+        },
+        Tool {
+            name: "tuning_compare_before_after".to_string(),
+            description: "Compares two telemetry windows or captures and reports whether tuning improved mean, peak, steady-state error, and oscillation. Read-only, no confirm required."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "source": { "type": "string", "description": "Telemetry source, default stream." },
+                    "telemetryKey": { "type": "string", "description": "Raw or semantic telemetry key to compare." },
+                    "query": { "type": "string", "description": "Natural-language telemetry query." },
+                    "beforeCaptureId": { "type": "string", "description": "Optional capture id for the before dataset." },
+                    "afterCaptureId": { "type": "string", "description": "Optional capture id for the after dataset." },
+                    "splitTimestampMs": { "type": "integer", "description": "Optional timestamp splitting recent history into before/after windows." },
+                    "timeWindowMs": { "type": "integer", "description": "History window when captures are omitted. Default 10000." },
+                    "targetValue": { "type": "number", "description": "Optional reference value for both windows." }
+                },
+                "required": []
+            }),
+        },
+        Tool {
             name: "debug_get_source_context".to_string(),
-            description: "Returns a source code snippet around a given file:line. If file/line are omitted, uses the Inspector's current execution position. Supports contextLines (default 20, max 100) and sourceRoot for path resolution. Content is capped at 64KB. Read-only, no confirm required. / 获取源码上下文片段。file/line 可选，不传则使用 Inspector 当前执行位置。支持 contextLines（默认 20，最大 100）和 sourceRoot 路径解析。内容上限 64KB。只读，不需要 confirm。"
+            description: "Returns a source code snippet around a given file:line. If file/line are omitted, uses the Inspector current execution position. Supports contextLines and sourceRoot for path resolution. Content is capped at 64KB. Read-only, no confirm required."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "file": {
                         "type": "string",
-                        "description": "Source file path. If omitted, uses the Inspector's current execution position file. / 源码文件路径（可选），不传则使用 Inspector 当前执行位置的 file。"
+                        "description": "Source file path. If omitted, uses the Inspector current execution position file."
                     },
                     "line": {
                         "type": "integer",
-                        "description": "Target line number. If omitted, uses the Inspector's current execution position line. / 目标行号（可选），不传则使用 Inspector 当前执行位置的 line。"
+                        "description": "Target line number. If omitted, uses the Inspector current execution position line."
                     },
                     "sourceRoot": {
                         "type": "string",
-                        "description": "Source root directory for path resolution. If omitted, uses the Inspector's configured source root. / 源码根目录，用于路径解析。不传则使用 Inspector 已配置的 source root。"
+                        "description": "Source root directory for path resolution. If omitted, uses the configured Inspector source root."
                     },
                     "contextLines": {
                         "type": "integer",
-                        "description": "Number of context lines above and below the target line. Default 20, max 100. / 目标行上下的上下文行数，默认 20，最大 100。"
+                        "description": "Number of context lines above and below the target line. Default 20, max 100."
                     }
                 },
                 "required": []
@@ -1556,18 +2398,18 @@ pub fn tool_definitions() -> Vec<Tool> {
         },
         Tool {
             name: "debug_open_source_location".to_string(),
-            description: "Sets the Inspector's current source location (file + line). The Inspector window will jump to this position on next refresh and a timeline event is recorded. Does not affect target execution. Read-only, no confirm required. / 设置 Inspector 当前源码位置（file + line），Inspector 窗口下次刷新跳到该位置并记录 timeline 事件。不影响目标执行。只读，不需要 confirm。"
+            description: "Sets the Inspector current source location (file + line). The Inspector window will jump to this position on next refresh and a timeline event is recorded. Does not affect target execution. Read-only, no confirm required."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "file": {
                         "type": "string",
-                        "description": "Source file path. / 源码文件路径。"
+                        "description": "Source file path."
                     },
                     "line": {
                         "type": "integer",
-                        "description": "Line number. / 行号。"
+                        "description": "Line number."
                     }
                 },
                 "required": ["file", "line"]
@@ -1582,7 +2424,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
     let args = args.unwrap_or(&no_args);
 
     match name {
-        // ── Existing read-only tools ────────────────────────────────────
+        // Existing read-only tools
         "get_backend_status" => {
             let status = get_backend_status();
             match serde_json::to_string_pretty(&status) {
@@ -2392,7 +3234,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             let per_eval_timeout = extract_opt_u64(args, "timeoutMs")
                 .unwrap_or(1000)
                 .clamp(200, 10000);
-            let halt_if_running = extract_opt_bool(args, "haltIfRunning").unwrap_or(false);
+            let halt_if_running = extract_opt_bool(args, "haltIfRunning").unwrap_or(true);
             let resume_after = extract_opt_bool(args, "resumeAfter").unwrap_or(false);
             let state = app.state::<GdbProcessState>();
             let _lock = match state.command_lock.lock() {
@@ -2544,7 +3386,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }
         }
 
-        // ── gdb_evaluate_expression ─────────────────────────────────────
+        // gdb_evaluate_expression
         "gdb_evaluate_expression" => {
             let expression = match extract_string_arg(args, "expression") {
                 Ok(v) => v,
@@ -2567,7 +3409,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }
         }
 
-        // ── gdb_evaluate_expressions (batch, auto-chunked) ───────────────
+        // gdb_evaluate_expressions (batch, auto-chunked)
         "gdb_evaluate_expressions" => {
             const MAX_EXPRS: usize = 256;
             const CHUNK_SIZE: usize = 32;
@@ -2656,7 +3498,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }
         }
 
-        // ── gdb_read_expressions_safe ───────────────────────────────────
+        // gdb_read_expressions_safe
         "gdb_read_expressions_safe" => {
             const MAX_EXPRS: usize = 256;
             const CHUNK_SIZE: usize = 32;
@@ -2749,7 +3591,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                             // despite the missing *stopped event (known OpenOCD/GDB desync).
                             match verify_target_halted(&state, Some(app), false) {
                                 Ok(true) => {
-                                    // Target is actually halted — proceed with reads
+                                    // Target is actually halted; proceed with reads
                                     warnings.push(halt_err.clone());
                                     warnings.push(
                                         "verify_target_halted probe succeeded: target is halted despite missing *stopped event."
@@ -2859,7 +3701,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }
         }
 
-        // ── gdb_send_mi_command ─────────────────────────────────────────
+        // gdb_send_mi_command
         "gdb_send_mi_command" => {
             let command = match extract_string_arg(args, "command") {
                 Ok(v) => v,
@@ -2904,7 +3746,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }
         }
 
-        // ── read_memory_u32 ─────────────────────────────────────────────
+        // read_memory_u32
         "read_memory_u32" => {
             let address = match extract_string_arg(args, "address") {
                 Ok(v) => v,
@@ -2928,7 +3770,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }
         }
 
-        // ── read_memory_bytes ───────────────────────────────────────────
+        // read_memory_bytes
         "read_memory_bytes" => {
             let address = match extract_string_arg(args, "address") {
                 Ok(v) => v,
@@ -3022,7 +3864,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }
         }
 
-        // ── target_continue ─────────────────────────────────────────────
+        // target_continue
         "target_continue" => {
             if let Err(e) = require_confirm(args, "target_continue") {
                 return e;
@@ -3048,7 +3890,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }
         }
 
-        // ── target_interrupt ────────────────────────────────────────────
+        // target_interrupt
         "target_interrupt" => {
             let state = app.state::<GdbProcessState>();
             let _lock = match state.command_lock.lock() {
@@ -3090,7 +3932,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }
         }
 
-        // ── target_reset_halt ───────────────────────────────────────────
+        // target_reset_halt
         "target_reset_halt" => {
             if let Err(e) = require_confirm(args, "target_reset_halt") {
                 return e;
@@ -3140,7 +3982,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }))
         }
 
-        // ── target_reset_run ────────────────────────────────────────────
+        // target_reset_run
         "target_reset_run" => {
             if let Err(e) = require_confirm(args, "target_reset_run") {
                 return e;
@@ -3175,7 +4017,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }
         }
 
-        // ── write_gdb_variable ──────────────────────────────────────────
+        // write_gdb_variable
         "write_gdb_variable" => {
             if let Err(e) = require_confirm(args, "write_gdb_variable") {
                 return e;
@@ -3259,7 +4101,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 // Probe GDB to check if target is actually halted despite missing *stopped event
                 match verify_target_halted(&state, Some(app), false) {
                     Ok(true) => {
-                        // Target is actually halted — allow write to proceed
+                        // Target is actually halted allow write to proceed
                     }
                     _ => {
                         let result = json!({
@@ -3343,7 +4185,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }
         }
 
-        // ── gdb_list_breakpoints ───────────────────────────────────────
+        // gdb_list_breakpoints
         "gdb_list_breakpoints" => {
             let state = app.state::<GdbProcessState>();
             let _lock = match state.command_lock.lock() {
@@ -3381,7 +4223,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }
         }
 
-        // ── gdb_set_breakpoint ─────────────────────────────────────────
+        // gdb_set_breakpoint
         "gdb_set_breakpoint" => {
             if let Err(e) = require_confirm(args, "gdb_set_breakpoint") {
                 return e;
@@ -3547,7 +4389,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }
         }
 
-        // ── gdb_delete_breakpoint ──────────────────────────────────────
+        // gdb_delete_breakpoint
         "gdb_delete_breakpoint" => {
             if let Err(e) = require_confirm(args, "gdb_delete_breakpoint") {
                 return e;
@@ -3633,7 +4475,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }
         }
 
-        // ── target_step ────────────────────────────────────────────────
+        // target_step
         "target_step" => {
             if let Err(e) = require_confirm(args, "target_step") {
                 return e;
@@ -3794,7 +4636,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }
         }
 
-        // ── target_next ────────────────────────────────────────────────
+        // target_next
         "__legacy_target_next" => {
             if let Err(e) = require_confirm(args, "target_next") {
                 return e;
@@ -3901,7 +4743,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }
         }
 
-        // ── serial_write ────────────────────────────────────────────────
+        // serial_write
         "serial_write" => {
             if let Err(e) = require_confirm(args, "serial_write") {
                 return e;
@@ -3988,7 +4830,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }
         }
 
-        // ── serial_open ────────────────────────────────────────────────
+        // serial_open
         "serial_open" => {
             if let Err(e) = require_confirm(args, "serial_open") {
                 return e;
@@ -4044,7 +4886,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }
         }
 
-        // ── serial_close ───────────────────────────────────────────────
+        // serial_close
         "serial_close" => {
             if let Err(e) = require_confirm(args, "serial_close") {
                 return e;
@@ -4059,7 +4901,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }
         }
 
-        // ── serial_clear_counters ──────────────────────────────────────
+        // serial_clear_counters
         "serial_clear_counters" => {
             if let Err(e) = require_confirm(args, "serial_clear_counters") {
                 return e;
@@ -4074,7 +4916,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }
         }
 
-        // ── debug_get_session_state ────────────────────────────────────
+        // debug_get_session_state
         "debug_get_session_state" => {
             let inspector = app.state::<DebugInspectorState>();
             // Sync target summary first (best-effort)
@@ -4134,7 +4976,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }
         }
 
-        // ── debug_clear_session_timeline ───────────────────────────────
+        // debug_clear_session_timeline
         "debug_clear_session_timeline" => {
             // Actual clear happens in update_side_state via record_mcp_tool_event.
             // Here we just confirm success.
@@ -4148,12 +4990,12 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }
         }
 
-        // ── debug_export_session_report ────────────────────────────────
+        // debug_export_session_report
         "debug_export_session_report" => {
             let inspector = app.state::<DebugInspectorState>();
             crate::commands::inspector::sync_frame_after_control(app);
             let snapshot = inspector.snapshot();
-            ToolResult::text(debug_session_report_markdown(&snapshot))
+            ToolResult::text(debug_session_report_markdown_with_context(&snapshot, app))
         }
 
         "debug_get_session_timeline" => {
@@ -4317,6 +5159,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 .clamp(1, 120);
             let position_summary = debug_position_summary(&snapshot);
             let recommendations = build_recommendations(&snapshot, &position_summary);
+            let session_health = mcp_session_health_value(app);
 
             let mut recent_timeline: Vec<Value> = snapshot
                 .timeline
@@ -4408,6 +5251,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                     "elfPath": snapshot.target.elf_path,
                     "positionSummary": position_summary,
                 },
+                "sessionHealth": session_health,
                 "recommendations": recommendations,
                 "counts": {
                     "breakpoints": snapshot.breakpoints.len(),
@@ -4424,7 +5268,61 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }))
         }
 
-        // ── debug_get_source_context ──────────────────────────────────
+        // telemetry_suggest_series
+        "get_mcp_session_health" => json_text(mcp_session_health_value(app)),
+
+        "get_mcp_permission_policy" => json_text(mcp_permission_policy_value()),
+
+        "telemetry_suggest_series" | "telemetry_find_series" => {
+            let telemetry = app.state::<TelemetryHistoryState>();
+            let max_series = extract_opt_usize(args, "maxSeries")
+                .unwrap_or(16)
+                .clamp(1, 64);
+            let source_filter = args
+                .get("source")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let query = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let normalized_query = query.map(normalize_for_match);
+            let generated_at_ms = timestamp_ms();
+            let window_ms = extract_opt_u64(args, "timeWindowMs").unwrap_or(10_000);
+            let since_ms = generated_at_ms.saturating_sub(window_ms as u128);
+            let candidates: Vec<Value> = find_telemetry_candidates(
+                &telemetry,
+                source_filter,
+                query,
+                Some(since_ms),
+                256,
+                max_series,
+            )
+            .into_iter()
+            .map(|(score, reasons, snap)| {
+                telemetry_candidate_value(snap, generated_at_ms, score, reasons, false)
+            })
+            .collect();
+
+            return json_text(json!({
+                "generatedAtMs": generated_at_ms,
+                "query": query,
+                "normalizedQuery": normalized_query.clone(),
+                "source": source_filter,
+                "timeWindowMs": window_ms,
+                "candidateCount": candidates.len(),
+                "candidates": candidates,
+                "nextSuggestion": if candidates.is_empty() {
+                    "No recent telemetry series matched. Ask the user to enable a GDB watch or stream variable in OctoLink, then retry."
+                } else {
+                    "Pick the best source+key from candidates, then call telemetry_start_capture or telemetry_get_history."
+                }
+            }));
+        }
+
+        // telemetry_list_series
         "telemetry_list_series" => {
             let telemetry = app.state::<TelemetryHistoryState>();
             let max_series = extract_opt_usize(args, "maxSeries")
@@ -4440,7 +5338,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 .and_then(|v| v.as_str())
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(|s| s.to_lowercase());
+                .map(normalize_for_match);
             let generated_at_ms = timestamp_ms();
             let window_ms = extract_opt_u64(args, "timeWindowMs").unwrap_or(10_000);
             let since_ms = generated_at_ms.saturating_sub(window_ms as u128);
@@ -4448,11 +5346,11 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
 
             if let Some(query) = query.as_deref() {
                 series.retain(|snapshot| {
-                    snapshot.key.to_lowercase().contains(query)
+                    normalize_for_match(&snapshot.key).contains(query)
                         || snapshot
                             .label
                             .as_deref()
-                            .map(|label| label.to_lowercase().contains(query))
+                            .map(|label| normalize_for_match(label).contains(query))
                             .unwrap_or(false)
                 });
             }
@@ -4528,7 +5426,12 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                     extract_opt_u64(args, "timeWindowMs")
                         .map(|window| generated_at_ms.saturating_sub(window as u128))
                 });
-            let mut series = telemetry.get_history(source, key, since_ms, limit);
+            let resolved = key.and_then(|selector| {
+                resolve_telemetry_key(&telemetry, source, Some(selector), since_ms)
+            });
+            let resolved_source = resolved.as_ref().map(|s| s.source.as_str()).or(source);
+            let resolved_key = resolved.as_ref().map(|s| s.key.as_str()).or(key);
+            let mut series = telemetry.get_history(resolved_source, resolved_key, since_ms, limit);
             let total_series_count = series.len();
             if series.len() > max_series {
                 series.truncate(max_series);
@@ -4540,6 +5443,9 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 "generatedAtMs": generated_at_ms,
                 "source": source,
                 "key": key,
+                "resolvedSource": resolved_source,
+                "resolvedKey": resolved_key,
+                "resolvedSemanticKey": resolved.as_ref().and_then(telemetry_semantic_key),
                 "sinceMs": since_ms,
                 "limitPerSeries": limit,
                 "maxSeries": max_series,
@@ -4571,9 +5477,27 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                     .filter(|s| !s.is_empty())
                     .map(ToString::to_string)
             };
-            let source = clean_string("source");
-            let key = clean_string("key");
-            let recent_matches = telemetry.get_history(source.as_deref(), key.as_deref(), None, 1);
+            let mut source = clean_string("source");
+            let mut key = clean_string("key");
+            let allow_empty = extract_opt_bool(args, "allowEmptyCapture").unwrap_or(false);
+            let generated_at_ms = timestamp_ms();
+            let recent_window_ms = extract_opt_u64(args, "recentWindowMs").unwrap_or(10_000);
+            let recent_since_ms = generated_at_ms.saturating_sub(recent_window_ms as u128);
+            let requested_key = key.clone();
+            let resolved = key.as_deref().and_then(|selector| {
+                resolve_telemetry_key(
+                    &telemetry,
+                    source.as_deref(),
+                    Some(selector),
+                    Some(recent_since_ms),
+                )
+            });
+            if let Some(snapshot) = resolved.as_ref() {
+                source = Some(snapshot.source.clone());
+                key = Some(snapshot.key.clone());
+            }
+            let recent_matches =
+                telemetry.get_history(source.as_deref(), key.as_deref(), Some(recent_since_ms), 1);
             let key_status = if source.is_some() || key.is_some() {
                 if recent_matches.is_empty() {
                     "noRecentSamples"
@@ -4583,6 +5507,100 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             } else {
                 "unfilteredCapture"
             };
+
+            // Guard: if source/key specified but no recent samples, reject unless allowEmptyCapture
+            if key_status == "noRecentSamples" && !allow_empty {
+                let query_lower = key.as_ref().map(|value| normalize_for_match(value));
+                let mut suggestions =
+                    telemetry.get_history(source.as_deref(), None, Some(recent_since_ms), 64);
+                if suggestions.is_empty() && source.is_some() {
+                    suggestions = telemetry.get_history(None, None, Some(recent_since_ms), 64);
+                }
+                suggestions.sort_by(|a, b| {
+                    let a_ts = a.samples.last().map(|s| s.timestamp_ms).unwrap_or(0);
+                    let b_ts = b.samples.last().map(|s| s.timestamp_ms).unwrap_or(0);
+                    let score = |snap: &TelemetrySeriesSnapshot| -> i32 {
+                        let Some(query) = query_lower.as_deref() else {
+                            return 0;
+                        };
+                        let key_norm = normalize_for_match(&snap.key);
+                        let label_norm = snap
+                            .label
+                            .as_deref()
+                            .map(|label| normalize_for_match(label));
+                        if key_norm == *query {
+                            300
+                        } else if key_norm.contains(query) {
+                            180
+                        } else if query.contains(&key_norm) {
+                            120
+                        } else if label_norm
+                            .as_deref()
+                            .map(|label| label.contains(query))
+                            .unwrap_or(false)
+                        {
+                            100
+                        } else {
+                            0
+                        }
+                    };
+                    score(b)
+                        .cmp(&score(a))
+                        .then(b_ts.cmp(&a_ts))
+                        .then(a.source.cmp(&b.source))
+                        .then(a.key.cmp(&b.key))
+                });
+                suggestions.truncate(16);
+                let suggested_series: Vec<Value> = suggestions
+                    .into_iter()
+                    .map(|snap| {
+                        let stats = telemetry_sample_stats(&snap.samples, generated_at_ms);
+                        let semantic_key = telemetry_semantic_key(&snap);
+                        let display_name = telemetry_display_name(&snap);
+                        let unit = telemetry_unit_for_name(&display_name);
+                        let mut reasons = Vec::new();
+                        if let Some(rate) = stats.get("sampleRateHz").and_then(|v| v.as_f64()) {
+                            if rate > 0.0 {
+                                reasons.push(format!("active at ~{:.1} Hz", rate));
+                            }
+                        }
+                        if let Some(age) = stats.get("ageMs").and_then(|v| v.as_f64()) {
+                            if age < 5000.0 {
+                                reasons.push("fresh data".to_string());
+                            }
+                        }
+                        if let Some(count) = stats.get("count").and_then(|v| v.as_u64()) {
+                            if count > 10 {
+                                reasons.push(format!("{} samples cached", count));
+                            }
+                        }
+                        json!({
+                            "source": snap.source,
+                            "key": snap.key,
+                            "semanticKey": semantic_key,
+                            "displayName": display_name,
+                            "unit": unit,
+                            "label": snap.label,
+                            "reasons": reasons,
+                            "summary": stats,
+                        })
+                    })
+                    .collect();
+
+                return json_text(json!({
+                    "captureUsable": false,
+                    "keyStatus": key_status,
+                    "source": source,
+                    "key": key,
+                    "requestedKey": requested_key,
+                    "resolvedSemanticKey": resolved.as_ref().and_then(telemetry_semantic_key),
+                    "recentWindowMs": recent_window_ms,
+                    "suggestedSeries": suggested_series,
+                    "hint": "The requested source/key has no recent samples. Pick one of suggestedSeries and retry, or call telemetry_suggest_series / telemetry_list_series to discover available keys. Pass allowEmptyCapture:true to force creation anyway.",
+                    "conditionSyntax": "Use numeric comparisons over 'value' or 'v': value > 10, v <= 0.5, value == 1.",
+                }));
+            }
+
             let session = telemetry.start_capture(
                 clean_string("name"),
                 source.clone(),
@@ -4593,12 +5611,16 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             );
             json_text(json!({
                 "capture": session,
+                "captureUsable": true,
                 "keyStatus": key_status,
+                "requestedKey": requested_key,
+                "resolvedSemanticKey": resolved.as_ref().and_then(telemetry_semantic_key),
+                "recentWindowMs": recent_window_ms,
                 "conditionSyntax": "Use numeric comparisons over 'value' or 'v': value > 10, v <= 0.5, value == 1.",
                 "durationGuard": "Set maxDurationMs to stop automatically after capture starts, or call telemetry_stop_capture manually.",
                 "userFlow": "If the variable/threshold is unclear, ask the user which source/key and start/stop condition they want before creating the capture.",
-                "next": if key_status == "noRecentSamples" {
-                    "No recent samples matched this source/key. Call telemetry_list_series to discover available keys, or ask the user to enable the matching GDB watch/stream variable."
+                "next": if key_status == "unfilteredCapture" {
+                    "Unfiltered capture created. Wait for matching telemetry to arrive, then call telemetry_get_capture or telemetry_list_captures."
                 } else {
                     "Wait for matching telemetry to arrive, then call telemetry_get_capture or telemetry_list_captures."
                 }
@@ -4650,6 +5672,307 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 }
                 None => ToolResult::error(format!("Telemetry capture '{}' not found", id)),
             }
+        }
+
+        "tuning_write_and_observe" => {
+            if let Err(e) = require_confirm(args, "tuning_write_and_observe") {
+                return e;
+            }
+            let expression = match extract_string_arg(args, "expression") {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            let value = match extract_string_arg(args, "value") {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            let observe_ms = extract_opt_u64(args, "observeMs")
+                .unwrap_or(4000)
+                .clamp(1000, 10000);
+            let source = args
+                .get("source")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or(Some("stream"));
+            let selector = args
+                .get("telemetryKey")
+                .or_else(|| args.get("key"))
+                .or_else(|| args.get("query"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(expression.as_str());
+            let target_value = args.get("targetValue").and_then(|v| v.as_f64());
+            let telemetry = app.state::<TelemetryHistoryState>();
+            let before_end = timestamp_ms();
+            let before_since = before_end.saturating_sub(observe_ms as u128);
+            let before =
+                resolve_telemetry_key(&telemetry, source, Some(selector), Some(before_since));
+            let write_args = json!({
+                "expression": expression,
+                "value": value,
+                "confirm": true,
+            });
+            let write_started_ms = timestamp_ms();
+            let write_result = call_tool("write_gdb_variable", app, Some(&write_args));
+            std::thread::sleep(Duration::from_millis(observe_ms));
+            let after_since = write_started_ms;
+            let after =
+                resolve_telemetry_key(&telemetry, source, Some(selector), Some(after_since));
+            let chosen = after.as_ref().or(before.as_ref());
+            let Some(chosen) = chosen else {
+                let suggestions = find_telemetry_candidates(
+                    &telemetry,
+                    source,
+                    Some(selector),
+                    Some(before_since),
+                    256,
+                    8,
+                )
+                .into_iter()
+                .map(|(score, reasons, snap)| {
+                    telemetry_candidate_value(snap, timestamp_ms(), score, reasons, false)
+                })
+                .collect::<Vec<_>>();
+                return json_text(json!({
+                    "success": false,
+                    "writeResult": write_result,
+                    "telemetryUsable": false,
+                    "selector": selector,
+                    "suggestedSeries": suggestions,
+                    "message": "Variable write was attempted, but no matching telemetry samples were available for observation."
+                }));
+            };
+            let before_samples = before
+                .as_ref()
+                .map(|s| s.samples.clone())
+                .unwrap_or_default();
+            let after_samples = telemetry
+                .get_history(
+                    Some(&chosen.source),
+                    Some(&chosen.key),
+                    Some(after_since),
+                    5000,
+                )
+                .into_iter()
+                .next()
+                .map(|s| s.samples)
+                .unwrap_or_default();
+            let metrics = tuning_metrics(&after_samples, target_value);
+            json_text(json!({
+                "success": true,
+                "writeResult": write_result,
+                "telemetryUsable": !after_samples.is_empty(),
+                "observedMs": observe_ms,
+                "series": {
+                    "source": chosen.source,
+                    "key": chosen.key,
+                    "semanticKey": telemetry_semantic_key(chosen),
+                    "displayName": telemetry_display_name(chosen),
+                    "unit": telemetry_unit_for_name(&telemetry_display_name(chosen)),
+                },
+                "beforeSummary": telemetry_sample_stats(&before_samples, timestamp_ms()),
+                "afterSummary": telemetry_sample_stats(&after_samples, timestamp_ms()),
+                "metrics": metrics,
+                "recommendation": "Use tuning_compare_before_after or repeat with a different parameter if overshoot, steadyStateError, or oscillationTrend is not acceptable."
+            }))
+        }
+
+        "tuning_step_response" => {
+            let input_expression = args
+                .get("inputExpression")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let input_value = args
+                .get("inputValue")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if input_expression.is_some() || input_value.is_some() {
+                if let Err(e) = require_confirm(args, "tuning_step_response") {
+                    return e;
+                }
+            }
+            let observe_ms = extract_opt_u64(args, "observeMs")
+                .unwrap_or(5000)
+                .clamp(1000, 15000);
+            let source = args
+                .get("source")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or(Some("stream"));
+            let selector = args
+                .get("telemetryKey")
+                .or_else(|| args.get("key"))
+                .or_else(|| args.get("query"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let Some(selector) = selector else {
+                return json_text(json!({
+                    "success": false,
+                    "telemetryUsable": false,
+                    "message": "Missing telemetry selector. Pass telemetryKey/key/query, or call telemetry_find_series first.",
+                    "nextSuggestion": "Call telemetry_find_series with a natural-language query such as yaw, pitch error, imu, or motor speed."
+                }));
+            };
+            let target_value = args.get("targetValue").and_then(|v| v.as_f64());
+            let write_result = match (input_expression, input_value) {
+                (Some(expr), Some(val)) => {
+                    let write_args = json!({ "expression": expr, "value": val, "confirm": true });
+                    Some(call_tool("write_gdb_variable", app, Some(&write_args)))
+                }
+                (None, None) => None,
+                _ => {
+                    return ToolResult::error(
+                        "inputExpression and inputValue must be provided together.".to_string(),
+                    )
+                }
+            };
+            let started_ms = timestamp_ms();
+            std::thread::sleep(Duration::from_millis(observe_ms));
+            let telemetry = app.state::<TelemetryHistoryState>();
+            let Some(series) =
+                resolve_telemetry_key(&telemetry, source, Some(selector), Some(started_ms))
+            else {
+                let suggestions = find_telemetry_candidates(
+                    &telemetry,
+                    source,
+                    Some(selector),
+                    Some(started_ms.saturating_sub(10_000)),
+                    256,
+                    8,
+                )
+                .into_iter()
+                .map(|(score, reasons, snap)| {
+                    telemetry_candidate_value(snap, timestamp_ms(), score, reasons, false)
+                })
+                .collect::<Vec<_>>();
+                return json_text(json!({
+                    "success": false,
+                    "telemetryUsable": false,
+                    "writeResult": write_result,
+                    "selector": selector,
+                    "suggestedSeries": suggestions,
+                    "message": "No telemetry samples were available for the step response window."
+                }));
+            };
+            let samples = telemetry
+                .get_history(
+                    Some(&series.source),
+                    Some(&series.key),
+                    Some(started_ms),
+                    5000,
+                )
+                .into_iter()
+                .next()
+                .map(|s| s.samples)
+                .unwrap_or_default();
+            let metrics = tuning_metrics(&samples, target_value);
+            json_text(json!({
+                "success": true,
+                "writeResult": write_result,
+                "observedMs": observe_ms,
+                "series": {
+                    "source": series.source,
+                    "key": series.key,
+                    "semanticKey": telemetry_semantic_key(&series),
+                    "displayName": telemetry_display_name(&series),
+                    "unit": telemetry_unit_for_name(&telemetry_display_name(&series)),
+                },
+                "summary": telemetry_sample_stats(&samples, timestamp_ms()),
+                "metrics": metrics,
+                "recommendation": "Lower gain if overshoot or oscillationTrend is high; increase gain if responseTimeMs is too slow and oscillation is low."
+            }))
+        }
+
+        "tuning_compare_before_after" => {
+            let telemetry = app.state::<TelemetryHistoryState>();
+            let target_value = args.get("targetValue").and_then(|v| v.as_f64());
+            let before_capture = args.get("beforeCaptureId").and_then(|v| v.as_str());
+            let after_capture = args.get("afterCaptureId").and_then(|v| v.as_str());
+            let before_samples;
+            let after_samples;
+            let source = args
+                .get("source")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or(Some("stream"));
+            let selector = args
+                .get("telemetryKey")
+                .or_else(|| args.get("key"))
+                .or_else(|| args.get("query"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let (Some(before_id), Some(after_id)) = (before_capture, after_capture) {
+                before_samples = telemetry
+                    .get_capture(before_id)
+                    .map(|capture| capture.samples)
+                    .unwrap_or_default();
+                after_samples = telemetry
+                    .get_capture(after_id)
+                    .map(|capture| capture.samples)
+                    .unwrap_or_default();
+            } else {
+                let now = timestamp_ms();
+                let window_ms = extract_opt_u64(args, "timeWindowMs").unwrap_or(10_000);
+                let split = args
+                    .get("splitTimestampMs")
+                    .and_then(|v| v.as_u64())
+                    .map(u128::from)
+                    .unwrap_or(now.saturating_sub((window_ms / 2) as u128));
+                let since = now.saturating_sub(window_ms as u128);
+                let Some(series) = resolve_telemetry_key(&telemetry, source, selector, Some(since))
+                else {
+                    return json_text(json!({
+                        "success": false,
+                        "telemetryUsable": false,
+                        "message": "No matching telemetry series found. Call telemetry_find_series first."
+                    }));
+                };
+                let samples = telemetry
+                    .get_history(Some(&series.source), Some(&series.key), Some(since), 5000)
+                    .into_iter()
+                    .next()
+                    .map(|s| s.samples)
+                    .unwrap_or_default();
+                before_samples = samples
+                    .iter()
+                    .filter(|s| s.timestamp_ms < split)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                after_samples = samples
+                    .iter()
+                    .filter(|s| s.timestamp_ms >= split)
+                    .cloned()
+                    .collect::<Vec<_>>();
+            }
+            let before_metrics = tuning_metrics(&before_samples, target_value);
+            let after_metrics = tuning_metrics(&after_samples, target_value);
+            let improved = before_metrics
+                .get("tailStddev")
+                .and_then(|v| v.as_f64())
+                .zip(after_metrics.get("tailStddev").and_then(|v| v.as_f64()))
+                .map(|(before, after)| after <= before)
+                .unwrap_or(false);
+            json_text(json!({
+                "success": true,
+                "beforeSummary": telemetry_sample_stats(&before_samples, timestamp_ms()),
+                "afterSummary": telemetry_sample_stats(&after_samples, timestamp_ms()),
+                "beforeMetrics": before_metrics,
+                "afterMetrics": after_metrics,
+                "improved": improved,
+                "recommendation": if improved {
+                    "After window is at least as stable as before. Check steadyStateError and responseTimeMs for final tuning."
+                } else {
+                    "After window is noisier or less stable. Consider reducing gain or checking mechanical/measurement noise."
+                }
+            }))
         }
 
         "debug_get_source_context" => {
@@ -4754,7 +6077,11 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 };
             }
 
-            let content = source_result.content.unwrap();
+            let Some(content) = source_result.content else {
+                return ToolResult::error(
+                    "Source content missing after successful source lookup".to_string(),
+                );
+            };
             let all_lines: Vec<&str> = content.lines().collect();
             let total_lines = all_lines.len();
 
@@ -4815,7 +6142,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }
         }
 
-        // ── debug_open_source_location ─────────────────────────────────
+        // debug_open_source_location
         "debug_open_source_location" => {
             let file = match extract_string_arg(args, "file") {
                 Ok(v) => v,
@@ -4836,7 +6163,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             inspector.update_source_location(&file, line, None, None);
 
             // Best-effort: focus the inspector window if it is already open.
-            // Does NOT auto-create the window — user must open it manually from the menu.
+            // Does not auto-create the window; user must open it manually from the menu.
             {
                 use tauri::Manager;
                 if let Some(win) = app.get_webview_window("inspector") {
@@ -4861,7 +6188,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
     }
 }
 
-// ── Recommendations builder ───────────────────────────────────────────────
+// Recommendations builder
 
 /// Build a compact recommendations object for the agent to quickly decide the next action.
 fn build_recommendations(
@@ -4907,7 +6234,7 @@ fn build_recommendations(
             json!({}),
         )
     } else if target_state == "stopped" {
-        // Target is halted — suggest inspection
+        // Target is halted; suggest inspection
         if snapshot.current_source_location.is_some() {
             (
                 "Target is stopped. Read variables at current location or step through code.",
@@ -4941,7 +6268,7 @@ fn build_recommendations(
     })
 }
 
-// ── Private helpers (copied from commands/memory.rs) ───────────────────────
+// Private helpers (copied from commands/memory.rs)
 
 /// Validate a breakpoint ID: digits only, or dotted digits like "1.2".
 fn is_valid_breakpoint_id(id: &str) -> bool {
@@ -5041,6 +6368,75 @@ mod tests {
     }
 
     #[test]
+    fn normalize_for_match_ignores_common_separators() {
+        assert_eq!(
+            normalize_for_match("mini gimbal-pitch_error"),
+            "minigimbalpitcherror"
+        );
+        assert_eq!(
+            normalize_for_match("mini_gimbal_pitch_error"),
+            normalize_for_match("mini gimbal pitch error")
+        );
+    }
+
+    #[test]
+    fn telemetry_semantic_key_uses_default_stream_binding() {
+        let snapshot = TelemetrySeriesSnapshot {
+            source: "stream".to_string(),
+            key: "stream:214".to_string(),
+            label: Some("var_214 stream:214".to_string()),
+            count: 1,
+            samples: vec![TelemetrySample {
+                timestamp_ms: 1000,
+                source: "stream".to_string(),
+                key: "stream:214".to_string(),
+                label: Some("var_214".to_string()),
+                value: Some(12.5),
+                text: Some("12.5".to_string()),
+                raw: Some("bin:214".to_string()),
+            }],
+        };
+        assert_eq!(
+            telemetry_semantic_key(&snapshot).as_deref(),
+            Some("mini_gimbal_imu_yaw")
+        );
+        assert_eq!(telemetry_display_name(&snapshot), "mini_gimbal_imu_yaw");
+        assert_eq!(
+            telemetry_unit_for_name(&telemetry_display_name(&snapshot)),
+            Some("deg")
+        );
+        let query = normalize_for_match("yaw");
+        let (score, reasons) = telemetry_query_score(&snapshot, Some(&query));
+        assert!(score > 0);
+        assert!(reasons
+            .iter()
+            .any(|r| r.contains("semantic") || r.contains("match")));
+    }
+
+    #[test]
+    fn tuning_metrics_reports_basic_step_response() {
+        let samples: Vec<TelemetrySample> = [0.0, 4.0, 8.0, 11.0, 10.2, 10.0]
+            .into_iter()
+            .enumerate()
+            .map(|(i, value)| TelemetrySample {
+                timestamp_ms: (i as u128) * 100,
+                source: "stream".to_string(),
+                key: "stream:214".to_string(),
+                label: Some("mini_gimbal_imu_yaw".to_string()),
+                value: Some(value),
+                text: Some(value.to_string()),
+                raw: None,
+            })
+            .collect();
+        let metrics = tuning_metrics(&samples, Some(10.0));
+        assert_eq!(metrics["usable"], true);
+        assert_eq!(metrics["sampleCount"], 6);
+        assert_eq!(metrics["responseTimeMs"], 400);
+        assert!(metrics["overshoot"].as_f64().unwrap() >= 1.0);
+        assert_eq!(metrics["oscillationTrend"], "stable_or_settling");
+    }
+
+    #[test]
     fn is_valid_breakpoint_id_accepts_digits() {
         assert!(is_valid_breakpoint_id("1"));
     }
@@ -5065,7 +6461,7 @@ mod tests {
         assert!(!is_valid_breakpoint_id("abc"));
     }
 
-    // ── build_recommendations ──────────────────────────────────────────
+    // build_recommendations
 
     use crate::state::{
         DebugInspectorStateSnapshot, InspectorBreakpointInfo, InspectorSourceLocation,
@@ -5129,7 +6525,7 @@ mod tests {
     #[test]
     fn recommendations_gdb_not_running() {
         let snapshot = make_snapshot(false, "unknown", false, false, vec![]);
-        let rec = build_recommendations(&snapshot, "GDB 未连接");
+        let rec = build_recommendations(&snapshot, "GDB not running");
         assert_eq!(rec["mcpReady"], false);
         assert_eq!(rec["gdbRunning"], false);
         assert_eq!(rec["recommendedTool"], "get_gdb_status");
@@ -5155,7 +6551,7 @@ mod tests {
     #[test]
     fn recommendations_target_running() {
         let snapshot = make_snapshot(true, "running", true, false, vec![]);
-        let rec = build_recommendations(&snapshot, "目标运行中");
+        let rec = build_recommendations(&snapshot, "target running");
         assert_eq!(rec["mcpReady"], true);
         assert_eq!(rec["targetState"], "running");
         assert_eq!(rec["recommendedTool"], "target_interrupt");
@@ -5168,7 +6564,7 @@ mod tests {
     #[test]
     fn recommendations_target_stopped_with_source() {
         let snapshot = make_snapshot(true, "stopped", true, true, vec![]);
-        let rec = build_recommendations(&snapshot, "stopped · main:42");
+        let rec = build_recommendations(&snapshot, "stopped at main:42");
         assert_eq!(rec["mcpReady"], true);
         assert_eq!(rec["targetState"], "stopped");
         assert_eq!(rec["recommendedTool"], "gdb_evaluate_expressions");
@@ -5181,7 +6577,7 @@ mod tests {
     #[test]
     fn recommendations_target_stopped_no_source() {
         let snapshot = make_snapshot(true, "stopped", true, false, vec![]);
-        let rec = build_recommendations(&snapshot, "stopped · 0x08001000");
+        let rec = build_recommendations(&snapshot, "stopped at 0x08001000");
         assert_eq!(rec["recommendedTool"], "debug_get_source_context");
     }
 
@@ -5198,7 +6594,7 @@ mod tests {
             ),
         ];
         let snapshot = make_snapshot(true, "stopped", true, true, errors);
-        let rec = build_recommendations(&snapshot, "stopped · main:42");
+        let rec = build_recommendations(&snapshot, "stopped at main:42");
         let recent_errors = rec["recentErrors"].as_array().unwrap();
         assert_eq!(recent_errors.len(), 2);
         // Timeline is iterated in reverse (most recent first)
@@ -5212,7 +6608,7 @@ mod tests {
             .map(|i| (format!("tool_{}", i), format!("error {}", i)))
             .collect();
         let snapshot = make_snapshot(true, "stopped", true, true, errors);
-        let rec = build_recommendations(&snapshot, "stopped · main:42");
+        let rec = build_recommendations(&snapshot, "stopped at main:42");
         let recent_errors = rec["recentErrors"].as_array().unwrap();
         assert_eq!(recent_errors.len(), 5);
     }

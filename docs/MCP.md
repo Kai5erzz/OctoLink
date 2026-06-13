@@ -55,6 +55,8 @@ Messages without an `id` field (or with `"id":null`) are **notifications**. Per 
 | `get_offline_symbol_status` | Symbol indexer: running, ready, source/variable counts | - |
 | `get_debug_context` | Single snapshot of all debug subsystems (backend, OpenOCD, GDB, serial, offline symbols) with timestamp | - |
 | `gdb_health_check` | Quick GDB/MI responsiveness probe after timeouts | - |
+| `get_mcp_session_health` | Compact Agent readiness summary: GDB/OpenOCD/MCP state, recent timeouts/errors, safe read/write flags, recommended next tool | - |
+| `get_mcp_permission_policy` | Permission map for all MCP tools (`readonly`, `may_halt`, `write_variable`, `reset_target`, `serial_tx`) and confirm requirements | - |
 
 The JSON-RPC method `ping` is also supported directly and returns `{}`. It is not a `tools/call` tool.
 
@@ -137,24 +139,41 @@ These tools read OctoLink's cached telemetry stream instead of repeatedly touchi
 | Tool | Description | Required params |
 |------|-------------|-----------------|
 | `telemetry_list_series` | Lists currently available telemetry series with `source`, `key`, `label`, latest value, age, and sample-rate summary. Use this before capture when the agent does not know the exact stream key or GDB watch expression. | - |
+| `telemetry_suggest_series` | Agent-friendly discovery: ranks active series by relevance to a query with human-readable reasons (recency, sample density, rate, key/label/semantic match). Preferred over `telemetry_list_series` when the exact key is unknown. | - |
+| `telemetry_find_series` | Compatibility alias for `telemetry_suggest_series`. Use natural language queries such as `yaw`, `pitch error`, `imu`, or `mini gimbal pitch error`. | - |
 | `telemetry_get_history` | Returns recent cached datasets by `source`, `key`, `sinceMs`, or `timeWindowMs`. Each series includes `summary` stats (`lastValue`, `min`, `max`, `mean`, `delta`, `sampleRateHz`, `ageMs`). Use this to fetch many samples in one MCP call. | - |
-| `telemetry_start_capture` | Creates a capture session that starts/stops when incoming samples satisfy trigger expressions. Supports `maxDurationMs` as a safety stop after recording starts. | - |
+| `telemetry_start_capture` | Creates a capture session that starts/stops when incoming samples satisfy trigger expressions. By default rejects when source/key has no recent samples (`captureUsable:false`) — call `telemetry_suggest_series` or `telemetry_list_series` first. Pass `allowEmptyCapture:true` to force. Supports `maxDurationMs` as a safety stop after recording starts. | - |
 | `telemetry_get_capture` | Returns one capture session, recorded samples, and summary stats. Pass `includeSamples:false` for compact stats-only output. | `id` |
 | `telemetry_list_captures` | Lists capture sessions and their status (`waiting`, `recording`, `stopped`). | - |
 | `telemetry_stop_capture` | Manually stops a capture and returns the final dataset. | `id` |
 
-`source` is normally `gdb` or `stream`. `key` is the exact GDB expression or stream variable key/name recorded by OctoLink. If the key is unknown, call `telemetry_list_series` first:
+`source` is normally `gdb` or `stream`. `key` is the exact GDB expression or stream variable key/name recorded by OctoLink. If the key is unknown, call `telemetry_suggest_series` first, or `telemetry_list_series` when you want a flat list:
 
 ```json
 {
-  "source": "stream",
   "query": "yaw",
+  "source": "stream",
   "timeWindowMs": 10000,
-  "maxSeries": 32
+  "maxSeries": 16
 }
 ```
 
 Use the returned `source` + `key` directly in `telemetry_get_history` or `telemetry_start_capture`.
+
+Telemetry tools accept either the raw key or a semantic key/name. For example, if the workspace binds `stream:214` to `mini_gimbal_imu_yaw`, all of these are valid discovery/history inputs:
+
+```json
+{ "source": "stream", "key": "stream:214" }
+{ "source": "stream", "key": "mini_gimbal_imu_yaw" }
+{ "source": "stream", "query": "yaw" }
+```
+
+Default semantic bindings are provided for common OctoLite demos:
+
+| Raw key | Semantic key | Unit |
+|---------|--------------|------|
+| `stream:214` | `mini_gimbal_imu_yaw` | `deg` |
+| `stream:213` | `pitch` | `deg` |
 
 Use `debug_collect_variable_dataset` when the agent needs an on-demand GDB sample window and can safely halt the MCU. Use `telemetry_get_history` / `telemetry_start_capture` for live stream data while the target keeps running.
 
@@ -180,6 +199,36 @@ Example: get the last 5 seconds of stream data:
 
 Use `includeSamples:false` for quick agent decisions. Use raw samples only for plots, fitting, or exporting a dataset.
 
+### Tuning workflow tools
+
+These tools are designed for Agent tuning. They prefer cached stream telemetry and avoid repeated synchronous GDB reads while the target is running.
+
+| Tool | Description | Required params |
+|------|-------------|-----------------|
+| `tuning_write_and_observe` | Write a GDB variable with `confirm:true`, wait 3-5 seconds, fetch related telemetry, and return before/after samples, metrics, and suggestions. | `expression`, `value`, `confirm` |
+| `tuning_step_response` | Optional setpoint/gain write, then observe telemetry and compute response metrics. | `confirm` when writing |
+| `tuning_compare_before_after` | Compare two telemetry windows or captures and report mean/peak/delta/oscillation improvements. | - |
+
+Returned metrics are intentionally simple and explainable:
+
+- `overshoot`
+- `steadyStateError`
+- `responseTimeMs`
+- `settlingTimeMs`
+- `oscillationTrend`
+- `zeroCrossings`
+- `tailVariance`
+
+Recommended Agent flow:
+
+```json
+{ "name": "telemetry_find_series", "arguments": { "query": "yaw", "source": "stream" } }
+{ "name": "tuning_write_and_observe", "arguments": { "expression": "mini_gimbal.kp", "value": "12.0", "telemetryKey": "mini_gimbal_imu_yaw", "confirm": true } }
+{ "name": "debug_export_session_report", "arguments": {} }
+```
+
+If no usable telemetry is found, tuning tools return candidate suggestions and do not pretend an empty capture is successful.
+
 Example: capture GDB watch samples for `uwTick` after a threshold:
 
 ```json
@@ -193,7 +242,7 @@ Example: capture GDB watch samples for `uwTick` after a threshold:
 }
 ```
 
-If the threshold, variable, or stop rule is unclear, agents should ask the user before calling `telemetry_start_capture`. Capture sessions observe incoming telemetry; they do not automatically add UI watches, start serial ports, or poll GDB by themselves. If `telemetry_start_capture` returns `keyStatus:"noRecentSamples"`, call `telemetry_list_series` and choose an available key instead of waiting on an empty capture. For live tuning while the target is running, prefer telemetry tools over repeated synchronous GDB reads to avoid GDB timeout cascades.
+If the threshold, variable, or stop rule is unclear, agents should ask the user before calling `telemetry_start_capture`. Capture sessions observe incoming telemetry; they do not automatically add UI watches, start serial ports, or poll GDB by themselves. If `telemetry_start_capture` returns `captureUsable:false`, the capture was **not** created — this is a rejection, not a success. Use `suggestedSeries` from the response or call `telemetry_suggest_series` / `telemetry_list_series` to discover an active series. Pass `allowEmptyCapture:true` only when explicitly waiting for future data. For live tuning while the target is running, prefer telemetry tools over repeated synchronous GDB reads to avoid GDB timeout cascades.
 
 ### Agent Debug Inspector Window
 

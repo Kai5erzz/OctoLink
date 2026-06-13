@@ -11,7 +11,7 @@ import {
   copySerialTerminalText, saveSerialTerminalText,
   buildDemoSerialEvents, getStreamValueByExpression as getStreamValueByExpr,
   computeStreamLastValue, buildStreamHistoryPatches, estimateStreamHz,
-  buildNextStreamVariable, buildClearedStreamMetadata,
+  buildNextStreamVariable, buildClearedStreamMetadata, defaultStreamBindingForKey,
 } from "./serialHandlers";
 import {
   listSerialPorts, openSerial as openSerialApi, closeSerial as closeSerialApi,
@@ -21,8 +21,8 @@ import {
 
 export type BindingResult = { found: boolean; valueRaw: string | null; numericValue: number | null; arrayValue?: number[] | null; displayValue?: string; valueType?: WatchVariable["value_type"]; status: "ok"|"missing"|"stale"|"error"|"no_data"; lastUpdateMs?: number | null; sourceName?: string; shape?: number[] };
 
-const MAX_TERMINAL_LINES = 600;
-const MAX_TERMINAL_APPEND_PER_FLUSH = 40;
+const MAX_TERMINAL_LINES = 12000;
+const MAX_TERMINAL_QUEUE_LINES = 5000;
 const SERIAL_UI_FLUSH_MS = 50;
 
 export function useSerialHandlers(deps: {
@@ -120,8 +120,17 @@ export function useSerialHandlers(deps: {
   function appendTerminalLine(direction: "rx"|"tx"|"system", text: string, hex: string, bytes: number[]) {
     const line = createTerminalLine(direction, text, hex, bytes, `sl-${Date.now()}-${Math.random().toString(36).slice(2,6)}`, Date.now());
     serialTerminalQueueRef.current.push(line);
-    if (serialTerminalQueueRef.current.length > 2000) {
-      serialTerminalQueueRef.current = serialTerminalQueueRef.current.slice(-1000);
+    if (serialTerminalQueueRef.current.length > MAX_TERMINAL_QUEUE_LINES) {
+      const dropped = serialTerminalQueueRef.current.length - MAX_TERMINAL_QUEUE_LINES;
+      const summary = createTerminalLine(
+        "system",
+        `RX summary: ${dropped.toLocaleString()} lines folded before UI flush`,
+        "",
+        [],
+        `sl-${Date.now()}-folded`,
+        Date.now(),
+      );
+      serialTerminalQueueRef.current = [summary, ...serialTerminalQueueRef.current.slice(-MAX_TERMINAL_QUEUE_LINES)];
     }
     scheduleSerialUiFlush();
   }
@@ -142,11 +151,10 @@ export function useSerialHandlers(deps: {
     const pendingBytes = serialRxBytesPendingRef.current;
     serialRxBytesPendingRef.current = 0;
     if (queuedLines.length > 0) {
-      const linesToAppend = queuedLines.length > MAX_TERMINAL_APPEND_PER_FLUSH ? queuedLines.slice(-MAX_TERMINAL_APPEND_PER_FLUSH) : queuedLines;
       totalReceivedRef.current += queuedLines.length;
       setTotalReceivedLines(totalReceivedRef.current);
       setSerialTerminalLines(prev => {
-        const next = prev.concat(linesToAppend);
+        const next = prev.concat(queuedLines);
         return next.length > MAX_TERMINAL_LINES ? next.slice(-MAX_TERMINAL_LINES) : next;
       });
     }
@@ -261,13 +269,15 @@ export function useSerialHandlers(deps: {
   function updateStreamVariable(key: string, name: string, valueType: WatchVariable["value_type"], value: unknown, raw: string, shape?: number[]) {
     const now = Date.now();
     const existing = streamLatestRef.current[key];
+    const defaults = defaultStreamBindingForKey(key);
+    const telemetryName = existing?.displayName ?? defaults.displayName ?? name;
     const lastValue = computeStreamLastValue(value, raw);
     const patches = buildStreamHistoryPatches(key, value, raw, now);
     for (const p of patches) {
       if (!streamHistoryRef.current[p.key]) streamHistoryRef.current[p.key] = [];
       streamHistoryRef.current[p.key].push(p.point);
       if (streamHistoryRef.current[p.key].length > maxStreamHistory) streamHistoryRef.current[p.key] = streamHistoryRef.current[p.key].slice(-maxStreamHistory);
-      enqueueStreamTelemetry(p.key, name, p.point);
+      enqueueStreamTelemetry(p.key, telemetryName, p.point);
     }
     if (!streamHzTimestampsRef.current[key]) streamHzTimestampsRef.current[key] = [];
     const tsArr = streamHzTimestampsRef.current[key];

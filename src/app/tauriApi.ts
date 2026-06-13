@@ -270,6 +270,36 @@ export async function getMcpStatus(): Promise<McpServerStatus> {
   return invoke<McpServerStatus>("get_mcp_status");
 }
 
+export type McpSessionHealth = {
+  health?: string;
+  targetState?: string;
+  gdbRunning?: boolean;
+  openocdRunning?: boolean;
+  mcpRunning?: boolean;
+  safeReadVariables?: boolean;
+  safeWriteVariables?: boolean;
+  suggestRecovery?: boolean;
+  recommendedTool?: string;
+  recommendedAction?: string;
+  recentTimeouts?: number;
+  recentErrors?: Array<{ toolName?: string; summary?: string; detail?: string; timestampMs?: number }>;
+  [key: string]: unknown;
+};
+
+export type McpPermissionPolicy = {
+  levels?: string[];
+  tools?: Array<{ name: string; level: string; confirmRequired: boolean; note?: string }>;
+  [key: string]: unknown;
+};
+
+export async function getMcpSessionHealthSnapshot(): Promise<McpSessionHealth> {
+  return invoke<McpSessionHealth>("get_mcp_session_health_snapshot");
+}
+
+export async function getMcpPermissionPolicySnapshot(): Promise<McpPermissionPolicy> {
+  return invoke<McpPermissionPolicy>("get_mcp_permission_policy_snapshot");
+}
+
 // ── Claude Project Setup ─────────────────────────────────────────────────
 
 export async function getDefaultMcpProxyPath(): Promise<string> {
@@ -290,6 +320,29 @@ export async function getBackendStatus(): Promise<BackendStatus> {
 
 export async function checkToolchain(): Promise<ToolStatus[]> {
   return invoke<ToolStatus[]>("check_toolchain");
+}
+
+export interface WorkspaceHealthRequest {
+  elfPath?: string | null;
+  gdbExePath?: string | null;
+  ocdExePath?: string | null;
+  ocdScriptsDir?: string | null;
+  interfaceCfg?: string | null;
+  targetCfg?: string | null;
+  serialPortName?: string | null;
+  mcpProxyPath?: string | null;
+}
+
+export interface WorkspaceHealthItem {
+  id: string;
+  label: string;
+  status: "ok" | "warn" | "fail" | string;
+  message: string;
+  fixHint: string;
+}
+
+export async function checkWorkspaceHealth(request: WorkspaceHealthRequest): Promise<WorkspaceHealthItem[]> {
+  return invoke<WorkspaceHealthItem[]>("check_workspace_health", { request });
 }
 
 // ── Window (fallback) ─────────────────────────────────────────────────────

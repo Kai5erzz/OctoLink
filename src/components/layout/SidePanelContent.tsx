@@ -18,7 +18,7 @@ import SidePanelHeader from "./SidePanelHeader";
 import { WatchTabPanel } from "../watch/WatchTabPanel";
 import { VariablesTabPanel } from "../variables/VariablesTabPanel";
 import { WidgetGalleryPanel } from "../dashboard/WidgetGalleryPanel";
-import { AgentBridgeSidePanel } from "../agent/AgentBridgeSidePanel";
+import { AgentBridgeSidePanel, type AgentWorkspaceHealthInput } from "../agent/AgentBridgeSidePanel";
 
 import { DeviceConnectionPanel } from "../device/DeviceConnectionPanel";
 import { StreamTabPanel } from "../stream/StreamTabPanel";
@@ -92,6 +92,7 @@ export interface AgentPanelProps {
   mcpLog: McpDebugLogApi;
   autoOpenInspector: boolean;
   onAutoOpenInspectorChange: (v: boolean) => void;
+  workspaceHealth: AgentWorkspaceHealthInput;
 }
 
 export interface SidePanelContentProps {
@@ -134,6 +135,7 @@ export function SidePanelContent({ activeLeftTab, language, t, device, watch, va
           mcpLog={agent.mcpLog}
           autoOpenInspector={agent.autoOpenInspector}
           onAutoOpenInspectorChange={agent.onAutoOpenInspectorChange}
+          workspaceHealth={agent.workspaceHealth}
         />
       )}
       {activeLeftTab === "watch" && (

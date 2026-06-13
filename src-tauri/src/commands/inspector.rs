@@ -338,12 +338,12 @@ fn emit_octopet_for_tool(
     success: bool,
 ) {
     if !success {
-        emit_octopet_status(
-            app,
-            "error",
-            &format!("{} failed", compact_tool_label(tool_name)),
-            4200,
-        );
+        let failed_label = if summary.to_lowercase().contains("timeout") {
+            "gdb timeout".to_string()
+        } else {
+            format!("{} failed", compact_tool_label(tool_name))
+        };
+        emit_octopet_status(app, "error", &failed_label, 4200);
         return;
     }
     let label = match tool_name {
@@ -360,6 +360,15 @@ fn emit_octopet_for_tool(
         "gdb_evaluate_expression" => "read variable",
         "gdb_evaluate_expressions" | "gdb_read_expressions_safe" => "read variables",
         "read_memory_u32" | "read_memory_bytes" => "read memory",
+        "telemetry_start_capture" => "capturing telemetry",
+        "telemetry_stop_capture" => "capture stopped",
+        "telemetry_get_history" => "reading history",
+        "telemetry_find_series" | "telemetry_suggest_series" => "finding telemetry",
+        "tuning_write_and_observe" => "writing and observing",
+        "tuning_step_response" => "analyzing response",
+        "tuning_compare_before_after" => "comparing response",
+        "get_mcp_session_health" => "checking health",
+        "gdb_health_check" => "checking gdb",
         "serial_write" => "serial write",
         "serial_open" => "serial open",
         "serial_close" => "serial close",
@@ -372,6 +381,10 @@ fn emit_octopet_for_tool(
             "variable_write" => "write variable",
             "expression_eval" => "read variable",
             "memory_read" => "read memory",
+            "telemetry_capture" => "capturing telemetry",
+            "telemetry_read" => "watching telemetry",
+            "tuning" => "analyzing response",
+            "health" => "checking health",
             _ => "agent action",
         },
     };
@@ -384,6 +397,10 @@ fn emit_octopet_for_tool(
         }
         "variable_write" => "writing",
         "expression_eval" | "memory_read" => "reading",
+        "telemetry_capture" => "receiving",
+        "telemetry_read" => "reading",
+        "tuning" => "writing",
+        "health" => "mcp",
         "error" => "error",
         _ => "mcp",
     };
@@ -703,6 +720,78 @@ fn classify_tool_event(
         }
 
         // ── Debug Inspector high-level tools ─────────────────────────
+        "telemetry_start_capture" => {
+            let key = args.get("key").and_then(|v| v.as_str()).unwrap_or("auto");
+            (
+                "telemetry_capture".to_string(),
+                format!("Capture telemetry: {}", truncate(key, 40)),
+                None,
+                None,
+                None,
+            )
+        }
+        "telemetry_stop_capture" => (
+            "telemetry_capture".to_string(),
+            "Stop telemetry capture".to_string(),
+            None,
+            None,
+            None,
+        ),
+        "telemetry_get_history" => {
+            let key = args.get("key").and_then(|v| v.as_str()).unwrap_or("auto");
+            (
+                "telemetry_read".to_string(),
+                format!("Read telemetry history: {}", truncate(key, 40)),
+                None,
+                None,
+                None,
+            )
+        }
+        "telemetry_find_series" | "telemetry_suggest_series" => {
+            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            (
+                "telemetry_read".to_string(),
+                format!("Find telemetry: {}", truncate(query, 40)),
+                None,
+                None,
+                None,
+            )
+        }
+        "tuning_write_and_observe" => {
+            let expr = args
+                .get("expression")
+                .and_then(|v| v.as_str())
+                .unwrap_or("variable");
+            (
+                "tuning".to_string(),
+                format!("Tune write+observe: {}", truncate(expr, 40)),
+                None,
+                None,
+                None,
+            )
+        }
+        "tuning_step_response" => (
+            "tuning".to_string(),
+            "Analyze step response".to_string(),
+            None,
+            None,
+            None,
+        ),
+        "tuning_compare_before_after" => (
+            "tuning".to_string(),
+            "Compare tuning response".to_string(),
+            None,
+            None,
+            None,
+        ),
+        "get_mcp_session_health" | "get_mcp_permission_policy" | "gdb_health_check" => (
+            "health".to_string(),
+            format!("Health: {}", tool_name),
+            None,
+            None,
+            None,
+        ),
+
         "debug_get_session_state" => (
             "info".to_string(),
             "Get Inspector session state".to_string(),

@@ -43,6 +43,8 @@ Returns a single snapshot of all subsystems: backend, OpenOCD, GDB, serial, offl
 | Call | What it tells you |
 |------|-------------------|
 | `get_debug_context` | Full subsystem snapshot - fastest way to see what's ready |
+| `get_mcp_session_health` | Agent readiness summary: safe read/write flags, recent GDB timeouts, recovery suggestion |
+| `get_mcp_permission_policy` | Tool permission levels and `confirm:true` requirements |
 | `get_gdb_status` | GDB running, PID, ELF path, connection state |
 | `get_openocd_status` | OpenOCD running, PID, port, target detection |
 | `get_serial_status` | Serial open/closed, baud, RX/TX counters |
@@ -69,7 +71,9 @@ State-changing operations require `"confirm": true` in the arguments. Without it
 | `target_reset_halt`, `target_reset_run` | **Yes** |
 | `serial_open`, `serial_close`, `serial_write`, `serial_clear_counters` | **Yes** |
 | `debug_get_session_state`, `debug_diagnose_session`, `debug_get_source_context`, `debug_open_source_location`, `debug_clear_session_timeline`, `debug_export_session_report`, `debug_get_session_timeline`, `debug_get_breakpoint_hits`, `debug_get_variable_history` | No |
-| `telemetry_list_series`, `telemetry_get_history`, `telemetry_start_capture`, `telemetry_get_capture`, `telemetry_list_captures`, `telemetry_stop_capture` | No |
+| `telemetry_suggest_series`, `telemetry_find_series`, `telemetry_list_series`, `telemetry_get_history`, `telemetry_start_capture`, `telemetry_get_capture`, `telemetry_list_captures`, `telemetry_stop_capture` | No |
+| `tuning_write_and_observe`, `tuning_step_response` | **Yes when writing** |
+| `tuning_compare_before_after` | No |
 | `debug_capture_fault_context` | No (read-only) |
 | `debug_write_and_verify` | **Yes** |
 | `debug_run_to_breakpoint` | **Yes** |
@@ -138,7 +142,7 @@ OctoLink records two telemetry sources in memory:
 
 When `get_debug_context` reports `gdb.target_state: "running"` and the user asks for trend, tuning, recent data, real-time behavior, a time window, a dataset, or 调参:
 
-1. Prefer `telemetry_list_series` first when the exact `source` + `key` is unknown.
+1. Prefer `telemetry_find_series` / `telemetry_suggest_series` (ranked, with reasons) or `telemetry_list_series` first when the exact `source` + `key` is unknown. **Always discover before capturing.**
 2. Prefer `telemetry_get_history` once a likely series is known.
 3. Do not call `gdb_evaluate_expression`, `gdb_list_breakpoints`, or other synchronous GDB reads in a retry loop while the target is running.
 4. If no telemetry is cached, ask the user to enable the matching GDB watch or stream variable in OctoLink, or ask for permission to halt/recover the target.
@@ -146,9 +150,25 @@ When `get_debug_context` reports `gdb.target_state: "running"` and the user asks
 
 This keeps the MCU running and avoids GDB timeout cascades.
 
-### Get recent history
+### Discover series (suggest or list)
 
-Discover available series before guessing a stream key:
+When the agent does not know the exact `source` + `key`, **must** call one of these before `telemetry_start_capture`:
+
+**`telemetry_suggest_series`** — ranked candidates with human-readable reasons (preferred):
+
+```
+Tool: telemetry_suggest_series
+Args: {
+  "query": "yaw",
+  "source": "stream",
+  "timeWindowMs": 10000,
+  "maxSeries": 16
+}
+```
+
+Each candidate includes `score`, `reason` (e.g. "exact key match; 120 samples — high density; ~50 Hz — high rate; latest value: 1.2345"), and `summary` stats. Pick the highest-scored candidate.
+
+**`telemetry_list_series`** — flat list with compact summaries (alternative):
 
 ```
 Tool: telemetry_list_series
@@ -161,6 +181,38 @@ Args: {
 ```
 
 Use the returned `series[].source` and `series[].key` exactly. For example, a label may describe yaw, but the actual key might be `stream:214`.
+
+### Semantic names and tuning tools
+
+Telemetry tools support semantic stream bindings. A user can bind a raw stream key to a readable name in the OctoLink GUI. Defaults include:
+
+| Raw key | Semantic key | Typical meaning |
+|---------|--------------|-----------------|
+| `stream:214` | `mini_gimbal_imu_yaw` | IMU yaw telemetry |
+| `stream:213` | `pitch` | pitch telemetry |
+
+After binding, use `stream:214`, `mini_gimbal_imu_yaw`, or a natural-language query like `yaw`. Prefer semantic keys in user-facing explanations.
+
+For control tuning, prefer high-level tuning tools:
+
+```
+Tool: telemetry_find_series
+Args: { "query": "yaw", "source": "stream", "timeWindowMs": 10000 }
+
+Tool: tuning_write_and_observe
+Args: {
+  "expression": "mini_gimbal.kp",
+  "value": "12.0",
+  "telemetrySource": "stream",
+  "telemetryKey": "mini_gimbal_imu_yaw",
+  "observeMs": 4000,
+  "confirm": true
+}
+```
+
+Read `overshoot`, `steadyStateError`, `responseTimeMs`, `settlingTimeMs`, and `oscillationTrend` before giving tuning advice. If the tool reports no usable telemetry, do not claim the test succeeded; use returned candidates or ask the user to enable the relevant watch/stream first.
+
+### Get recent history
 
 Use this when the user asks for "the last few seconds", "a dataset", "trend", "调参数据", or "实时性更好一点":
 
@@ -215,7 +267,7 @@ Do not use this tool if the user expects a fresh target halt/read. It returns ca
 
 ### Triggered capture
 
-Use triggered capture when the user or agent wants to record data only after a condition happens.
+Use triggered capture when the user or agent wants to record data only after a condition happens. **Before calling `telemetry_start_capture`, the agent must know the exact `source` + `key`** — discover via `telemetry_suggest_series` or `telemetry_list_series` if unknown.
 
 Condition syntax is simple numeric comparison over `value` or `v`:
 
@@ -239,6 +291,8 @@ Args: {
 ```
 
 Always set either `stopCondition` or `maxDurationMs` unless the user explicitly wants a manually stopped capture.
+
+If `telemetry_start_capture` returns `captureUsable:false`, the capture was **NOT** successfully created — do not report it as a working capture to the user. The requested source/key has no recent data. Use the included `suggestedSeries` to pick an active series, or call `telemetry_suggest_series` / `telemetry_list_series` to discover alternatives. Pass `allowEmptyCapture:true` only when the agent explicitly needs a capture waiting for future data.
 
 Check progress:
 
@@ -273,7 +327,7 @@ Example phrasing:
 
 > 我可以帮你开一个触发采样。你希望监控哪个变量？达到什么条件开始，什么时候停止？
 
-Capture sessions observe incoming telemetry only. They do not automatically add a GDB watch, open the serial port, or start polling. If `telemetry_start_capture` returns `keyStatus:"noRecentSamples"` or the capture remains `waiting`, call `telemetry_list_series` and choose an available `source` + `key`, or ask the user to enable the relevant watch/stream first.
+Capture sessions observe incoming telemetry only. They do not automatically add a GDB watch, open the serial port, or start polling. If `telemetry_start_capture` returns `captureUsable:false`, the capture was **not** created — this is a rejection, not a success. The requested source/key has no recent data. Use the included `suggestedSeries` or call `telemetry_suggest_series` / `telemetry_list_series` to discover an active series, or ask the user to enable the relevant watch/stream first. Pass `allowEmptyCapture:true` only when explicitly waiting for future data.
 
 Recommended concise prompt when trigger details are missing:
 

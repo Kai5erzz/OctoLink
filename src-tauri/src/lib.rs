@@ -35,6 +35,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::backend::get_backend_status,
             commands::toolchain::check_toolchain,
+            commands::toolchain::check_workspace_health,
             commands::toolchain::kill_all_openocd_processes,
             commands::toolchain::kill_all_gdb_processes,
             commands::openocd::get_openocd_presets,
@@ -114,6 +115,8 @@ pub fn run() {
             mcp::start_mcp_server,
             mcp::stop_mcp_server,
             mcp::get_mcp_status,
+            mcp::get_mcp_session_health_snapshot,
+            mcp::get_mcp_permission_policy_snapshot,
             commands::setup::get_default_mcp_proxy_path,
             commands::setup::setup_claude_octolink_project
         ])

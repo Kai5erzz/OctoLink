@@ -36,6 +36,7 @@ export interface StreamTabPanelProps {
   onClearStreamData: (clearTerminal: boolean) => void;
   onInjectDemoData: () => void;
   onOpenSerialConsole: () => void;
+  onBindStreamVariable: (key: string, patch: { displayName?: string; unit?: string }) => void;
 }
 
 const BAUD_RATES = [115200, 460800, 921600, 1000000, 2000000];
@@ -71,8 +72,13 @@ export function StreamTabPanel({
   onClearStreamData,
   onInjectDemoData,
   onOpenSerialConsole,
+  onBindStreamVariable,
 }: StreamTabPanelProps) {
   const streamVarCount = Object.keys(streamVariables).length;
+  const copyAgentName = async (sv: StreamVariable) => {
+    const name = sv.displayName || sv.name || sv.key;
+    try { await navigator.clipboard.writeText(name); } catch {}
+  };
 
   return (
     <>
@@ -170,7 +176,7 @@ export function StreamTabPanel({
           <button className="btn-sm btn-secondary" onClick={() => onClearStreamData(true)}>{t.clearStreamAndTerminal}</button>
         </div>
         <div className="serial-console-hint">
-          <span>{language === "zh" ? "原始串口在底部控制台显示。" : "Raw serial output is shown in the bottom console."}</span>
+          <span>{language === "zh" ? "原始串口输出在底部控制台显示。" : "Raw serial output is shown in the bottom console."}</span>
           <button className="btn-link-inline" onClick={onOpenSerialConsole}>{t.openFullConsole}</button>
         </div>
         {serialDecoderMode === "octolink_binary" && <OctoLiteSnippetPanel language={language} />}
@@ -188,15 +194,37 @@ export function StreamTabPanel({
             <div style={{ fontSize: 12, color: "var(--muted)", padding: "4px 0" }}>
               {streamVarCount} {t.streamVarsSummary}
             </div>
-            <div className="stream-variable-list" style={{ maxHeight: 160 }}>
+            <div className="stream-variable-list" style={{ maxHeight: 260 }}>
               {Object.values(streamVariables).slice(0, STREAM_VAR_DISPLAY_LIMIT).map((sv) => (
-                <div key={sv.key} className="stream-variable-item" style={{ padding: "4px 8px" }}>
+                <div key={sv.key} className="stream-variable-item stream-binding-item">
                   <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                     <span className="stream-variable-name" title={sv.key} style={{ flex: 1 }}>{sv.displayName ?? sv.name}</span>
                     <span className="stream-value-preview" style={{ fontSize: 12 }}>{sv.lastDisplayValue ?? sv.lastRaw ?? "-"}</span>
                     {sv.hz !== undefined && sv.hz > 0 && (
                       <span style={{ fontSize: 10, color: "var(--muted)", minWidth: 36, textAlign: "right" }}>{sv.hz}Hz</span>
                     )}
+                  </div>
+                  <div className="stream-binding-meta">
+                    <span title={sv.key}>{sv.key}</span>
+                    {sv.shape && sv.shape.length > 0 && <span>{sv.shape.join("x")}</span>}
+                    <span>{sv.valueType}</span>
+                  </div>
+                  <div className="stream-binding-controls">
+                    <input
+                      className="serial-control stream-binding-name"
+                      value={sv.displayName ?? sv.name}
+                      onChange={(e) => onBindStreamVariable(sv.key, { displayName: e.target.value })}
+                      placeholder={language === "zh" ? "语义名" : "Semantic name"}
+                    />
+                    <input
+                      className="serial-control stream-binding-unit"
+                      value={sv.unit ?? ""}
+                      onChange={(e) => onBindStreamVariable(sv.key, { unit: e.target.value })}
+                      placeholder={language === "zh" ? "单位" : "Unit"}
+                    />
+                    <button className="serial-small-button" onClick={() => copyAgentName(sv)}>
+                      {language === "zh" ? "复制" : "Copy"}
+                    </button>
                   </div>
                 </div>
               ))}

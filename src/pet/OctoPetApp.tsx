@@ -75,7 +75,28 @@ function moodFromLog(line: string): PetStatusEvent | null {
     return { mood: "breakpoint", label: "breakpoint hit", ttlMs: 3200 };
   }
   if (lower.includes("error") || lower.includes("^error")) {
-    return { mood: "error", ttlMs: 3600 };
+    return { mood: "error", label: lower.includes("timeout") ? "gdb timeout" : undefined, ttlMs: 3600 };
+  }
+  if (lower.includes("timeout")) {
+    return { mood: "error", label: "gdb timeout", ttlMs: 4200 };
+  }
+  if (lower.includes("tuning_write_and_observe") || lower.includes("write+observe")) {
+    return { mood: "writing", label: "writing and observing", ttlMs: 2800 };
+  }
+  if (lower.includes("tuning_step_response") || lower.includes("step response")) {
+    return { mood: "writing", label: "analyzing response", ttlMs: 3000 };
+  }
+  if (lower.includes("telemetry_start_capture") || lower.includes("capture telemetry")) {
+    return { mood: "receiving", label: "capturing telemetry", ttlMs: 2600 };
+  }
+  if (lower.includes("telemetry_get_history")) {
+    return { mood: "reading", label: "reading history", ttlMs: 2000 };
+  }
+  if (lower.includes("telemetry_find_series") || lower.includes("telemetry_suggest_series")) {
+    return { mood: "reading", label: "finding telemetry", ttlMs: 1800 };
+  }
+  if (lower.includes("session_health") || lower.includes("health check")) {
+    return { mood: "mcp", label: "checking health", ttlMs: 1800 };
   }
   if (lower.includes("exec-next") || lower.includes("step over")) {
     return { mood: "stepping", label: "step over", ttlMs: 2200 };
@@ -265,7 +286,7 @@ export function OctoPetApp() {
 
     listen<{ changes?: string[] }>("agent_debug_inspector_state_changed", (event) => {
       const changes = event.payload?.changes || [];
-      if (changes.includes("timeline")) applyMood("mcp", "agent activity", 1600);
+      if (changes.includes("timeline") && moodRef.current === "wandering") applyMood("mcp", "agent activity", 1600);
       else if (changes.includes("target")) applyMood("debugging");
     }).then((unlisten) => {
       if (cancelled) unlisten();

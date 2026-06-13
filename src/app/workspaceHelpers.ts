@@ -13,6 +13,7 @@ import type { SymbolCacheFile } from "./variableUtils";
 import type { LeftWorkbenchTab, WorkspaceLayout } from "./workspaceUtils";
 import { coerceLeftTab } from "./workspaceUtils";
 import { CHART_COLORS } from "./constants";
+import { defaultStreamBindingForKey } from "./serialHandlers";
 
 // ── Workspace builder ───────────────────────────────────────────────────
 
@@ -324,11 +325,12 @@ export function applyWorkspaceToState(ws: OctoLinkWorkspace, cbs: WorkspaceResto
     if (ws.stream.variables) {
       const restored: Record<string, StreamVariable> = {};
       ws.stream.variables.forEach(v => {
+        const defaults = defaultStreamBindingForKey(v.key);
         restored[v.key] = {
           key: v.key, varId: v.varId, name: v.name,
-          displayName: v.displayName ?? v.name,
+          displayName: v.displayName ?? defaults.displayName ?? v.name,
           valueType: v.valueType || "float",
-          source: "serial", unit: v.unit, shape: v.shape,
+          source: "serial", unit: v.unit ?? defaults.unit, shape: v.shape,
           lastRaw: null, lastValue: null, lastDisplayValue: "—",
           lastUpdateMs: null, sampleCount: 0,
         };

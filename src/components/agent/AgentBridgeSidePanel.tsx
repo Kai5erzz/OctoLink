@@ -2,8 +2,30 @@ import { useCallback, useEffect, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import type { I18nDict } from "../../app/i18n";
 import type { McpServerStatus } from "../../types/gdb";
-import { getDefaultMcpProxyPath, getMcpStatus, startMcpServer, stopMcpServer, openAgentDebugInspector } from "../../app/tauriApi";
+import {
+  checkWorkspaceHealth,
+  getDefaultMcpProxyPath,
+  getMcpPermissionPolicySnapshot,
+  getMcpSessionHealthSnapshot,
+  getMcpStatus,
+  startMcpServer,
+  stopMcpServer,
+  openAgentDebugInspector,
+  type McpPermissionPolicy,
+  type McpSessionHealth,
+  type WorkspaceHealthItem,
+} from "../../app/tauriApi";
 import type { McpDebugLogApi } from "../../app/useMcpDebugLog";
+
+export interface AgentWorkspaceHealthInput {
+  elfPath: string;
+  gdbExePath: string;
+  ocdExePath: string;
+  ocdScriptsDir: string;
+  interfaceCfg: string;
+  targetCfg: string;
+  serialPortName: string;
+}
 
 interface AgentBridgeSidePanelProps {
   enabled: boolean;
@@ -22,6 +44,7 @@ interface AgentBridgeSidePanelProps {
   mcpLog: McpDebugLogApi;
   autoOpenInspector: boolean;
   onAutoOpenInspectorChange: (v: boolean) => void;
+  workspaceHealth: AgentWorkspaceHealthInput;
 }
 
 export function AgentBridgeSidePanel({
@@ -41,24 +64,58 @@ export function AgentBridgeSidePanel({
   mcpLog,
   autoOpenInspector,
   onAutoOpenInspectorChange,
+  workspaceHealth,
 }: AgentBridgeSidePanelProps) {
   const [mcpStatus, setMcpStatus] = useState<McpServerStatus | null>(null);
   const [mcpPort, setMcpPort] = useState(48731);
   const [defaultProxyPath, setDefaultProxyPath] = useState("");
+  const [sessionHealth, setSessionHealth] = useState<McpSessionHealth | null>(null);
+  const [permissionPolicy, setPermissionPolicy] = useState<McpPermissionPolicy | null>(null);
+  const [workspaceHealthItems, setWorkspaceHealthItems] = useState<WorkspaceHealthItem[]>([]);
+  const { logOk, logWarn, logErr, logInfo } = mcpLog;
 
   const proxyCommand = `${defaultProxyPath || "octolink-mcp-proxy.exe"} --port ${mcpPort}`;
   const smokeCommand = "powershell scripts/mcp-proxy-smoke.ps1 -Build";
+
+  const refreshSessionHealth = useCallback(async () => {
+    try {
+      const [health, policy, workspaceItems] = await Promise.all([
+        getMcpSessionHealthSnapshot(),
+        getMcpPermissionPolicySnapshot(),
+        checkWorkspaceHealth({
+          ...workspaceHealth,
+          mcpProxyPath: defaultProxyPath,
+        }),
+      ]);
+      setSessionHealth(health);
+      setPermissionPolicy(policy);
+      setWorkspaceHealthItems(workspaceItems);
+    } catch (err) {
+      logWarn("Health refresh failed", String(err));
+    }
+  }, [
+    workspaceHealth.elfPath,
+    workspaceHealth.gdbExePath,
+    workspaceHealth.ocdExePath,
+    workspaceHealth.ocdScriptsDir,
+    workspaceHealth.interfaceCfg,
+    workspaceHealth.targetCfg,
+    workspaceHealth.serialPortName,
+    defaultProxyPath,
+    logWarn,
+  ]);
 
   const refreshMcpStatus = useCallback(async () => {
     try {
       const status = await getMcpStatus();
       setMcpStatus(status);
       if (status.port) setMcpPort(status.port);
-      mcpLog.logOk("MCP status refreshed", `running=${status.running}, port=${status.port ?? mcpPort}`);
+      logOk("MCP status refreshed", `running=${status.running}, port=${status.port ?? mcpPort}`);
+      void refreshSessionHealth();
     } catch (err) {
-      mcpLog.logErr("MCP status refresh failed", String(err));
+      logErr("MCP status refresh failed", String(err));
     }
-  }, [mcpLog, mcpPort]);
+  }, [logOk, logErr, mcpPort, refreshSessionHealth]);
 
   useEffect(() => {
     refreshMcpStatus();
@@ -72,36 +129,82 @@ export function AgentBridgeSidePanel({
       .catch(() => setDefaultProxyPath(""));
   }, []);
 
+  useEffect(() => {
+    void refreshSessionHealth();
+  }, [refreshSessionHealth]);
+
+  const copyDebugReport = useCallback(async () => {
+    const health = sessionHealth ?? {};
+    const recentLog = mcpLog.entries.slice(-20).map((entry) => {
+      const time = new Date(entry.time).toLocaleTimeString();
+      return `- ${time} [${entry.level.toUpperCase()}] ${entry.action}${entry.detail ? ` - ${entry.detail}` : ""}`;
+    }).join("\n");
+    const workspaceLines = workspaceHealthItems.map((item) => `- ${item.label}: ${item.status} - ${item.message}`).join("\n");
+    const policyLines = (permissionPolicy?.tools ?? []).slice(0, 16).map((tool) => `- ${tool.name}: ${tool.level}${tool.confirmRequired ? " (confirm)" : ""}`).join("\n");
+    const report = `# OctoLink Agent Bridge Report
+
+Generated: ${new Date().toLocaleString()}
+
+## MCP Health
+
+- Health: ${String(health.health ?? "-")}
+- Target: ${String(health.targetState ?? "-")}
+- Safe read: ${String(health.safeReadVariables ?? "-")}
+- Safe write: ${String(health.safeWriteVariables ?? "-")}
+- Recommended tool: ${String(health.recommendedTool ?? "-")}
+- Action: ${String(health.recommendedAction ?? "-")}
+
+## Workspace Health
+
+${workspaceLines || "- No workspace health data"}
+
+## Permission Policy
+
+${policyLines || "- No permission policy data"}
+
+## Recent MCP Log
+
+${recentLog || "- No recent log"}
+`;
+    await navigator.clipboard.writeText(report);
+    logOk("Copied Agent Bridge report");
+  }, [mcpLog.entries, logOk, permissionPolicy, sessionHealth, workspaceHealthItems]);
+
   const handleMcpStart = useCallback(async () => {
-    mcpLog.logInfo("MCP start", `port ${mcpPort}`);
+    logInfo("MCP start", `port ${mcpPort}`);
     try {
       const s = await startMcpServer(mcpPort);
       setMcpStatus(s);
-      mcpLog.logOk("MCP started", `port ${s.port ?? mcpPort}`);
+      logOk("MCP started", `port ${s.port ?? mcpPort}`);
       // MCP 启动成功后，根据设置自动打开 Inspector
       if (autoOpenInspector) {
         try {
           await openAgentDebugInspector();
-          mcpLog.logOk("Inspector opened", "auto-open on MCP start");
+          logOk("Inspector opened", "auto-open on MCP start");
         } catch (inspErr) {
-          mcpLog.logErr("Inspector auto-open failed", String(inspErr));
+          logErr("Inspector auto-open failed", String(inspErr));
         }
       }
     } catch (err) {
-      mcpLog.logErr("MCP start failed", String(err));
+      logErr("MCP start failed", String(err));
     }
-  }, [mcpPort, mcpLog, autoOpenInspector]);
+  }, [mcpPort, logInfo, logOk, logErr, autoOpenInspector]);
 
   const handleMcpStop = useCallback(async () => {
-    mcpLog.logInfo("MCP stop");
+    logInfo("MCP stop");
     try {
       const s = await stopMcpServer();
       setMcpStatus(s);
-      mcpLog.logOk("MCP stopped");
+      logOk("MCP stopped");
     } catch (err) {
-      mcpLog.logErr("MCP stop failed", String(err));
+      logErr("MCP stop failed", String(err));
     }
-  }, [mcpLog]);
+  }, [logInfo, logOk, logErr]);
+
+  const healthName = String(sessionHealth?.health ?? (mcpStatus?.running ? "degraded" : "needs_mcp"));
+  const policyTools = permissionPolicy?.tools ?? [];
+  const riskyToolCount = policyTools.filter((tool) => tool.confirmRequired).length;
+  const workspaceOk = workspaceHealthItems.filter((item) => item.status === "ok").length;
 
   return (
     <div className="agent-side-panel">
@@ -119,6 +222,26 @@ export function AgentBridgeSidePanel({
           <input type="checkbox" checked={enabled} onChange={(e) => onEnabledChange(e.target.checked)} />
           <span>{t.enableAgentBridge}</span>
         </label>
+      </section>
+
+      <section className="agent-side-section">
+        <div className="agent-side-section-title">MCP Health</div>
+        <div className={`agent-health-card ${healthName}`}>
+          <div>
+            <strong>{healthName}</strong>
+            <span>{String(sessionHealth?.recommendedAction ?? "Start MCP and refresh health before Agent debug operations.")}</span>
+          </div>
+          <button className="btn-sm btn-secondary" onClick={refreshSessionHealth}>Refresh</button>
+        </div>
+        <div className="agent-health-grid">
+          <span>GDB <strong>{sessionHealth?.gdbRunning ? "OK" : "-"}</strong></span>
+          <span>OpenOCD <strong>{sessionHealth?.openocdRunning ? "OK" : "-"}</strong></span>
+          <span>Target <strong>{String(sessionHealth?.targetState ?? "-")}</strong></span>
+          <span>Timeout <strong>{String(sessionHealth?.recentTimeouts ?? 0)}</strong></span>
+        </div>
+        {sessionHealth?.suggestRecovery && (
+          <div className="agent-health-warning">Recovery suggested: {String(sessionHealth.recommendedTool ?? "gdb_recover_session")}</div>
+        )}
       </section>
 
       <section className="agent-side-section">
@@ -196,6 +319,41 @@ export function AgentBridgeSidePanel({
           <span className="agent-side-command-label">Smoke</span>
           <code>{smokeCommand}</code>
           <button className="btn-sm btn-secondary" onClick={() => { navigator.clipboard.writeText(smokeCommand); mcpLog.logOk("Copied smoke command", smokeCommand); }}>Copy</button>
+        </div>
+      </section>
+
+      <section className="agent-side-section">
+        <div className="agent-side-section-title">Permission Policy</div>
+        <div className="agent-policy-summary">
+          <span>{policyTools.length || 0} tools</span>
+          <span>{riskyToolCount} confirm-required</span>
+        </div>
+        <div className="agent-policy-list">
+          {policyTools.slice(0, 8).map((tool) => (
+            <div key={tool.name} className="agent-policy-row">
+              <span>{tool.name}</span>
+              <code>{tool.level}{tool.confirmRequired ? " + confirm" : ""}</code>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="agent-side-section">
+        <div className="agent-side-section-title">Workspace Health</div>
+        <div className="agent-policy-summary">
+          <span>{workspaceOk}/{workspaceHealthItems.length || 0} OK</span>
+          <button className="btn-sm btn-secondary" onClick={refreshSessionHealth}>Check</button>
+          <button className="btn-sm btn-secondary" onClick={copyDebugReport}>Copy Report</button>
+        </div>
+        <div className="agent-workspace-health-list">
+          {workspaceHealthItems.map((item) => (
+            <div key={item.id} className={`agent-workspace-health-row ${item.status}`}>
+              <span>{item.label}</span>
+              <strong>{item.status}</strong>
+              <small title={item.message}>{item.message}</small>
+            </div>
+          ))}
+          {workspaceHealthItems.length === 0 && <div className="agent-health-warning">Click Check to inspect current workspace paths.</div>}
         </div>
       </section>
 

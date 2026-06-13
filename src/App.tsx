@@ -499,6 +499,16 @@ function App() {
     () => Object.values(watchWriteStatus).some((v) => v?.state === "writing"),
     [watchWriteStatus],
   );
+  const activeWritingExpression = useMemo(() => {
+    const entry = Object.entries(watchWriteStatus).find(([, v]) => v?.state === "writing");
+    if (!entry) return "";
+    return watchVars.find((v) => v.id === entry[0])?.expression ?? "";
+  }, [watchVars, watchWriteStatus]);
+  const activeWatchLabel = useMemo(() => {
+    const names = watchVars.map((v) => v.expression.toLowerCase());
+    const preferred = ["yaw", "pitch", "roll", "kp", "ki", "kd"].find((name) => names.some((expr) => expr.includes(name)));
+    return preferred ? `watching ${preferred}` : "watching vars";
+  }, [watchVars]);
 
   useEffect(() => {
     let mood: "wandering" | "debugging" | "breakpoint" | "error" | "writing" | "receiving" | "mcp" | "reading" | "serial" = "wandering";
@@ -516,6 +526,11 @@ function App() {
       mood = "error";
     } else if (isAnyWriting) {
       mood = "writing";
+      const expr = activeWritingExpression.toLowerCase();
+      if (expr.includes("kp")) label = "writing kp";
+      else if (expr.includes("ki")) label = "writing ki";
+      else if (expr.includes("kd")) label = "writing kd";
+      else if (activeWritingExpression) label = `writing ${activeWritingExpression.slice(0, 18)}`;
       ttlMs = 1600;
     } else if (rxChanged) {
       mood = "receiving";
@@ -527,7 +542,7 @@ function App() {
       ttlMs = 1200;
     } else if (watchRunning) {
       mood = "reading";
-      label = "watching vars";
+      label = activeWatchLabel;
     } else if (gdbStatus.connected_to_target || gdbStatus.running) {
       mood = "debugging";
       label = gdbStatus.target_state === "running" ? "debugging" : "target stopped";
@@ -550,6 +565,8 @@ function App() {
     gdbStatus.connected_to_target,
     gdbStatus.running,
     gdbStatus.target_state,
+    activeWatchLabel,
+    activeWritingExpression,
     isAnyWriting,
     ocdError,
     serialStatus.lastError,
@@ -586,12 +603,15 @@ function App() {
     },
   });
 
-  function renameStreamVariable(key: string, displayName: string) {
-    const name = displayName.trim();
-    if (!name) return;
+  function updateStreamVariableBinding(key: string, patch: { displayName?: string; unit?: string }) {
     const existing = streamLatestRef.current[key];
     if (!existing) return;
-    streamLatestRef.current = { ...streamLatestRef.current, [key]: { ...existing, displayName: name } };
+    const displayName = patch.displayName !== undefined ? (patch.displayName.trim() || existing.name) : existing.displayName;
+    const unit = patch.unit !== undefined ? (patch.unit.trim() || undefined) : existing.unit;
+    streamLatestRef.current = {
+      ...streamLatestRef.current,
+      [key]: { ...existing, displayName, unit },
+    };
     setStreamVariables(streamLatestRef.current);
     setWorkspaceDirty(true);
   }
@@ -1157,6 +1177,7 @@ function App() {
             onClearStreamData: confirmAndClearStreamData,
             onInjectDemoData: injectDemoSerialData,
             onOpenSerialConsole: () => { setLogTab("serial"); setShowLogs(true); },
+            onBindStreamVariable: updateStreamVariableBinding,
           }}
           agent={{
             enabled: agentBridgeEnabled,
@@ -1183,6 +1204,15 @@ function App() {
             mcpLog,
             autoOpenInspector,
             onAutoOpenInspectorChange: setAutoOpenInspector,
+            workspaceHealth: {
+              elfPath,
+              gdbExePath,
+              ocdExePath,
+              ocdScriptsDir,
+              interfaceCfg,
+              targetCfg,
+              serialPortName,
+            },
           }}
         />
 
@@ -1342,7 +1372,7 @@ function App() {
             }}
             onSetProfileMessage={setProfileMessage}
             onBeginDrag={beginExpressionPointerDrag}
-            onRenameStreamVariable={renameStreamVariable}
+            onRenameStreamVariable={updateStreamVariableBinding}
           />
 
           {/* ── Watch Variables ──────────────────────────────────── */}

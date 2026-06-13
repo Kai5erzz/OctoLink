@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::AppHandle;
 
 use crate::types::McpServerStatus;
+use serde_json::Value;
 
 /// Default TCP port for the MCP server listener.
 pub const DEFAULT_MCP_PORT: u16 = 48731;
@@ -72,4 +73,14 @@ pub fn get_mcp_status() -> McpServerStatus {
         },
         port: if running { Some(port) } else { None },
     }
+}
+
+#[tauri::command]
+pub fn get_mcp_session_health_snapshot(app: AppHandle) -> Value {
+    tools::mcp_session_health_value(&app)
+}
+
+#[tauri::command]
+pub fn get_mcp_permission_policy_snapshot() -> Value {
+    tools::mcp_permission_policy_value()
 }
