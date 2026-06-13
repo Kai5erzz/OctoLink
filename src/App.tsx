@@ -533,6 +533,7 @@ function App() {
       label = gdbStatus.target_state === "running" ? "debugging" : "target stopped";
     } else if (agentBridgeEnabled) {
       mood = "mcp";
+      label = "bridge ready";
     }
 
     const id = window.setTimeout(() => {
@@ -1005,6 +1006,9 @@ function App() {
         watchInput={watchInput}
         valueType={valueType}
         watchInterval={watchInterval}
+        watchError={watchError}
+        lastPollStatus={lastPollStatus}
+        lastPollElapsed={lastPollElapsed}
         onWatchInputChange={setWatchInput}
         onValueTypeChange={setValueType}
         onWatchIntervalChange={setWatchInterval}

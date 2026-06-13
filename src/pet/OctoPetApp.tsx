@@ -37,7 +37,7 @@ const MOOD_LABEL: Record<PetMood, string> = {
   error: "error",
   writing: "writing variable",
   receiving: "receiving data",
-  mcp: "agent linked",
+  mcp: "bridge ready",
   stepping: "step over",
   resetting: "reset target",
   reading: "reading memory",
@@ -59,10 +59,10 @@ function moodPriority(mood: PetMood): number {
     case "writing": return 74;
     case "stepping": return 68;
     case "debugging": return 58;
+    case "reading": return 56;
     case "mcp": return 50;
     case "receiving": return 34;
     case "serial": return 30;
-    case "reading": return 28;
     case "wandering": return 0;
   }
 }
@@ -95,6 +95,9 @@ function moodFromLog(line: string): PetStatusEvent | null {
   if (lower.includes("exec-interrupt") || lower.includes("ctrl-c")) {
     return { mood: "debugging", label: "pause target", ttlMs: 2400 };
   }
+  if (lower.includes("[watch]") || lower.includes("display")) {
+    return { mood: "reading", label: "watching vars", ttlMs: 2200 };
+  }
   if (lower.includes("*running") || lower.includes("^running")) {
     return { mood: "debugging", label: "target running" };
   }
@@ -107,8 +110,13 @@ function moodFromLog(line: string): PetStatusEvent | null {
   if (lower.includes("serial")) {
     return { mood: "receiving", label: "reading stream", ttlMs: 1300 };
   }
-  if (lower.includes("gdb") || lower.includes("mcp")) {
-    return { mood: "mcp" };
+  if (
+    lower.includes("agent bridge") ||
+    lower.includes("mcp server") ||
+    lower.includes("mcp status") ||
+    lower.includes("mcp proxy")
+  ) {
+    return { mood: "mcp", label: "bridge ready", ttlMs: 1800 };
   }
   return null;
 }
@@ -257,7 +265,7 @@ export function OctoPetApp() {
 
     listen<{ changes?: string[] }>("agent_debug_inspector_state_changed", (event) => {
       const changes = event.payload?.changes || [];
-      if (changes.includes("timeline")) applyMood("mcp");
+      if (changes.includes("timeline")) applyMood("mcp", "agent activity", 1600);
       else if (changes.includes("target")) applyMood("debugging");
     }).then((unlisten) => {
       if (cancelled) unlisten();
@@ -433,6 +441,12 @@ export function OctoPetApp() {
             <span className="pet-prop prop-wrench" />
             <span className="pet-prop prop-flag" />
             <span className="pet-prop prop-chip"><span /><span /></span>
+            <span className="pet-prop prop-headset"><span /><span /></span>
+            <span className="pet-prop prop-terminal"><span /><span /><span /></span>
+            <span className="pet-prop prop-magnifier" />
+            <span className="pet-prop prop-shield" />
+            <span className="pet-prop prop-bubble"><span /><span /></span>
+            <span className="pet-prop prop-comet" />
           </span>
           <span className="octopet-tentacle tentacle-left" />
           <span className="octopet-tentacle tentacle-mid-left" />

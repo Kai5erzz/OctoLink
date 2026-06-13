@@ -135,7 +135,7 @@ export function WidgetInspectorPanel({
           <div className="widget-config-grid">
             <div className="widget-config-field"><label>{t.placeholder}</label><input type="text" value={_gcs("placeholder","value")} onChange={e=>_uc({placeholder:e.target.value})} /></div>
             <div className="widget-config-field"><label>{t.buttonLabel}</label><input type="text" value={_gcs("buttonLabel","Write")} onChange={e=>_uc({buttonLabel:e.target.value})} /></div>
-            <div className="widget-config-field" style={{gridColumn:"1/-1"}}><label>{t.confirmText}</label><input type="text" value={_gcs("haltHint",language==="zh"?"写入前建议暂停目标":"Target should be halted before writing")} onChange={e=>_uc({haltHint:e.target.value})} /></div>
+            <div className="widget-config-field" style={{gridColumn:"1/-1"}}><label>{t.confirmText}</label><input type="text" value={_gcs("haltHint",language==="zh"?"写入后会自动继续运行":"Writes resume the target automatically")} onChange={e=>_uc({haltHint:e.target.value})} /></div>
           </div>
         </div>)}
         {/* ── Bitfield Settings ── */}

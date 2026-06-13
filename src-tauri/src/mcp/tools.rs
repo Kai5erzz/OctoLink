@@ -978,7 +978,7 @@ pub fn tool_definitions() -> Vec<Tool> {
         },
         Tool {
             name: "write_gdb_variable".to_string(),
-            description: "Write a value to a GDB variable/expression on the halted target, then read it back to verify. Requires confirm:true. Target must be halted."
+            description: "Write a value to a GDB variable/expression. If the target is running, OctoLink sends the write asynchronously without read-back. If the target is stopped, OctoLink writes, reads back, then resumes execution automatically. Requires confirm:true."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
@@ -1372,6 +1372,33 @@ pub fn tool_definitions() -> Vec<Tool> {
                     "includeSamples": {
                         "type": "boolean",
                         "description": "Whether to include raw samples. Default true. Set false for a compact stats-only response."
+                    }
+                },
+                "required": []
+            }),
+        },
+        Tool {
+            name: "telemetry_list_series".to_string(),
+            description: "Lists currently available cached telemetry series with compact latest-value summaries. Use this before telemetry_start_capture when the agent does not know the exact stream key or GDB watch expression. Read-only, no confirm required."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "source": {
+                        "type": "string",
+                        "description": "Optional source filter, usually 'gdb' or 'stream'."
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "Optional fuzzy filter matched against key and label, such as 'yaw', '214', or 'uwTick'."
+                    },
+                    "timeWindowMs": {
+                        "type": "integer",
+                        "description": "Only list series with samples in the recent window. Default 10000."
+                    },
+                    "maxSeries": {
+                        "type": "integer",
+                        "description": "Maximum number of series returned. Default 64, max 128."
                     }
                 },
                 "required": []
@@ -3272,9 +3299,21 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                             error: Some(msg),
                         }
                     } else {
-                        let read_back =
+                        let mut read_back =
                             evaluate_expression_inner(&expr, timeout, &state, Some(app), false);
                         let verified = read_back.success && read_back.value.is_some();
+                        let mut error = read_back.error;
+                        if let Err(e) = continue_target_inner(app, &state, false) {
+                            let resume_note =
+                                format!("\n[octolink] resume after write failed: {}", e);
+                            read_back.raw_response.push_str(&resume_note);
+                            error = match error {
+                                Some(existing) => {
+                                    Some(format!("{}; resume after write failed: {}", existing, e))
+                                }
+                                None => Some(format!("resume after write failed: {}", e)),
+                            };
+                        }
                         WriteGdbVariableResult {
                             expression: expr,
                             requested_value: val,
@@ -3283,7 +3322,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                             read_back_value: read_back.value,
                             write_raw_response: write_raw,
                             read_raw_response: read_back.raw_response,
-                            error: read_back.error,
+                            error,
                         }
                     }
                 }
@@ -4386,6 +4425,83 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
         }
 
         // ── debug_get_source_context ──────────────────────────────────
+        "telemetry_list_series" => {
+            let telemetry = app.state::<TelemetryHistoryState>();
+            let max_series = extract_opt_usize(args, "maxSeries")
+                .unwrap_or(64)
+                .clamp(1, 128);
+            let source = args
+                .get("source")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let query = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_lowercase());
+            let generated_at_ms = timestamp_ms();
+            let window_ms = extract_opt_u64(args, "timeWindowMs").unwrap_or(10_000);
+            let since_ms = generated_at_ms.saturating_sub(window_ms as u128);
+            let mut series = telemetry.get_history(source, None, Some(since_ms), 64);
+
+            if let Some(query) = query.as_deref() {
+                series.retain(|snapshot| {
+                    snapshot.key.to_lowercase().contains(query)
+                        || snapshot
+                            .label
+                            .as_deref()
+                            .map(|label| label.to_lowercase().contains(query))
+                            .unwrap_or(false)
+                });
+            }
+
+            series.sort_by(|a, b| {
+                let a_ts = a
+                    .samples
+                    .last()
+                    .map(|sample| sample.timestamp_ms)
+                    .unwrap_or(0);
+                let b_ts = b
+                    .samples
+                    .last()
+                    .map(|sample| sample.timestamp_ms)
+                    .unwrap_or(0);
+                b_ts.cmp(&a_ts)
+                    .then(a.source.cmp(&b.source))
+                    .then(a.key.cmp(&b.key))
+            });
+            let total_series_count = series.len();
+            if series.len() > max_series {
+                series.truncate(max_series);
+            }
+            let response_series = telemetry_series_response(series, generated_at_ms, false);
+
+            json_text(json!({
+                "generatedAtMs": generated_at_ms,
+                "source": source,
+                "query": query,
+                "timeWindowMs": window_ms,
+                "maxSeries": max_series,
+                "seriesCount": response_series.len(),
+                "totalSeriesCount": total_series_count,
+                "omittedSeriesCount": total_series_count.saturating_sub(response_series.len()),
+                "series": response_series,
+                "selectionHint": "Use source + key from one of these series when calling telemetry_get_history or telemetry_start_capture.",
+                "captureExample": response_series.first().map(|series| json!({
+                    "source": series.get("source").cloned().unwrap_or(Value::Null),
+                    "key": series.get("key").cloned().unwrap_or(Value::Null),
+                    "maxDurationMs": 5000
+                })),
+                "nextSuggestion": if response_series.is_empty() {
+                    "No recent telemetry series matched. Ask the user to enable a GDB watch or stream variable in OctoLink, then retry."
+                } else {
+                    "Pick the closest source/key, then call telemetry_get_history for recent data or telemetry_start_capture for a triggered recording."
+                }
+            }))
+        }
+
         "telemetry_get_history" => {
             let telemetry = app.state::<TelemetryHistoryState>();
             let limit = extract_opt_usize(args, "limitPerSeries")
@@ -4455,20 +4571,37 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                     .filter(|s| !s.is_empty())
                     .map(ToString::to_string)
             };
+            let source = clean_string("source");
+            let key = clean_string("key");
+            let recent_matches = telemetry.get_history(source.as_deref(), key.as_deref(), None, 1);
+            let key_status = if source.is_some() || key.is_some() {
+                if recent_matches.is_empty() {
+                    "noRecentSamples"
+                } else {
+                    "recentSamplesAvailable"
+                }
+            } else {
+                "unfilteredCapture"
+            };
             let session = telemetry.start_capture(
                 clean_string("name"),
-                clean_string("source"),
-                clean_string("key"),
+                source.clone(),
+                key.clone(),
                 clean_string("startCondition"),
                 clean_string("stopCondition"),
                 extract_opt_u64(args, "maxDurationMs"),
             );
             json_text(json!({
                 "capture": session,
+                "keyStatus": key_status,
                 "conditionSyntax": "Use numeric comparisons over 'value' or 'v': value > 10, v <= 0.5, value == 1.",
                 "durationGuard": "Set maxDurationMs to stop automatically after capture starts, or call telemetry_stop_capture manually.",
                 "userFlow": "If the variable/threshold is unclear, ask the user which source/key and start/stop condition they want before creating the capture.",
-                "next": "Wait for matching telemetry to arrive, then call telemetry_get_capture or telemetry_list_captures."
+                "next": if key_status == "noRecentSamples" {
+                    "No recent samples matched this source/key. Call telemetry_list_series to discover available keys, or ask the user to enable the matching GDB watch/stream variable."
+                } else {
+                    "Wait for matching telemetry to arrive, then call telemetry_get_capture or telemetry_list_captures."
+                }
             }))
         }
 

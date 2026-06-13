@@ -134,7 +134,7 @@ export function ClassicPlotPanel({
           {/* GDB watch controls */}
           {classicPlotSourceMode !== "stream" && (
             !watchRunning ? (
-              <button onClick={onStartWatch} disabled={watchVars.length === 0 || !gdbConnectedToTarget} className="btn-sm btn-accent">
+              <button onClick={onStartWatch} disabled={watchVars.length === 0} className="btn-sm btn-accent" title={!gdbConnectedToTarget ? "GDB will report the connection error if it is not ready." : undefined}>
                 {t.startWatch}
               </button>
             ) : (

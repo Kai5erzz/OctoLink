@@ -379,12 +379,23 @@ fn telemetry_condition_matches(sample: &TelemetrySample, condition: &str) -> boo
     false
 }
 
+fn telemetry_samples_equal(a: &TelemetrySample, b: &TelemetrySample) -> bool {
+    a.timestamp_ms == b.timestamp_ms
+        && a.source == b.source
+        && a.key == b.key
+        && a.label == b.label
+        && a.value == b.value
+        && a.text == b.text
+        && a.raw == b.raw
+}
+
 impl TelemetryHistoryState {
     pub fn record_samples(&self, samples: Vec<TelemetrySample>) -> usize {
         let mut recorded = 0usize;
+        let mut accepted_samples: Vec<TelemetrySample> = Vec::new();
         {
             let mut series = self.series.lock().unwrap_or_else(|e| e.into_inner());
-            for sample in &samples {
+            for sample in samples {
                 let id = telemetry_series_id(&sample.source, &sample.key);
                 if !series.contains_key(&id) && series.len() >= MAX_TELEMETRY_SERIES {
                     if let Some(first_key) = series.keys().next().cloned() {
@@ -392,16 +403,24 @@ impl TelemetryHistoryState {
                     }
                 }
                 let bucket = series.entry(id).or_default();
+                if bucket
+                    .back()
+                    .map(|last| telemetry_samples_equal(last, &sample))
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
                 bucket.push_back(sample.clone());
                 while bucket.len() > MAX_TELEMETRY_SAMPLES_PER_SERIES {
                     bucket.pop_front();
                 }
+                accepted_samples.push(sample);
                 recorded += 1;
             }
         }
 
         let mut captures = self.captures.lock().unwrap_or_else(|e| e.into_inner());
-        for sample in samples {
+        for sample in accepted_samples {
             for capture in captures.values_mut() {
                 if capture.status == "stopped" {
                     continue;

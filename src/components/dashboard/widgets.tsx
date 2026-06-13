@@ -241,7 +241,7 @@ export function VariableWriterWidget({ widget, onWrite, lang }: { widget: Dashbo
   const binding = widget.bindings[0];
   const placeholder = (widget.config.placeholder as string) || "value";
   const buttonLabel = (widget.config.buttonLabel as string) || "Write";
-  const haltHint = (widget.config.haltHint as string) || (lang === "zh" ? "写入前建议暂停目标。" : "Target should be halted before writing.");
+  const haltHint = (widget.config.haltHint as string) || (lang === "zh" ? "写入后会自动继续运行。" : "Writes resume the target automatically.");
   const [draft, setDraft] = React.useState("");
   const [status, setStatus] = React.useState<"idle" | "pending" | "ok" | "error">("idle");
   const [message, setMessage] = React.useState("");

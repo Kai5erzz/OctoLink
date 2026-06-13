@@ -102,7 +102,7 @@ export function WatchSidebarPanel({
           value={watchWriteDrafts[v.id] ?? ""}
           disabled={isWriting || !gdbStatus.running}
           placeholder={language === "zh" ? "写值" : "set"}
-          title={language === "zh" ? "输入后按回车写入变量并回读校验" : "Press Enter to write and read back"}
+          title={language === "zh" ? "输入后按回车写入变量、回读校验并自动继续运行" : "Press Enter to write, read back, and resume"}
           onChange={(e) => onSetWatchWriteDrafts((prev) => ({ ...prev, [v.id]: e.target.value }))}
           onKeyDown={(e) => {
             if (e.key === "Enter") {

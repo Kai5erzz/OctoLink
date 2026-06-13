@@ -69,7 +69,7 @@ State-changing operations require `"confirm": true` in the arguments. Without it
 | `target_reset_halt`, `target_reset_run` | **Yes** |
 | `serial_open`, `serial_close`, `serial_write`, `serial_clear_counters` | **Yes** |
 | `debug_get_session_state`, `debug_diagnose_session`, `debug_get_source_context`, `debug_open_source_location`, `debug_clear_session_timeline`, `debug_export_session_report`, `debug_get_session_timeline`, `debug_get_breakpoint_hits`, `debug_get_variable_history` | No |
-| `telemetry_get_history`, `telemetry_start_capture`, `telemetry_get_capture`, `telemetry_list_captures`, `telemetry_stop_capture` | No |
+| `telemetry_list_series`, `telemetry_get_history`, `telemetry_start_capture`, `telemetry_get_capture`, `telemetry_list_captures`, `telemetry_stop_capture` | No |
 | `debug_capture_fault_context` | No (read-only) |
 | `debug_write_and_verify` | **Yes** |
 | `debug_run_to_breakpoint` | **Yes** |
@@ -138,14 +138,29 @@ OctoLink records two telemetry sources in memory:
 
 When `get_debug_context` reports `gdb.target_state: "running"` and the user asks for trend, tuning, recent data, real-time behavior, a time window, a dataset, or 调参:
 
-1. Prefer `telemetry_get_history` first.
-2. Do not call `gdb_evaluate_expression`, `gdb_list_breakpoints`, or other synchronous GDB reads in a retry loop while the target is running.
-3. If no telemetry is cached, ask the user to enable the matching GDB watch or stream variable in OctoLink, or ask for permission to halt/recover the target.
-4. Use `includeSamples:false` for quick decisions and `includeSamples:true` only when raw points are needed for plotting or numerical fitting.
+1. Prefer `telemetry_list_series` first when the exact `source` + `key` is unknown.
+2. Prefer `telemetry_get_history` once a likely series is known.
+3. Do not call `gdb_evaluate_expression`, `gdb_list_breakpoints`, or other synchronous GDB reads in a retry loop while the target is running.
+4. If no telemetry is cached, ask the user to enable the matching GDB watch or stream variable in OctoLink, or ask for permission to halt/recover the target.
+5. Use `includeSamples:false` for quick decisions and `includeSamples:true` only when raw points are needed for plotting or numerical fitting.
 
 This keeps the MCU running and avoids GDB timeout cascades.
 
 ### Get recent history
+
+Discover available series before guessing a stream key:
+
+```
+Tool: telemetry_list_series
+Args: {
+  "source": "stream",
+  "query": "yaw",
+  "timeWindowMs": 10000,
+  "maxSeries": 32
+}
+```
+
+Use the returned `series[].source` and `series[].key` exactly. For example, a label may describe yaw, but the actual key might be `stream:214`.
 
 Use this when the user asks for "the last few seconds", "a dataset", "trend", "调参数据", or "实时性更好一点":
 
@@ -258,7 +273,7 @@ Example phrasing:
 
 > 我可以帮你开一个触发采样。你希望监控哪个变量？达到什么条件开始，什么时候停止？
 
-Capture sessions observe incoming telemetry only. They do not automatically add a GDB watch, open the serial port, or start polling. If no samples arrive, ask the user to enable the relevant watch/stream first.
+Capture sessions observe incoming telemetry only. They do not automatically add a GDB watch, open the serial port, or start polling. If `telemetry_start_capture` returns `keyStatus:"noRecentSamples"` or the capture remains `waiting`, call `telemetry_list_series` and choose an available `source` + `key`, or ask the user to enable the relevant watch/stream first.
 
 Recommended concise prompt when trigger details are missing:
 
@@ -279,10 +294,10 @@ Args: {
 
 **Workflow:**
 
-1. **Prefer stopped-target writes when exact verification matters** - halt first, then write and read back.
+1. **Prefer stopped-target writes when exact verification matters** - halt first if needed; OctoLink writes, reads back, then resumes execution automatically.
 2. **Running-target writes are allowed for live tuning** - OctoLink sends `set var` asynchronously and returns `verified:false` because it cannot safely read back while the target is running.
 3. **Verify through telemetry** - after a running write, call `telemetry_get_history` for the related stream/GDB watch instead of immediately forcing a halt.
-4. **Resume only when appropriate** - if you halted the target, call `target_continue` (with `confirm: true`) only after the user confirms it's safe.
+4. **Do not add an extra manual continue after `write_gdb_variable`** - the tool already resumes after stopped-target writes. Use `target_continue` only when the user explicitly halted the target outside the write flow.
 
 ### Read memory
 

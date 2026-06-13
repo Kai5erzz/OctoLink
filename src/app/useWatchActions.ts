@@ -79,6 +79,7 @@ export function useWatchActions(d: WatchActionsDeps) {
   const chartPendingRef = useRef(false);
   const telemetryQueueRef = useRef<TelemetryRecordInput[]>([]);
   const telemetryFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const watchStartSeqRef = useRef(0);
 
   // Cleanup interval on unmount
   useEffect(() => {
@@ -167,17 +168,27 @@ export function useWatchActions(d: WatchActionsDeps) {
 
   // ── Display Poll watch ──────────────────────────────────────────────────
 
-  async function configureDisplayWatch() {
+  async function configureDisplayWatch(): Promise<boolean> {
     const enabled = d.watchVars.filter((v) => v.enabled);
-    if (enabled.length === 0) { d.setWatchError("No enabled watches to configure."); return; }
+    if (enabled.length === 0) {
+      d.setWatchError("No enabled watches to configure.");
+      return false;
+    }
     d.setWatchError("");
     try {
       const result = await configureGdbDisplayWatch({
         expressions: enabled.map((v) => v.expression),
       });
-      if (result.success) d.displayMapRef.current = result.displayMap;
-      else d.setWatchError(result.error ?? "Failed to configure display watch");
-    } catch (e) { d.setWatchError(String(e)); }
+      if (result.success) {
+        d.displayMapRef.current = result.displayMap;
+        return true;
+      }
+      d.setWatchError(result.error ?? "Failed to configure display watch");
+      return false;
+    } catch (e) {
+      d.setWatchError(String(e));
+      return false;
+    }
   }
 
   async function doGdbDisplayPoll() {
@@ -211,9 +222,11 @@ export function useWatchActions(d: WatchActionsDeps) {
           })
         );
       }
+      d.setWatchError(result.error ?? "");
       d.setLastPollStatus(result.error ? "error" : "ok");
       d.setLastPollElapsed(result.elapsedMs);
-    } catch {
+    } catch (e) {
+      d.setWatchError(String(e));
       d.setLastPollStatus("error");
       d.setLastPollElapsed(Date.now() - pollStart);
     } finally {
@@ -238,6 +251,12 @@ export function useWatchActions(d: WatchActionsDeps) {
         run_before_halt_ms: d.runBeforeHaltMs,
       });
       if (result.batch && !result.error) {
+        for (const r of result.batch.results) {
+          if (r.success && r.value != null) {
+            const watch = d.watchVars.find((v) => v.expression === r.expression);
+            if (watch) appendWatchSample(watch.id, r.value);
+          }
+        }
         d.setWatchVars((prev) =>
           prev.map((v) => {
             const r = result.batch!.results.find((r) => r.expression === v.expression);
@@ -255,7 +274,9 @@ export function useWatchActions(d: WatchActionsDeps) {
             };
           })
         );
+        d.setWatchError("");
       } else if (result.error) {
+        d.setWatchError(result.error);
         d.setWatchVars((prev) =>
           prev.map((v) => (v.enabled ? { ...v, stale: true, last_error: result.error ?? v.last_error } : v))
         );
@@ -277,12 +298,15 @@ export function useWatchActions(d: WatchActionsDeps) {
         d.setSkippedPolls((c) => c + 1);
         d.setLastPollStatus("skipped");
       } else { d.setLastPollStatus("error"); }
+      d.setWatchError(msg);
       d.setLastPollElapsed(Date.now() - pollStart);
     } finally { pollingRef.current = false; }
   }
 
   async function startWatchPolling() {
     if (intervalRef.current) return;
+    const startSeq = watchStartSeqRef.current + 1;
+    watchStartSeqRef.current = startSeq;
     let effectiveInterval = d.watchInterval;
     if (d.watchMode === "gdb_display_poll" && d.watchInterval < 100) {
       effectiveInterval = 100; d.setWatchInterval(100);
@@ -290,16 +314,29 @@ export function useWatchActions(d: WatchActionsDeps) {
     if ((d.watchMode === "sample_running" || d.watchMode === "openocd_memory_sample") && d.watchInterval < 3000) {
       effectiveInterval = 3000; d.setWatchInterval(3000);
     }
-    if (d.watchMode === "gdb_display_poll") await configureDisplayWatch();
     beginNewWatchSession();
     d.setWatchRunning(true);
     d.setSkippedPolls(0);
-    d.setLastPollStatus("");
+    d.setWatchError("");
+    d.setLastPollStatus("starting");
     d.setLastPollElapsed(null);
+
+    if (d.watchMode === "gdb_display_poll") {
+      const configured = await configureDisplayWatch();
+      if (watchStartSeqRef.current !== startSeq) return;
+      if (!configured) {
+        d.setWatchRunning(false);
+        d.setLastPollStatus("error");
+        return;
+      }
+    }
+    if (watchStartSeqRef.current !== startSeq) return;
     intervalRef.current = setInterval(doWatchPoll, effectiveInterval);
+    void doWatchPoll();
   }
 
   function stopWatchPolling() {
+    watchStartSeqRef.current += 1;
     if (intervalRef.current) { clearInterval(intervalRef.current); intervalRef.current = null; }
     d.setWatchRunning(false);
   }

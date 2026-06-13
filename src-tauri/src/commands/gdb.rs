@@ -134,7 +134,7 @@ pub fn connect_gdb_to_openocd(
 
             let mut post_connect_note: Option<String> = None;
             if connected {
-                let reset_cmd = "-interpreter-exec console \"monitor reset halt\"";
+                let reset_cmd = "-interpreter-exec console \"monitor reset run\"";
                 let reset = crate::gdb::mi::send_gdb_mi_command_no_wait(
                     reset_cmd,
                     &state,
@@ -142,21 +142,22 @@ pub fn connect_gdb_to_openocd(
                     true,
                 );
                 if let Ok(mut ts) = state.target_state.lock() {
-                    *ts = "stopped".to_string();
+                    *ts = "running".to_string();
+                }
+                if let Ok(mut ls) = state.last_stop_reason.lock() {
+                    *ls = None;
                 }
                 match reset {
                     Ok(()) => {
-                        if let Ok(mut seq) = state.target_stopped_seq.lock() {
+                        if let Ok(mut seq) = state.target_running_seq.lock() {
                             *seq += 1;
                         }
                         post_connect_note =
-                            Some("reset-halt command sent asynchronously".to_string());
+                            Some("reset-run command sent asynchronously".to_string());
                     }
                     Err(e) => {
-                        post_connect_note = Some(format!(
-                            "connected, but reset-halt could not be sent: {}",
-                            e
-                        ));
+                        post_connect_note =
+                            Some(format!("connected, but reset-run could not be sent: {}", e));
                     }
                 }
             }
@@ -164,7 +165,7 @@ pub fn connect_gdb_to_openocd(
             let message = if connected {
                 format!(
                     "Connected to OpenOCD; {}",
-                    post_connect_note.unwrap_or_else(|| "target reset and halted".to_string())
+                    post_connect_note.unwrap_or_else(|| "target reset and running".to_string())
                 )
             } else if raw.contains("^error") {
                 let msg = extract_mi_string_field(&raw, "msg").unwrap_or_else(|| raw.clone());
@@ -361,9 +362,13 @@ pub fn write_gdb_variable(
                 });
             }
 
-            let read_back =
+            let mut read_back =
                 evaluate_expression_inner(&expression, timeout, &state, Some(&app), false);
             let verified = read_back.success && read_back.value.is_some();
+            if let Err(e) = continue_target_inner(&app, &state, true) {
+                let resume_note = format!("\n[octolink] resume after write failed: {}", e);
+                read_back.raw_response.push_str(&resume_note);
+            }
             Ok(WriteGdbVariableResult {
                 expression,
                 requested_value: value,

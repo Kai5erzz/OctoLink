@@ -8,6 +8,9 @@ interface WatchQuickBarProps {
   watchInput: string;
   valueType: WatchVariable["value_type"] | "auto";
   watchInterval: number;
+  watchError: string;
+  lastPollStatus: string;
+  lastPollElapsed: number | null;
   onWatchInputChange: (value: string) => void;
   onValueTypeChange: (value: WatchVariable["value_type"] | "auto") => void;
   onWatchIntervalChange: (interval: number) => void;
@@ -25,6 +28,9 @@ export function WatchQuickBar({
   watchInput,
   valueType,
   watchInterval,
+  watchError,
+  lastPollStatus,
+  lastPollElapsed,
   onWatchInputChange,
   onValueTypeChange,
   onWatchIntervalChange,
@@ -43,6 +49,13 @@ export function WatchQuickBar({
         <span className="watch-quickbar-stat">
           {watchVars.filter(v => v.enabled).length}/{watchVars.length}
         </span>
+        {lastPollStatus && (
+          <span className={`watch-status-pill ${lastPollStatus === "ok" ? "running" : lastPollStatus === "error" ? "stopped" : ""}`} title={watchError || undefined}>
+            {lastPollStatus === "starting" ? (language === "zh" ? "启动中" : "Starting") : lastPollStatus}
+            {lastPollElapsed != null ? ` ${lastPollElapsed}ms` : ""}
+          </span>
+        )}
+        {watchError && <span className="watch-quickbar-error" title={watchError}>{watchError}</span>}
       </div>
       <div className="watch-quickbar-actions">
         <input className="watch-quick-add-input" value={watchInput} onChange={(e) => onWatchInputChange(e.target.value)}
