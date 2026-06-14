@@ -279,7 +279,12 @@ export type McpSessionHealth = {
   safeReadVariables?: boolean;
   safeWriteVariables?: boolean;
   suggestRecovery?: boolean;
+  gdbLikelyWedged?: boolean;
+  safeTelemetryOnly?: boolean;
+  suggestedWorkflow?: string;
   recommendedTool?: string;
+  nextTool?: string;
+  nextArgs?: unknown;
   recommendedAction?: string;
   recentTimeouts?: number;
   recentErrors?: Array<{ toolName?: string; summary?: string; detail?: string; timestampMs?: number }>;

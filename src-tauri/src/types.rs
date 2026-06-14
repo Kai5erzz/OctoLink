@@ -1,6 +1,6 @@
-use serde::{Deserialize, Serialize};
+﻿use serde::{Deserialize, Serialize};
 
-// ── Backend Status ────────────────────────────────────────────────────────
+// 鈹€鈹€ Backend Status 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
 #[derive(Serialize)]
 pub struct BackendStatus {
@@ -11,7 +11,7 @@ pub struct BackendStatus {
     pub message: String,
 }
 
-// ── Toolchain ─────────────────────────────────────────────────────────────
+// 鈹€鈹€ Toolchain 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
 #[derive(Serialize)]
 pub struct ToolStatus {
@@ -22,7 +22,7 @@ pub struct ToolStatus {
     pub error: Option<String>,
 }
 
-// ── OpenOCD ───────────────────────────────────────────────────────────────
+// 鈹€鈹€ OpenOCD 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,7 +79,7 @@ pub struct OpenOcdCfgFileLists {
     pub error: Option<String>,
 }
 
-// ── GDB ───────────────────────────────────────────────────────────────────
+// 鈹€鈹€ GDB 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct GdbConfig {
@@ -123,7 +123,7 @@ pub struct ConnectGdbResult {
     pub raw_response: Option<String>,
 }
 
-// ── Evaluate / Watch ──────────────────────────────────────────────────────
+// 鈹€鈹€ Evaluate / Watch 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct EvaluateExpressionRequest {
@@ -201,6 +201,10 @@ pub struct GdbReadSafeResult {
     pub warnings: Vec<String>,
     pub recommended_next_tool: Option<String>,
     pub recommended_next_args: Option<serde_json::Value>,
+    pub next_tool: Option<String>,
+    pub next_args: Option<serde_json::Value>,
+    pub next_reason: Option<String>,
+    pub workflow_hint: Option<String>,
     pub elapsed_ms: u128,
 }
 
@@ -247,7 +251,7 @@ pub struct TelemetryRecordResult {
     pub recorded: usize,
 }
 
-// ── GDB Variable Overwrite ────────────────────────────────────────────────
+// 鈹€鈹€ GDB Variable Overwrite 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -276,7 +280,61 @@ pub struct SetGdbVariableResult {
     pub elapsed_ms: u128,
 }
 
-// ── Memory ────────────────────────────────────────────────────────────────
+// State Probe
+/// Returned by health/session tools so agents know whether the reported
+/// target_state was freshly verified or taken from the last async event.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StateProbeResult {
+    /// Whether the probe was actually attempted (false if skipped, e.g. state
+    /// was not "running" or GDB was not alive).
+    pub probed: bool,
+    /// Whether the GDB probe command succeeded (false = timeout or GDB busy).
+    pub probe_success: bool,
+    /// Whether `target_state` was corrected from "running" to "stopped".
+    pub state_changed: bool,
+    pub state_before: String,
+    pub state_after: String,
+    /// Why the probe was triggered (e.g. "health_check", "session_state").
+    pub reason: String,
+    /// Probe failure detail when available.
+    pub error: Option<String>,
+    /// Confidence level: "verified_halted", "verified_running", "unchanged",
+    /// or "probe_failed".
+    pub confidence: String,
+}
+
+impl StateProbeResult {
+    /// No probe was attempted; state was not "running" or prerequisites failed.
+    pub fn skipped(state: &str, reason: &str) -> Self {
+        StateProbeResult {
+            probed: false,
+            probe_success: false,
+            state_changed: false,
+            state_before: state.to_string(),
+            state_after: state.to_string(),
+            reason: reason.to_string(),
+            error: None,
+            confidence: "unchanged".to_string(),
+        }
+    }
+
+    /// Probe ran but GDB did not respond (timeout or busy).
+    pub fn probe_failed(state: &str, reason: &str, error: impl Into<Option<String>>) -> Self {
+        StateProbeResult {
+            probed: true,
+            probe_success: false,
+            state_changed: false,
+            state_before: state.to_string(),
+            state_after: state.to_string(),
+            reason: reason.to_string(),
+            error: error.into(),
+            confidence: "probe_failed".to_string(),
+        }
+    }
+}
+
+// 鈹€鈹€ Memory 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
 #[derive(Clone, Serialize)]
 pub struct ReadMemoryBytesResult {
@@ -350,7 +408,7 @@ pub struct OpenOcdSampleResult {
     pub steps: Vec<String>,
 }
 
-// ── Display Watch ─────────────────────────────────────────────────────────
+// 鈹€鈹€ Display Watch 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -402,7 +460,7 @@ pub struct DisplayPollResult {
     pub error: Option<String>,
 }
 
-// ── ELF Symbols ───────────────────────────────────────────────────────────
+// 鈹€鈹€ ELF Symbols 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -442,7 +500,7 @@ pub struct ListElfSymbolsResult {
     pub error: Option<String>,
 }
 
-// ── GDB Type Query ────────────────────────────────────────────────────────
+// 鈹€鈹€ GDB Type Query 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -466,7 +524,7 @@ pub struct GdbTypeInfo {
     pub error: Option<String>,
 }
 
-// ── GDB Variables ─────────────────────────────────────────────────────────
+// 鈹€鈹€ GDB Variables 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -505,7 +563,7 @@ pub struct GdbListVariablesResult {
     pub diagnostics: Option<OfflineGdbDiagnostics>,
 }
 
-// ── GDB Expand Expression ─────────────────────────────────────────────────
+// 鈹€鈹€ GDB Expand Expression 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -538,7 +596,7 @@ pub struct GdbExpandExpressionResult {
     pub error: Option<String>,
 }
 
-// ── File I/O ──────────────────────────────────────────────────────────────
+// 鈹€鈹€ File I/O 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
 #[derive(Serialize)]
 pub struct FileFingerprint {
@@ -546,7 +604,7 @@ pub struct FileFingerprint {
     pub modified_ms: u128,
 }
 
-// ── Offline GDB ───────────────────────────────────────────────────────────
+// 鈹€鈹€ Offline GDB 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -586,7 +644,7 @@ pub struct OfflineGdbDiagnostics {
     pub stderr_len: usize,
 }
 
-// ── NM Fallback ───────────────────────────────────────────────────────────
+// 鈹€鈹€ NM Fallback 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -596,7 +654,7 @@ pub struct OfflineNmListRequest {
     pub gdb_path: Option<String>,
 }
 
-// ── Offline Symbol Indexer ────────────────────────────────────────────────
+// 鈹€鈹€ Offline Symbol Indexer 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -617,7 +675,7 @@ pub struct StartOfflineSymbolIndexerRequest {
     pub gdb_path: Option<String>,
 }
 
-// ── MCP Server ───────────────────────────────────────────────────────────
+// 鈹€鈹€ MCP Server 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
 #[derive(Clone, Serialize)]
 pub struct McpServerStatus {
@@ -627,7 +685,7 @@ pub struct McpServerStatus {
     pub port: Option<u16>,
 }
 
-// ── Claude Project Setup ─────────────────────────────────────────────────
+// 鈹€鈹€ Claude Project Setup 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -660,7 +718,7 @@ pub struct SetupClaudeProjectResult {
     pub error: Option<String>,
 }
 
-// ── Serial Port ───────────────────────────────────────────────────────────
+// 鈹€鈹€ Serial Port 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

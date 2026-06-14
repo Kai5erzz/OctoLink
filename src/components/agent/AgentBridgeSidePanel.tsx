@@ -152,6 +152,8 @@ Generated: ${new Date().toLocaleString()}
 - Safe read: ${String(health.safeReadVariables ?? "-")}
 - Safe write: ${String(health.safeWriteVariables ?? "-")}
 - Recommended tool: ${String(health.recommendedTool ?? "-")}
+- Suggested workflow: ${String(health.suggestedWorkflow ?? "-")}
+- Next tool: ${String(health.nextTool ?? health.recommendedTool ?? "-")}
 - Action: ${String(health.recommendedAction ?? "-")}
 
 ## Workspace Health
@@ -202,6 +204,14 @@ ${recentLog || "- No recent log"}
   }, [logInfo, logOk, logErr]);
 
   const healthName = String(sessionHealth?.health ?? (mcpStatus?.running ? "degraded" : "needs_mcp"));
+  const suggestedWorkflow = String(sessionHealth?.suggestedWorkflow ?? "-");
+  const workflowLabel = suggestedWorkflow.includes("telemetry")
+    ? "Telemetry"
+    : suggestedWorkflow.includes("recover")
+      ? "Recovery needed"
+      : suggestedWorkflow.includes("gdb_stopped")
+        ? "GDB stopped"
+        : suggestedWorkflow;
   const policyTools = permissionPolicy?.tools ?? [];
   const riskyToolCount = policyTools.filter((tool) => tool.confirmRequired).length;
   const workspaceOk = workspaceHealthItems.filter((item) => item.status === "ok").length;
@@ -238,6 +248,8 @@ ${recentLog || "- No recent log"}
           <span>OpenOCD <strong>{sessionHealth?.openocdRunning ? "OK" : "-"}</strong></span>
           <span>Target <strong>{String(sessionHealth?.targetState ?? "-")}</strong></span>
           <span>Timeout <strong>{String(sessionHealth?.recentTimeouts ?? 0)}</strong></span>
+          <span>Mode <strong>{workflowLabel}</strong></span>
+          <span>Next <strong>{String(sessionHealth?.nextTool ?? sessionHealth?.recommendedTool ?? "-")}</strong></span>
         </div>
         {sessionHealth?.suggestRecovery && (
           <div className="agent-health-warning">Recovery suggested: {String(sessionHealth.recommendedTool ?? "gdb_recover_session")}</div>

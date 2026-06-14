@@ -124,9 +124,43 @@ export interface DefaultStreamBinding {
 }
 
 export function defaultStreamBindingForKey(key: string): DefaultStreamBinding {
-  if (key === "stream:214") return { displayName: "mini_gimbal_imu_yaw", unit: "deg" };
-  if (key === "stream:213") return { displayName: "pitch", unit: "deg" };
-  return {};
+  const bindings: Record<string, DefaultStreamBinding> = {
+    // mini_gimbal (OctoLite demo), streams 210..222
+    "stream:210": { displayName: "mini_gimbal_clock_ms", unit: "ms" },
+    "stream:211": { displayName: "mini_gimbal_state" },
+    "stream:212": { displayName: "mini_gimbal_imu_roll", unit: "deg" },
+    "stream:213": { displayName: "mini_gimbal_imu_pitch", unit: "deg" },
+    "stream:214": { displayName: "mini_gimbal_imu_yaw", unit: "deg" },
+    "stream:215": { displayName: "mini_gimbal_pitch_error_deg", unit: "deg" },
+    "stream:216": { displayName: "mini_gimbal_yaw_error_deg", unit: "deg" },
+    "stream:217": { displayName: "mini_gimbal_pitch_cmd_rad_s", unit: "rad/s" },
+    "stream:218": { displayName: "mini_gimbal_yaw_cmd_rad_s", unit: "rad/s" },
+    "stream:219": { displayName: "mini_gimbal_pitch_cmd_rpm", unit: "rpm" },
+    "stream:220": { displayName: "mini_gimbal_yaw_cmd_rpm", unit: "rpm" },
+    "stream:221": { displayName: "mini_gimbal_imu_rx_count" },
+    "stream:222": { displayName: "mini_gimbal_last_status" },
+    // test_jc_driver, streams 230..248
+    "stream:230": { displayName: "test_jc_driver_state" },
+    "stream:231": { displayName: "test_jc_driver_active_motor_id" },
+    "stream:232": { displayName: "test_jc_driver_active_model" },
+    "stream:233": { displayName: "test_jc_driver_active_role" },
+    "stream:234": { displayName: "test_jc_driver_step_index" },
+    "stream:235": { displayName: "test_jc_driver_commanded_torque_nm", unit: "Nm" },
+    "stream:236": { displayName: "test_jc_driver_commanded_speed_rpm", unit: "rpm" },
+    "stream:237": { displayName: "test_jc_driver_commanded_position_deg", unit: "deg" },
+    "stream:238": { displayName: "test_jc_driver_voltage_v", unit: "V" },
+    "stream:239": { displayName: "test_jc_driver_bus_current_a", unit: "A" },
+    "stream:240": { displayName: "test_jc_driver_speed_feedback_rpm", unit: "rpm" },
+    "stream:241": { displayName: "test_jc_driver_position_feedback_deg", unit: "deg" },
+    "stream:242": { displayName: "test_jc_driver_drv_temp_c", unit: "C" },
+    "stream:243": { displayName: "test_jc_driver_mot_temp_c", unit: "C" },
+    "stream:244": { displayName: "test_jc_driver_error_code" },
+    "stream:245": { displayName: "test_jc_driver_tx_count" },
+    "stream:246": { displayName: "test_jc_driver_rx_count" },
+    "stream:247": { displayName: "test_jc_driver_timeout_count" },
+    "stream:248": { displayName: "test_jc_driver_last_status" },
+  };
+  return bindings[key] ?? {};
 }
 
 function streamVarIdFromKey(key: string): number | undefined {

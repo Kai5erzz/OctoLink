@@ -108,7 +108,52 @@ pub fn send_gdb_mi_command_wait(
     app: Option<&AppHandle>,
     emit_debug_log: bool,
 ) -> Result<(u64, String), String> {
-    reject_if_running_for_wait(command_body, state)?;
+    send_gdb_mi_command_wait_inner(command_body, timeout_ms, state, app, emit_debug_log, true)
+}
+
+/// Send a bounded, read-only probe command even when the cached target state
+/// says "running". This is only for state reconciliation; normal synchronous
+/// expression/memory reads must keep using `send_gdb_mi_command_wait`.
+pub fn send_gdb_mi_probe_command_wait(
+    command_body: &str,
+    timeout_ms: u64,
+    state: &GdbProcessState,
+    app: Option<&AppHandle>,
+    emit_debug_log: bool,
+) -> Result<(u64, String), String> {
+    let cmd = command_body.trim();
+    if !matches!(
+        cmd,
+        "-stack-info-frame" | "-thread-info" | "-gdb-version" | "gdb-version"
+    ) {
+        return Err(format!("Command is not allowed for state probe: '{}'", cmd));
+    }
+    send_gdb_mi_command_wait_inner(command_body, timeout_ms, state, app, emit_debug_log, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn running_allowlist_keeps_stack_frame_guarded_for_normal_waits() {
+        assert!(!command_allowed_while_running("-stack-info-frame"));
+        assert!(command_allowed_while_running("-exec-interrupt --all"));
+        assert!(command_allowed_while_running("-break-insert main"));
+    }
+}
+
+fn send_gdb_mi_command_wait_inner(
+    command_body: &str,
+    timeout_ms: u64,
+    state: &GdbProcessState,
+    app: Option<&AppHandle>,
+    emit_debug_log: bool,
+    reject_when_running: bool,
+) -> Result<(u64, String), String> {
+    if reject_when_running {
+        reject_if_running_for_wait(command_body, state)?;
+    }
 
     {
         let mut guard = state.child.lock().map_err(|e| e.to_string())?;

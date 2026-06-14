@@ -2,9 +2,11 @@ use std::io::Write;
 use std::time::{Duration, SystemTime};
 use tauri::{AppHandle, Emitter};
 
-use crate::gdb::mi::{send_gdb_mi_command_no_wait, send_gdb_mi_command_wait};
+use crate::gdb::mi::{
+    send_gdb_mi_command_no_wait, send_gdb_mi_command_wait, send_gdb_mi_probe_command_wait,
+};
 use crate::state::GdbProcessState;
-use crate::types::GdbLogEvent;
+use crate::types::{GdbLogEvent, StateProbeResult};
 use crate::utils::mi::escape_mi_string;
 use crate::utils::time::timestamp_ms;
 
@@ -164,7 +166,7 @@ pub fn verify_target_halted(
     let probe_cmd = "-stack-info-frame";
     let probe_timeout_ms: u64 = 500;
 
-    match send_gdb_mi_command_wait(probe_cmd, probe_timeout_ms, state, app, emit_debug_log) {
+    match send_gdb_mi_probe_command_wait(probe_cmd, probe_timeout_ms, state, app, emit_debug_log) {
         Ok((_token, raw)) => {
             // GDB responded — target is halted, even if the command returned ^error
             // (e.g. "No frames on the stack" after reset-halt). Update state.
@@ -297,4 +299,106 @@ pub fn interrupt_target_inner(
          The GDB remote session may be wedged; use gdb_recover_session, or target_reset_halt if a reset is acceptable.",
         current, seq
     ))
+}
+
+/// Lightweight non-blocking probe to verify target state when it says "running".
+///
+/// This is designed for health/session reporting where blocking on the GDB
+/// command lock would be unacceptable. Uses `try_lock` — if another GDB
+/// command is in progress, the probe is skipped and the caller gets back
+/// `probed: false`.
+///
+/// When the probe succeeds and GDB confirms the target is halted, the
+/// function corrects `target_state` to `"stopped"`, sets `last_stop_reason`
+/// to `"state_probe"`, and bumps `target_stopped_seq`.
+///
+/// Caller should be on a path that has access to the `AppHandle` (e.g. MCP
+/// tool handlers).
+pub fn probe_target_state_if_running(
+    state: &GdbProcessState,
+    app: Option<&AppHandle>,
+    reason: &str,
+) -> StateProbeResult {
+    // Check if GDB child is alive
+    {
+        let mut guard = match state.child.lock() {
+            Ok(g) => g,
+            Err(_) => return StateProbeResult::skipped("unknown", reason),
+        };
+        if let Some(child) = guard.as_mut() {
+            if !crate::utils::process::check_child_alive(child) {
+                return StateProbeResult::skipped("unknown", reason);
+            }
+        } else {
+            return StateProbeResult::skipped("unknown", reason);
+        }
+    }
+
+    // Only probe when state says "running"
+    let current_state = state
+        .target_state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if current_state != "running" {
+        return StateProbeResult::skipped(&current_state, reason);
+    }
+
+    // Try to acquire the command lock without blocking
+    let _lock = match state.command_lock.try_lock() {
+        Ok(g) => g,
+        Err(_) => {
+            // GDB is busy — skip probe rather than block
+            return StateProbeResult {
+                probed: true,
+                probe_success: false,
+                state_changed: false,
+                state_before: current_state.clone(),
+                state_after: current_state,
+                reason: reason.to_string(),
+                error: Some("GDB command lock is busy; state probe skipped".to_string()),
+                confidence: "probe_failed".to_string(),
+            };
+        }
+    };
+
+    // Run the existing verify_target_halted probe (500ms timeout)
+    match verify_target_halted(state, app, false) {
+        Ok(true) => {
+            // Target is actually halted — state was already updated by verify_target_halted.
+            // Set a clear last_stop_reason for the agent.
+            if let Ok(mut ls) = state.last_stop_reason.lock() {
+                *ls = Some("state_probe".to_string());
+            }
+            let new_state = state
+                .target_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            StateProbeResult {
+                probed: true,
+                probe_success: true,
+                state_changed: true,
+                state_before: current_state,
+                state_after: new_state,
+                reason: reason.to_string(),
+                error: None,
+                confidence: "verified_halted".to_string(),
+            }
+        }
+        Ok(false) => {
+            // GDB did not respond — target is likely running or GDB unresponsive
+            StateProbeResult {
+                probed: true,
+                probe_success: false,
+                state_changed: false,
+                state_before: current_state.clone(),
+                state_after: current_state,
+                reason: reason.to_string(),
+                error: Some("Probe command timed out or GDB did not respond".to_string()),
+                confidence: "probe_failed".to_string(),
+            }
+        }
+        Err(e) => StateProbeResult::probe_failed(&current_state, reason, Some(e)),
+    }
 }

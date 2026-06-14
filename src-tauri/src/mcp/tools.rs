@@ -227,7 +227,12 @@ fn telemetry_series_response(
             let summary = telemetry_sample_stats(&snapshot.samples, generated_at_ms);
             let semantic_key = telemetry_semantic_key(&snapshot);
             let display_name = telemetry_display_name(&snapshot);
-            let unit = telemetry_unit_for_name(&display_name);
+            let unit = telemetry_unit_for_snapshot(&snapshot);
+            let profile = if snapshot.source == "stream" {
+                default_stream_profile(&snapshot.key)
+            } else {
+                None
+            };
             if include_samples {
                 json!({
                     "source": snapshot.source,
@@ -236,6 +241,7 @@ fn telemetry_series_response(
                     "displayName": display_name,
                     "label": snapshot.label,
                     "unit": unit,
+                    "profile": profile,
                     "count": snapshot.count,
                     "summary": summary,
                     "samples": snapshot.samples,
@@ -248,6 +254,7 @@ fn telemetry_series_response(
                     "displayName": display_name,
                     "label": snapshot.label,
                     "unit": unit,
+                    "profile": profile,
                     "count": snapshot.count,
                     "summary": summary,
                 })
@@ -289,12 +296,279 @@ fn telemetry_capture_response(
     }
 }
 
+struct StreamBindingEntry {
+    key: &'static str,
+    semantic: &'static str,
+    unit: Option<&'static str>,
+    profile: &'static str,
+}
+
+/// Table-driven default stream bindings. Add new profiles here.
+const STREAM_BINDINGS: &[StreamBindingEntry] = &[
+    // mini_gimbal (OctoLite demo), streams 210..222
+    StreamBindingEntry {
+        key: "stream:210",
+        semantic: "mini_gimbal_clock_ms",
+        unit: Some("ms"),
+        profile: "mini_gimbal",
+    },
+    StreamBindingEntry {
+        key: "stream:211",
+        semantic: "mini_gimbal_state",
+        unit: None,
+        profile: "mini_gimbal",
+    },
+    StreamBindingEntry {
+        key: "stream:212",
+        semantic: "mini_gimbal_imu_roll",
+        unit: Some("deg"),
+        profile: "mini_gimbal",
+    },
+    StreamBindingEntry {
+        key: "stream:213",
+        semantic: "mini_gimbal_imu_pitch",
+        unit: Some("deg"),
+        profile: "mini_gimbal",
+    },
+    StreamBindingEntry {
+        key: "stream:214",
+        semantic: "mini_gimbal_imu_yaw",
+        unit: Some("deg"),
+        profile: "mini_gimbal",
+    },
+    StreamBindingEntry {
+        key: "stream:215",
+        semantic: "mini_gimbal_pitch_error_deg",
+        unit: Some("deg"),
+        profile: "mini_gimbal",
+    },
+    StreamBindingEntry {
+        key: "stream:216",
+        semantic: "mini_gimbal_yaw_error_deg",
+        unit: Some("deg"),
+        profile: "mini_gimbal",
+    },
+    StreamBindingEntry {
+        key: "stream:217",
+        semantic: "mini_gimbal_pitch_cmd_rad_s",
+        unit: Some("rad/s"),
+        profile: "mini_gimbal",
+    },
+    StreamBindingEntry {
+        key: "stream:218",
+        semantic: "mini_gimbal_yaw_cmd_rad_s",
+        unit: Some("rad/s"),
+        profile: "mini_gimbal",
+    },
+    StreamBindingEntry {
+        key: "stream:219",
+        semantic: "mini_gimbal_pitch_cmd_rpm",
+        unit: Some("rpm"),
+        profile: "mini_gimbal",
+    },
+    StreamBindingEntry {
+        key: "stream:220",
+        semantic: "mini_gimbal_yaw_cmd_rpm",
+        unit: Some("rpm"),
+        profile: "mini_gimbal",
+    },
+    StreamBindingEntry {
+        key: "stream:221",
+        semantic: "mini_gimbal_imu_rx_count",
+        unit: None,
+        profile: "mini_gimbal",
+    },
+    StreamBindingEntry {
+        key: "stream:222",
+        semantic: "mini_gimbal_last_status",
+        unit: None,
+        profile: "mini_gimbal",
+    },
+    // test_jc_driver, streams 230..248
+    StreamBindingEntry {
+        key: "stream:230",
+        semantic: "test_jc_driver_state",
+        unit: None,
+        profile: "test_jc_driver",
+    },
+    StreamBindingEntry {
+        key: "stream:231",
+        semantic: "test_jc_driver_active_motor_id",
+        unit: None,
+        profile: "test_jc_driver",
+    },
+    StreamBindingEntry {
+        key: "stream:232",
+        semantic: "test_jc_driver_active_model",
+        unit: None,
+        profile: "test_jc_driver",
+    },
+    StreamBindingEntry {
+        key: "stream:233",
+        semantic: "test_jc_driver_active_role",
+        unit: None,
+        profile: "test_jc_driver",
+    },
+    StreamBindingEntry {
+        key: "stream:234",
+        semantic: "test_jc_driver_step_index",
+        unit: None,
+        profile: "test_jc_driver",
+    },
+    StreamBindingEntry {
+        key: "stream:235",
+        semantic: "test_jc_driver_commanded_torque_nm",
+        unit: Some("Nm"),
+        profile: "test_jc_driver",
+    },
+    StreamBindingEntry {
+        key: "stream:236",
+        semantic: "test_jc_driver_commanded_speed_rpm",
+        unit: Some("rpm"),
+        profile: "test_jc_driver",
+    },
+    StreamBindingEntry {
+        key: "stream:237",
+        semantic: "test_jc_driver_commanded_position_deg",
+        unit: Some("deg"),
+        profile: "test_jc_driver",
+    },
+    StreamBindingEntry {
+        key: "stream:238",
+        semantic: "test_jc_driver_voltage_v",
+        unit: Some("V"),
+        profile: "test_jc_driver",
+    },
+    StreamBindingEntry {
+        key: "stream:239",
+        semantic: "test_jc_driver_bus_current_a",
+        unit: Some("A"),
+        profile: "test_jc_driver",
+    },
+    StreamBindingEntry {
+        key: "stream:240",
+        semantic: "test_jc_driver_speed_feedback_rpm",
+        unit: Some("rpm"),
+        profile: "test_jc_driver",
+    },
+    StreamBindingEntry {
+        key: "stream:241",
+        semantic: "test_jc_driver_position_feedback_deg",
+        unit: Some("deg"),
+        profile: "test_jc_driver",
+    },
+    StreamBindingEntry {
+        key: "stream:242",
+        semantic: "test_jc_driver_drv_temp_c",
+        unit: Some("C"),
+        profile: "test_jc_driver",
+    },
+    StreamBindingEntry {
+        key: "stream:243",
+        semantic: "test_jc_driver_mot_temp_c",
+        unit: Some("C"),
+        profile: "test_jc_driver",
+    },
+    StreamBindingEntry {
+        key: "stream:244",
+        semantic: "test_jc_driver_error_code",
+        unit: None,
+        profile: "test_jc_driver",
+    },
+    StreamBindingEntry {
+        key: "stream:245",
+        semantic: "test_jc_driver_tx_count",
+        unit: None,
+        profile: "test_jc_driver",
+    },
+    StreamBindingEntry {
+        key: "stream:246",
+        semantic: "test_jc_driver_rx_count",
+        unit: None,
+        profile: "test_jc_driver",
+    },
+    StreamBindingEntry {
+        key: "stream:247",
+        semantic: "test_jc_driver_timeout_count",
+        unit: None,
+        profile: "test_jc_driver",
+    },
+    StreamBindingEntry {
+        key: "stream:248",
+        semantic: "test_jc_driver_last_status",
+        unit: None,
+        profile: "test_jc_driver",
+    },
+];
+
+fn default_stream_binding(key: &str) -> Option<(&'static str, Option<&'static str>)> {
+    STREAM_BINDINGS
+        .iter()
+        .find(|entry| entry.key == key)
+        .map(|entry| (entry.semantic, entry.unit))
+}
+
+fn default_stream_profile(key: &str) -> Option<&'static str> {
+    STREAM_BINDINGS
+        .iter()
+        .find(|entry| entry.key == key)
+        .map(|entry| entry.profile)
+}
+
 fn default_semantic_key(source: &str, key: &str) -> Option<&'static str> {
-    match (source, key) {
-        ("stream", "stream:214") => Some("mini_gimbal_imu_yaw"),
-        ("stream", "stream:213") => Some("pitch"),
+    match source {
+        "stream" => default_stream_binding(key).map(|(name, _unit)| name),
         _ => None,
     }
+}
+
+fn default_semantic_unit(source: &str, key: &str) -> Option<&'static str> {
+    match source {
+        "stream" => default_stream_binding(key).and_then(|(_name, unit)| unit),
+        _ => None,
+    }
+}
+
+fn query_terms(query: &str) -> Vec<String> {
+    query
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .map(normalize_for_match)
+        .filter(|term| term.len() >= 2)
+        .collect()
+}
+
+fn telemetry_search_blob(
+    snapshot: &TelemetrySeriesSnapshot,
+    semantic: Option<&str>,
+    display: &str,
+) -> String {
+    let mut blob = format!(
+        "{} {} {} {}",
+        snapshot.key,
+        snapshot.label.as_deref().unwrap_or(""),
+        semantic.unwrap_or(""),
+        display
+    );
+    let normalized = normalize_for_match(&blob);
+    if normalized.contains("drv") {
+        blob.push_str(" driver");
+    }
+    if normalized.contains("mot") {
+        blob.push_str(" motor");
+    }
+    if normalized.contains("temp") {
+        blob.push_str(" temperature");
+    }
+    if normalized.contains("cmd") || normalized.contains("commanded") {
+        blob.push_str(" cmd command commanded");
+    }
+    if normalized.contains("tx") {
+        blob.push_str(" transmit transmitted");
+    }
+    if normalized.contains("rx") {
+        blob.push_str(" receive received");
+    }
+    normalize_for_match(&blob)
 }
 
 fn clean_semantic_label(label: Option<&str>, source: &str, key: &str) -> Option<String> {
@@ -334,7 +608,18 @@ fn telemetry_display_name(snapshot: &TelemetrySeriesSnapshot) -> String {
 
 fn telemetry_unit_for_name(name: &str) -> Option<&'static str> {
     let n = normalize_for_match(name);
-    if n.contains("yaw") || n.contains("pitch") || n.contains("roll") || n.contains("angle") {
+    if n.contains("rpm") {
+        Some("rpm")
+    } else if n.contains("rads") || n.contains("radps") || n.contains("radpersec") {
+        Some("rad/s")
+    } else if n.contains("clockms") || n.contains("timems") || n.ends_with("ms") {
+        Some("ms")
+    } else if n.contains("yaw")
+        || n.contains("pitch")
+        || n.contains("roll")
+        || n.contains("angle")
+        || n.contains("deg")
+    {
         Some("deg")
     } else if n.contains("gyro") || n.contains("rate") || n.contains("speed") {
         Some("deg/s")
@@ -347,6 +632,11 @@ fn telemetry_unit_for_name(name: &str) -> Option<&'static str> {
     }
 }
 
+fn telemetry_unit_for_snapshot(snapshot: &TelemetrySeriesSnapshot) -> Option<&'static str> {
+    default_semantic_unit(&snapshot.source, &snapshot.key)
+        .or_else(|| telemetry_unit_for_name(&telemetry_display_name(snapshot)))
+}
+
 fn telemetry_query_score(
     snapshot: &TelemetrySeriesSnapshot,
     query: Option<&str>,
@@ -356,7 +646,7 @@ fn telemetry_query_score(
     let mut reasons = Vec::new();
     let display = telemetry_display_name(snapshot);
     let semantic = telemetry_semantic_key(snapshot);
-    let unit = telemetry_unit_for_name(&display);
+    let unit = telemetry_unit_for_snapshot(snapshot);
 
     if let Some(last_ts) = snapshot.samples.last().map(|s| s.timestamp_ms) {
         let age_ms = generated_at_ms.saturating_sub(last_ts);
@@ -406,33 +696,67 @@ fn telemetry_query_score(
     }
 
     if let Some(q) = query {
+        let q_norm = normalize_for_match(q);
+        let terms = query_terms(q);
         let key_norm = normalize_for_match(&snapshot.key);
         let label_norm = snapshot.label.as_deref().map(normalize_for_match);
         let semantic_norm = semantic.as_deref().map(normalize_for_match);
         let display_norm = normalize_for_match(&display);
-        if key_norm == q || semantic_norm.as_deref() == Some(q) || display_norm == q {
+        let blob_norm = telemetry_search_blob(snapshot, semantic.as_deref(), &display);
+        if key_norm == q_norm
+            || semantic_norm.as_deref() == Some(q_norm.as_str())
+            || display_norm == q_norm
+        {
             score += 240;
             reasons.push("exact semantic/key match".to_string());
         } else if semantic_norm
             .as_deref()
-            .map(|value| value.contains(q) || q.contains(value))
+            .map(|value| value.contains(&q_norm) || q_norm.contains(value))
             .unwrap_or(false)
         {
             score += 180;
             reasons.push("semantic name matches query".to_string());
-        } else if key_norm.contains(q) || q.contains(&key_norm) {
+        } else if key_norm.contains(&q_norm) || q_norm.contains(&key_norm) {
             score += 120;
             reasons.push("raw key matches query".to_string());
-        } else if display_norm.contains(q) || q.contains(&display_norm) {
+        } else if display_norm.contains(&q_norm) || q_norm.contains(&display_norm) {
             score += 100;
             reasons.push("display name matches query".to_string());
         } else if label_norm
             .as_deref()
-            .map(|value| value.contains(q))
+            .map(|value| value.contains(&q_norm))
             .unwrap_or(false)
         {
             score += 80;
             reasons.push("label contains query".to_string());
+        }
+
+        if !terms.is_empty() {
+            let matched_terms = terms
+                .iter()
+                .filter(|term| blob_norm.contains(term.as_str()))
+                .count();
+            if matched_terms == terms.len() {
+                score += 220;
+                reasons.push(format!("all query terms matched ({})", terms.join(", ")));
+            } else if matched_terms > 0 {
+                score += (matched_terms as i32) * 35;
+                reasons.push(format!("{} query term(s) matched", matched_terms));
+            }
+        }
+
+        if let Some(semantic_norm) = semantic_norm.as_deref() {
+            if (q_norm.contains("driver") || q_norm.contains("drv"))
+                && semantic_norm.contains("drv")
+            {
+                score += 90;
+                reasons.push("driver/drv abbreviation match".to_string());
+            }
+            if (q_norm.contains("motor") || q_norm.contains("mot")) && semantic_norm.contains("mot")
+            {
+                score += 90;
+                reasons.push("motor/mot abbreviation match".to_string());
+            }
         }
     }
 
@@ -455,7 +779,12 @@ fn telemetry_candidate_value(
     let summary = telemetry_sample_stats(&snapshot.samples, generated_at_ms);
     let semantic_key = telemetry_semantic_key(&snapshot);
     let display_name = telemetry_display_name(&snapshot);
-    let unit = telemetry_unit_for_name(&display_name);
+    let unit = telemetry_unit_for_snapshot(&snapshot);
+    let profile = if snapshot.source == "stream" {
+        default_stream_profile(&snapshot.key)
+    } else {
+        None
+    };
     let samples = if include_samples {
         json!(snapshot.samples)
     } else {
@@ -468,6 +797,7 @@ fn telemetry_candidate_value(
         "displayName": display_name,
         "label": snapshot.label,
         "unit": unit,
+        "profile": profile,
         "score": score,
         "reason": reasons.join("; "),
         "summary": summary,
@@ -489,7 +819,7 @@ fn find_telemetry_candidates(
         .get_history(source, None, since_ms, limit_per_series)
         .into_iter()
         .map(|snapshot| {
-            let (score, reasons) = telemetry_query_score(&snapshot, normalized_query.as_deref());
+            let (score, reasons) = telemetry_query_score(&snapshot, query);
             (score, reasons, snapshot)
         })
         .collect();
@@ -522,20 +852,53 @@ fn find_telemetry_candidates(
     scored
 }
 
+fn telemetry_selector_exactness(selector: &str, snapshot: &TelemetrySeriesSnapshot) -> bool {
+    let query = normalize_for_match(selector);
+    if query.is_empty() {
+        return false;
+    }
+    normalize_for_match(&snapshot.key) == query
+        || telemetry_semantic_key(snapshot)
+            .as_deref()
+            .map(|key| normalize_for_match(key) == query)
+            .unwrap_or(false)
+        || normalize_for_match(&telemetry_display_name(snapshot)) == query
+}
+
+fn looks_like_exact_telemetry_selector(selector: &str) -> bool {
+    let trimmed = selector.trim();
+    trimmed.starts_with("stream:")
+        || trimmed.starts_with("gdb:")
+        || trimmed.contains('_')
+        || trimmed.contains("::")
+        || trimmed.contains("->")
+        || trimmed.contains('.')
+}
+
 fn resolve_telemetry_key(
     telemetry: &TelemetryHistoryState,
     source: Option<&str>,
     key_or_query: Option<&str>,
     since_ms: Option<u128>,
 ) -> Option<TelemetrySeriesSnapshot> {
-    let exact = telemetry.get_history(source, key_or_query, since_ms, 5000);
+    let selector = key_or_query.map(str::trim).filter(|s| !s.is_empty());
+    let exact = telemetry.get_history(source, selector, since_ms, 5000);
     if let Some(first) = exact.into_iter().next() {
         return Some(first);
     }
-    find_telemetry_candidates(telemetry, source, key_or_query, since_ms, 5000, 1)
+    let candidates = find_telemetry_candidates(telemetry, source, selector, since_ms, 5000, 8);
+    if let Some(selector) = selector {
+        if looks_like_exact_telemetry_selector(selector) {
+            return candidates
+                .into_iter()
+                .map(|(_, _, snapshot)| snapshot)
+                .find(|snapshot| telemetry_selector_exactness(selector, snapshot));
+        }
+    }
+    candidates
         .into_iter()
         .next()
-        .map(|(_, _, snapshot)| snapshot)
+        .map(|(_score, _reasons, snapshot)| snapshot)
 }
 
 fn numeric_samples(samples: &[TelemetrySample]) -> Vec<(u128, f64)> {
@@ -647,6 +1010,148 @@ fn tuning_metrics(samples: &[TelemetrySample], target: Option<f64>) -> Value {
     })
 }
 
+fn infer_tuning_selector(text: &str) -> Option<&'static str> {
+    let n = normalize_for_match(text);
+    let is_yaw = n.contains("yaw");
+    let is_pitch = n.contains("pitch");
+    let is_cmd = n.contains("cmd") || n.contains("rpm") || n.contains("output");
+    let is_error = n.contains("error") || n.contains("err");
+    let is_gain = n.contains("kp")
+        || n.contains("ki")
+        || n.contains("kd")
+        || n.contains("gain")
+        || n.contains("pid");
+    match (is_yaw, is_pitch, is_cmd, is_error, is_gain) {
+        (true, _, true, _, _) => Some("mini_gimbal_yaw_cmd_rpm"),
+        (_, true, true, _, _) => Some("mini_gimbal_pitch_cmd_rpm"),
+        (true, _, _, true, _) => Some("mini_gimbal_yaw_error_deg"),
+        (_, true, _, true, _) => Some("mini_gimbal_pitch_error_deg"),
+        (true, _, _, _, true) => Some("mini_gimbal_yaw_error_deg"),
+        (_, true, _, _, true) => Some("mini_gimbal_pitch_error_deg"),
+        (true, _, _, _, _) => Some("mini_gimbal_imu_yaw"),
+        (_, true, _, _, _) => Some("mini_gimbal_imu_pitch"),
+        _ => None,
+    }
+}
+
+fn metric_f64(metrics: &Value, key: &str) -> Option<f64> {
+    metrics
+        .get(key)
+        .and_then(|v| v.as_f64())
+        .filter(|v| v.is_finite())
+}
+
+fn metric_str<'a>(metrics: &'a Value, key: &str) -> Option<&'a str> {
+    metrics
+        .get(key)
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+}
+
+fn tuning_trend_tags(metrics: &Value) -> Vec<String> {
+    if !metrics
+        .get("usable")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        return vec!["no_numeric_samples".to_string()];
+    }
+    let mut tags = Vec::new();
+    let oscillation = metric_str(metrics, "oscillationTrend").unwrap_or("unknown");
+    tags.push(oscillation.to_string());
+    if let Some(overshoot) = metric_f64(metrics, "overshoot") {
+        if overshoot.abs() > 1.0 {
+            tags.push("overshoot_visible".to_string());
+        }
+    }
+    if let Some(error) = metric_f64(metrics, "steadyStateError") {
+        if error.abs() > 1.0 {
+            tags.push("steady_error_visible".to_string());
+        }
+    }
+    if let Some(response_ms) = metric_f64(metrics, "responseTimeMs") {
+        if response_ms > 3000.0 {
+            tags.push("slow_response".to_string());
+        } else {
+            tags.push("responsive".to_string());
+        }
+    }
+    tags
+}
+
+fn tuning_improvement(before: &Value, after: &Value) -> Option<bool> {
+    if !before
+        .get("usable")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || !after
+            .get("usable")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    {
+        return None;
+    }
+    let before_std = metric_f64(before, "tailStddev")?;
+    let after_std = metric_f64(after, "tailStddev")?;
+    let before_err = metric_f64(before, "steadyStateError").unwrap_or(0.0).abs();
+    let after_err = metric_f64(after, "steadyStateError").unwrap_or(0.0).abs();
+    Some(after_std <= before_std * 1.05 && after_err <= before_err.max(0.01) * 1.10)
+}
+
+fn tuning_recommended_action(metrics: &Value, improved: Option<bool>) -> String {
+    if improved == Some(true) {
+        return "The after window looks at least as stable as before; keep observing steady-state error before increasing gains again.".to_string();
+    }
+    if improved == Some(false) {
+        return "The after window looks worse; consider reverting the write or reducing the related gain.".to_string();
+    }
+    match metric_str(metrics, "oscillationTrend").unwrap_or("unknown") {
+        "oscillating" => "Oscillation is visible; reduce gain or add damping before increasing response speed.".to_string(),
+        "settling_noise" => "Response is noisy while settling; collect a longer window or reduce aggressive gain changes.".to_string(),
+        _ => {
+            if metric_f64(metrics, "responseTimeMs").unwrap_or(0.0) > 3000.0 {
+                "Response looks stable but slow; a small gain increase may be reasonable.".to_string()
+            } else {
+                "Response looks stable enough; compare before/after windows before the next tuning step.".to_string()
+            }
+        }
+    }
+}
+
+fn tuning_natural_summary(series_name: &str, metrics: &Value, improved: Option<bool>) -> String {
+    if !metrics
+        .get("usable")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        return format!(
+            "{} did not produce usable numeric telemetry samples.",
+            series_name
+        );
+    }
+    let samples = metrics
+        .get("sampleCount")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let duration = metrics
+        .get("durationMs")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let oscillation = metric_str(metrics, "oscillationTrend").unwrap_or("unknown");
+    let tail_mean = metric_f64(metrics, "tailMean").unwrap_or(0.0);
+    let tail_std = metric_f64(metrics, "tailStddev").unwrap_or(0.0);
+    let error = metric_f64(metrics, "steadyStateError").unwrap_or(0.0);
+    let improved_text = match improved {
+        Some(true) => "The after window looks improved or stable.",
+        Some(false) => "The after window looks worse than before.",
+        None => "No before/after improvement decision was made.",
+    };
+    format!(
+        "{} observed {} samples over {} ms. Trend={}, tailMean={:.4}, tailStddev={:.4}, steadyStateError={:.4}. {}",
+        series_name, samples, duration, oscillation, tail_mean, tail_std, error, improved_text
+    )
+}
+
 pub fn mcp_permission_policy_value() -> Value {
     let readonly = [
         "get_backend_status",
@@ -742,11 +1247,16 @@ pub fn mcp_session_health_value(app: &AppHandle) -> Value {
     let openocd_state = app.state::<OpenOcdProcessState>();
     let serial_state = app.state::<SerialPortState>();
     let inspector = app.state::<DebugInspectorState>();
+    let telemetry = app.state::<TelemetryHistoryState>();
     let gdb = get_gdb_status_from_state(&gdb_state);
     let openocd = get_openocd_status_inner(&openocd_state);
     let serial = make_serial_status(&serial_state);
     let mcp = crate::mcp::get_mcp_status();
     let snapshot = inspector.snapshot();
+    let generated_at_ms = timestamp_ms();
+    let recent_telemetry_series_count = telemetry
+        .get_history(None, None, Some(generated_at_ms.saturating_sub(10_000)), 1)
+        .len();
     let recent_errors: Vec<_> = snapshot
         .timeline
         .iter()
@@ -776,50 +1286,138 @@ pub fn mcp_session_health_value(app: &AppHandle) -> Value {
             .to_lowercase();
             text.contains("wedged") || text.contains("unresponsive")
         });
+    let recent_halt_failure = recent_errors.iter().any(|event| {
+        let text = format!(
+            "{} {} {}",
+            event.tool_name,
+            event.summary,
+            event.detail.clone().unwrap_or_default()
+        )
+        .to_lowercase();
+        (text.contains("interrupt") || text.contains("halt")) && text.contains("timeout")
+    });
+    let gdb_likely_wedged_base = wedged_hint || recent_halt_failure;
+
+    // Probe before deriving health. A stale "running" state often produces
+    // follow-up timeout noise; if a cheap stopped-only GDB query answers, trust
+    // the refreshed stopped state over the old async state cache.
+    let state_probe = if gdb.running && gdb.connected_to_target && gdb.target_state == "running" {
+        Some(crate::gdb::target::probe_target_state_if_running(
+            &gdb_state,
+            Some(app),
+            "health_check",
+        ))
+    } else {
+        None
+    };
+    let gdb_response = if state_probe.as_ref().map_or(false, |p| p.state_changed) {
+        get_gdb_status_from_state(&gdb_state)
+    } else {
+        gdb
+    };
+    let target_state_current = gdb_state
+        .target_state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let state_probe_verified_halted = state_probe
+        .as_ref()
+        .map(|p| p.probe_success && p.state_after == "stopped")
+        .unwrap_or(false);
+    let gdb_likely_wedged = if state_probe_verified_halted {
+        false
+    } else {
+        gdb_likely_wedged_base
+    };
+
     let health = if !openocd.running || !openocd.gdb_server_ready {
         "needs_openocd"
-    } else if !gdb.running || !gdb.connected_to_target {
+    } else if !gdb_response.running || !gdb_response.connected_to_target {
         "needs_gdb"
-    } else if wedged_hint {
+    } else if gdb_likely_wedged {
         "wedged"
-    } else if gdb.target_state == "running" {
+    } else if target_state_current == "running" {
         "target_running_limited"
     } else if timeout_count > 0 {
         "degraded"
     } else {
         "ready"
     };
-    let can_read_variables = gdb.running && gdb.connected_to_target && !wedged_hint;
+
+    let can_read_variables =
+        gdb_response.running && gdb_response.connected_to_target && !gdb_likely_wedged;
     let can_write_variables = can_read_variables;
-    let safe_sync_gdb = can_read_variables && gdb.target_state != "running";
+    let safe_sync_gdb = can_read_variables && target_state_current != "running";
+    let safe_telemetry_only =
+        target_state_current == "running" && recent_telemetry_series_count > 0;
+    let gdb_running = gdb_response.running;
+    let openocd_running = openocd.running;
+    let mcp_running = mcp.running;
+    let suggested_workflow = match health {
+        "needs_openocd" => "needs_openocd",
+        "needs_gdb" => "needs_gdb",
+        "wedged" => {
+            if safe_telemetry_only {
+                "telemetry_first_recover_later"
+            } else {
+                "recover_gdb"
+            }
+        }
+        "target_running_limited" => {
+            if safe_telemetry_only {
+                "telemetry_first"
+            } else {
+                "telemetry_setup_or_recover"
+            }
+        }
+        "ready" => "gdb_stopped_read",
+        _ => "diagnose",
+    };
     let recommended_tool = match health {
         "needs_openocd" => "get_openocd_status",
         "needs_gdb" => "gdb_recover_session",
         "wedged" => "gdb_recover_session",
-        "target_running_limited" => "telemetry_get_history",
+        "target_running_limited" => "telemetry_find_series",
         "degraded" => "gdb_health_check",
         _ => "get_debug_context",
     };
-    json!({
-        "generatedAtMs": timestamp_ms(),
+    let next_args = match recommended_tool {
+        "gdb_recover_session" => json!({ "confirm": true }),
+        "telemetry_find_series" => {
+            json!({ "query": "yaw", "source": "stream", "timeWindowMs": 10000 })
+        }
+        _ => json!({}),
+    };
+    let mut result = json!({
+        "generatedAtMs": generated_at_ms,
         "health": health,
         "mcp": mcp,
-        "gdb": gdb,
+        "gdb": gdb_response,
         "openocd": openocd,
         "serial": serial,
-        "targetState": snapshot.target.target_state,
+        "targetState": target_state_current,
+        "gdbRunning": gdb_running,
+        "openocdRunning": openocd_running,
+        "mcpRunning": mcp_running,
         "safeReadVariables": can_read_variables,
         "safeWriteVariables": can_write_variables,
         "safeSynchronousGdb": safe_sync_gdb,
+        "safeTelemetryOnly": safe_telemetry_only,
+        "recentTelemetrySeriesCount": recent_telemetry_series_count,
+        "gdbLikelyWedged": gdb_likely_wedged,
+        "suggestedWorkflow": suggested_workflow,
         "suggestRecovery": health == "wedged" || health == "needs_gdb",
         "recentGdbTimeouts": timeout_count,
+        "recentTimeouts": timeout_count,
         "recentErrorCount": recent_errors.len(),
         "recommendedTool": recommended_tool,
+        "nextTool": recommended_tool,
+        "nextArgs": next_args,
         "recommendedAction": match health {
             "needs_openocd" => "Start or fix OpenOCD before Agent debugging.",
             "needs_gdb" => "Recover or start GDB, then reconnect to OpenOCD.",
             "wedged" => "Stop retrying synchronous GDB commands; run gdb_recover_session with confirm:true.",
-            "target_running_limited" => "Target is running; prefer telemetry history/capture or async write tools.",
+            "target_running_limited" => "Target is running; use telemetry_find_series and telemetry_get_history before synchronous GDB reads.",
             "degraded" => "Run gdb_health_check before more GDB operations.",
             _ => "Session looks ready.",
         },
@@ -829,7 +1427,14 @@ pub fn mcp_session_health_value(app: &AppHandle) -> Value {
             "summary": event.summary,
             "detail": event.detail,
         })).collect::<Vec<_>>(),
-    })
+    });
+
+    // Attach state probe result if available
+    if let Some(probe) = state_probe {
+        result["stateProbe"] = serde_json::to_value(&probe).unwrap_or(json!(null));
+    }
+
+    result
 }
 
 fn evaluate_debug_expression(
@@ -1541,7 +2146,7 @@ pub fn tool_definitions() -> Vec<Tool> {
         },
         Tool {
             name: "gdb_read_expressions_safe".to_string(),
-            description: "Safely batch-read GDB expressions with automatic halt/resume. If the target is running and haltIfRunning=true, it will be halted first; if halted by this call and resumeAfterRead=true, it will be resumed after reading. If halt fails and allowReadWhileRunning=false (default), returns immediately with readAttempted=false instead of attempting reads that will likely timeout. Read-only on variables, no confirm required. Returns GdbReadSafeResult JSON."
+            description: "Safely batch-read GDB expressions with automatic halt/resume. If the target is running and haltIfRunning=true, OctoLink tries one halt; if halt fails and allowReadWhileRunning=false (default), it returns readAttempted=false with nextTool/nextArgs/workflowHint, usually telemetry_find_series for a telemetry-first workflow. Do not retry synchronous GDB reads or interrupts in a loop after this failure. Read-only on variables, no confirm required."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
@@ -2043,7 +2648,7 @@ pub fn tool_definitions() -> Vec<Tool> {
         },
         Tool {
             name: "get_mcp_session_health".to_string(),
-            description: "Returns a compact health/readiness summary for Agent use before tool calls: GDB/OpenOCD status, target state, recent timeout/error count, safe read/write flags, and recommended recovery action. Read-only, no confirm required."
+            description: "Returns a compact Agent readiness summary before tool calls: GDB/OpenOCD/MCP status, target state, recent timeout/error count, safe read/write flags, gdbLikelyWedged, safeTelemetryOnly, suggestedWorkflow, nextTool, and nextArgs. Use it to decide whether to use telemetry_first, gdb_stopped_read, or recovery. Read-only, no confirm required."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
@@ -2129,7 +2734,7 @@ pub fn tool_definitions() -> Vec<Tool> {
         },
         Tool {
             name: "telemetry_suggest_series".to_string(),
-            description: "Agent-friendly discovery tool: ranks currently active telemetry series by relevance to a natural-language query or source filter, with human-readable reasons. Use this before telemetry_start_capture when the exact source+key is not yet known. Read-only, no confirm required."
+            description: "Agent-friendly discovery tool: ranks active telemetry series by natural-language query, semantic key, raw key, unit, recency, density, and rate. Use this before telemetry_get_history, telemetry_start_capture, or tuning when the exact source+key is not known. Queries like 'yaw rpm', 'pitch rpm', 'yaw error', 'imu yaw', and 'cmd rpm' are supported. Read-only, no confirm required."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
@@ -2156,7 +2761,7 @@ pub fn tool_definitions() -> Vec<Tool> {
         },
         Tool {
             name: "telemetry_find_series".to_string(),
-            description: "Alias of telemetry_suggest_series for natural-language Agent discovery. Input yaw, pitch error, imu, or a semantic/raw key; returns ranked likely telemetry sources with semanticKey/displayName/unit and reasons. Read-only, no confirm required."
+            description: "Alias of telemetry_suggest_series for natural-language Agent discovery. Input yaw, yaw rpm, pitch rpm, pitch error, imu yaw, stream:220, or a semantic key like mini_gimbal_yaw_cmd_rpm; returns ranked likely telemetry sources with source/key/semanticKey/displayName/unit/score/reason/summary. Read-only, no confirm required."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
@@ -2274,7 +2879,7 @@ pub fn tool_definitions() -> Vec<Tool> {
         },
         Tool {
             name: "tuning_write_and_observe".to_string(),
-            description: "Writes a GDB variable, then observes a matching telemetry series for a short window and returns tuning metrics. Requires confirm:true because it writes target state."
+            description: "Writes a GDB variable, then observes a matching telemetry series for a short window and returns before/after samples, tuning metrics, trendTags, naturalSummary, improved, and recommendedNextAction. If telemetryKey is omitted, OctoLink infers mini gimbal yaw/pitch/error/cmd telemetry from the expression name. Prefers telemetry over synchronous GDB reads while the target is running. Requires confirm:true because it writes target state."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
@@ -2293,7 +2898,7 @@ pub fn tool_definitions() -> Vec<Tool> {
         },
         Tool {
             name: "tuning_step_response".to_string(),
-            description: "Runs a step-response observation, optionally writing a setpoint/control variable first, and returns overshoot, steady-state error, response speed, and oscillation trend. Requires confirm:true when writing."
+            description: "Runs a step-response observation, optionally writing a setpoint/control variable first, and returns overshoot, steady-state error, response speed, oscillation trend, trendTags, naturalSummary, and recommendedNextAction. If telemetryKey/query is omitted, it internally suggests an active telemetry series instead of failing immediately. Requires confirm:true when writing."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
@@ -2312,7 +2917,7 @@ pub fn tool_definitions() -> Vec<Tool> {
         },
         Tool {
             name: "tuning_compare_before_after".to_string(),
-            description: "Compares two telemetry windows or captures and reports whether tuning improved mean, peak, steady-state error, and oscillation. Read-only, no confirm required."
+            description: "Compares two telemetry windows or captures by raw key or semantic key and reports whether tuning improved mean, peak, steady-state error, and oscillation. Returns naturalSummary, trendTags, improved, and recommendedNextAction. Read-only, no confirm required."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
@@ -3605,6 +4210,15 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                                         Ok(g) => g.clone(),
                                         Err(_) => "unknown".to_string(),
                                     };
+                                    let next_args = json!({
+                                        "query": "yaw",
+                                        "source": "stream",
+                                        "timeWindowMs": 10000
+                                    });
+                                    warnings.push(
+                                        "Do not retry synchronous GDB reads in a loop after halt failure. Use telemetry history, or ask the user before gdb_recover_session/target reset."
+                                            .to_string(),
+                                    );
                                     let result = GdbReadSafeResult {
                                         target_state_before,
                                         target_state_after,
@@ -3618,9 +4232,13 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                                         results: Vec::new(),
                                         warnings,
                                         recommended_next_tool: Some(
-                                            "target_reset_halt".to_string(),
+                                            "telemetry_find_series".to_string(),
                                         ),
-                                        recommended_next_args: Some(json!({ "confirm": true })),
+                                        recommended_next_args: Some(next_args.clone()),
+                                        next_tool: Some("telemetry_find_series".to_string()),
+                                        next_args: Some(next_args),
+                                        next_reason: Some("The target could not be halted cleanly; telemetry is safer than repeated interrupt/read attempts.".to_string()),
+                                        workflow_hint: Some("telemetry_first; if exact GDB reads are mandatory, ask the user before calling gdb_recover_session with confirm:true or reset tools.".to_string()),
                                         elapsed_ms: timestamp_ms() - start_ts,
                                     };
                                     return match serde_json::to_string_pretty(&result) {
@@ -3693,6 +4311,10 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 warnings,
                 recommended_next_tool: None,
                 recommended_next_args: None,
+                next_tool: None,
+                next_args: None,
+                next_reason: None,
+                workflow_hint: None,
                 elapsed_ms: timestamp_ms() - start_ts,
             };
             match serde_json::to_string_pretty(&result) {
@@ -4919,9 +5541,28 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
         // debug_get_session_state
         "debug_get_session_state" => {
             let inspector = app.state::<DebugInspectorState>();
+            let gdb_state = app.state::<GdbProcessState>();
             // Sync target summary first (best-effort)
             crate::commands::inspector::sync_frame_after_control(app);
-            let snapshot = inspector.snapshot();
+            let mut snapshot = inspector.snapshot();
+
+            // Probe: if snapshot shows target running, try a cheap verify
+            let state_probe = if snapshot.target.target_state == "running" {
+                let probe = crate::gdb::target::probe_target_state_if_running(
+                    &gdb_state,
+                    Some(app),
+                    "session_state",
+                );
+                if probe.state_changed {
+                    // Re-sync and re-read snapshot after state correction
+                    crate::commands::inspector::sync_frame_after_control(app);
+                    snapshot = inspector.snapshot();
+                }
+                Some(probe)
+            } else {
+                None
+            };
+
             // Build a compact summary for the agent
             let timeline_summary: Vec<Value> = snapshot
                 .timeline
@@ -4947,7 +5588,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             // Build recommendations for agent quick-decision
             let recommendations = build_recommendations(&snapshot, &position_summary);
 
-            let result = json!({
+            let mut result = json!({
                 "target": {
                     "gdbRunning": snapshot.target.gdb_running,
                     "targetState": snapshot.target.target_state,
@@ -4970,6 +5611,9 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 "generatedAtMs": snapshot.generated_at_ms,
                 "recommendations": recommendations,
             });
+            if let Some(probe) = state_probe {
+                result["stateProbe"] = serde_json::to_value(&probe).unwrap_or(json!(null));
+            }
             match serde_json::to_string_pretty(&result) {
                 Ok(json) => ToolResult::text(json),
                 Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
@@ -5149,8 +5793,26 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
 
         "debug_diagnose_session" => {
             let inspector = app.state::<DebugInspectorState>();
+            let gdb_state = app.state::<GdbProcessState>();
             crate::commands::inspector::sync_frame_after_control(app);
-            let snapshot = inspector.snapshot();
+            let mut snapshot = inspector.snapshot();
+
+            // Probe: if snapshot shows target running, try a cheap verify
+            let state_probe = if snapshot.target.target_state == "running" {
+                let probe = crate::gdb::target::probe_target_state_if_running(
+                    &gdb_state,
+                    Some(app),
+                    "session_state",
+                );
+                if probe.state_changed {
+                    crate::commands::inspector::sync_frame_after_control(app);
+                    snapshot = inspector.snapshot();
+                }
+                Some(probe)
+            } else {
+                None
+            };
+
             let timeline_limit = extract_opt_usize(args, "timelineLimit")
                 .unwrap_or(20)
                 .clamp(1, 100);
@@ -5238,7 +5900,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 })
                 .collect();
 
-            json_text(json!({
+            let mut result = json!({
                 "target": {
                     "gdbRunning": snapshot.target.gdb_running,
                     "targetState": snapshot.target.target_state,
@@ -5265,7 +5927,11 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 "variableSummaries": variable_summaries,
                 "recentTimeline": recent_timeline,
                 "nextReportTool": "debug_export_session_report",
-            }))
+            });
+            if let Some(probe) = state_probe {
+                result["stateProbe"] = serde_json::to_value(&probe).unwrap_or(json!(null));
+            }
+            json_text(result)
         }
 
         // telemetry_suggest_series
@@ -5352,6 +6018,11 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                             .as_deref()
                             .map(|label| normalize_for_match(label).contains(query))
                             .unwrap_or(false)
+                        || telemetry_semantic_key(snapshot)
+                            .as_deref()
+                            .map(|key| normalize_for_match(key).contains(query))
+                            .unwrap_or(false)
+                        || normalize_for_match(&telemetry_display_name(snapshot)).contains(query)
                 });
             }
 
@@ -5557,7 +6228,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                         let stats = telemetry_sample_stats(&snap.samples, generated_at_ms);
                         let semantic_key = telemetry_semantic_key(&snap);
                         let display_name = telemetry_display_name(&snap);
-                        let unit = telemetry_unit_for_name(&display_name);
+                        let unit = telemetry_unit_for_snapshot(&snap);
                         let mut reasons = Vec::new();
                         if let Some(rate) = stats.get("sampleRateHz").and_then(|v| v.as_f64()) {
                             if rate > 0.0 {
@@ -5695,14 +6366,18 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .or(Some("stream"));
-            let selector = args
+            let explicit_selector = args
                 .get("telemetryKey")
                 .or_else(|| args.get("key"))
                 .or_else(|| args.get("query"))
                 .and_then(|v| v.as_str())
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(expression.as_str());
+                .filter(|s| !s.is_empty());
+            let inferred_selector = explicit_selector
+                .map(ToString::to_string)
+                .or_else(|| infer_tuning_selector(&expression).map(ToString::to_string));
+            let selector = inferred_selector.as_deref().unwrap_or(expression.as_str());
+            let selector_inferred = explicit_selector.is_none() && inferred_selector.is_some();
             let target_value = args.get("targetValue").and_then(|v| v.as_f64());
             let telemetry = app.state::<TelemetryHistoryState>();
             let before_end = timestamp_ms();
@@ -5740,7 +6415,10 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                     "writeResult": write_result,
                     "telemetryUsable": false,
                     "selector": selector,
+                    "selectorInferred": selector_inferred,
                     "suggestedSeries": suggestions,
+                    "nextTool": "telemetry_find_series",
+                    "nextArgs": { "query": selector, "source": source, "timeWindowMs": 10000 },
                     "message": "Variable write was attempted, but no matching telemetry samples were available for observation."
                 }));
             };
@@ -5759,22 +6437,35 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 .next()
                 .map(|s| s.samples)
                 .unwrap_or_default();
+            let before_metrics = tuning_metrics(&before_samples, target_value);
             let metrics = tuning_metrics(&after_samples, target_value);
+            let improved = tuning_improvement(&before_metrics, &metrics);
+            let display_name = telemetry_display_name(chosen);
+            let natural_summary = tuning_natural_summary(&display_name, &metrics, improved);
+            let recommended_next_action = tuning_recommended_action(&metrics, improved);
+            let trend_tags = tuning_trend_tags(&metrics);
             json_text(json!({
                 "success": true,
                 "writeResult": write_result,
                 "telemetryUsable": !after_samples.is_empty(),
                 "observedMs": observe_ms,
+                "selector": selector,
+                "selectorInferred": selector_inferred,
                 "series": {
                     "source": chosen.source,
                     "key": chosen.key,
                     "semanticKey": telemetry_semantic_key(chosen),
-                    "displayName": telemetry_display_name(chosen),
-                    "unit": telemetry_unit_for_name(&telemetry_display_name(chosen)),
+                    "displayName": display_name,
+                    "unit": telemetry_unit_for_snapshot(chosen),
                 },
                 "beforeSummary": telemetry_sample_stats(&before_samples, timestamp_ms()),
                 "afterSummary": telemetry_sample_stats(&after_samples, timestamp_ms()),
+                "beforeMetrics": before_metrics,
                 "metrics": metrics,
+                "improved": improved,
+                "trendTags": trend_tags,
+                "naturalSummary": natural_summary,
+                "recommendedNextAction": recommended_next_action,
                 "recommendation": "Use tuning_compare_before_after or repeat with a different parameter if overshoot, steadyStateError, or oscillationTrend is not acceptable."
             }))
         }
@@ -5804,21 +6495,19 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .or(Some("stream"));
-            let selector = args
+            let explicit_selector = args
                 .get("telemetryKey")
                 .or_else(|| args.get("key"))
                 .or_else(|| args.get("query"))
                 .and_then(|v| v.as_str())
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
-            let Some(selector) = selector else {
-                return json_text(json!({
-                    "success": false,
-                    "telemetryUsable": false,
-                    "message": "Missing telemetry selector. Pass telemetryKey/key/query, or call telemetry_find_series first.",
-                    "nextSuggestion": "Call telemetry_find_series with a natural-language query such as yaw, pitch error, imu, or motor speed."
-                }));
-            };
+            let inferred_selector = explicit_selector.map(ToString::to_string).or_else(|| {
+                input_expression
+                    .and_then(infer_tuning_selector)
+                    .map(ToString::to_string)
+            });
+            let selector_inferred = explicit_selector.is_none() && inferred_selector.is_some();
             let target_value = args.get("targetValue").and_then(|v| v.as_f64());
             let write_result = match (input_expression, input_value) {
                 (Some(expr), Some(val)) => {
@@ -5835,13 +6524,20 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             let started_ms = timestamp_ms();
             std::thread::sleep(Duration::from_millis(observe_ms));
             let telemetry = app.state::<TelemetryHistoryState>();
-            let Some(series) =
+            let series = if let Some(selector) = inferred_selector.as_deref() {
                 resolve_telemetry_key(&telemetry, source, Some(selector), Some(started_ms))
-            else {
+            } else {
+                find_telemetry_candidates(&telemetry, source, None, Some(started_ms), 256, 1)
+                    .into_iter()
+                    .next()
+                    .map(|(_score, _reasons, snapshot)| snapshot)
+            };
+            let Some(series) = series else {
+                let suggestion_query = inferred_selector.as_deref();
                 let suggestions = find_telemetry_candidates(
                     &telemetry,
                     source,
-                    Some(selector),
+                    suggestion_query,
                     Some(started_ms.saturating_sub(10_000)),
                     256,
                     8,
@@ -5855,8 +6551,11 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                     "success": false,
                     "telemetryUsable": false,
                     "writeResult": write_result,
-                    "selector": selector,
+                    "selector": inferred_selector,
+                    "selectorInferred": selector_inferred,
                     "suggestedSeries": suggestions,
+                    "nextTool": "telemetry_find_series",
+                    "nextArgs": { "query": suggestion_query.unwrap_or("yaw"), "source": source, "timeWindowMs": 10000 },
                     "message": "No telemetry samples were available for the step response window."
                 }));
             };
@@ -5872,19 +6571,28 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 .map(|s| s.samples)
                 .unwrap_or_default();
             let metrics = tuning_metrics(&samples, target_value);
+            let display_name = telemetry_display_name(&series);
+            let natural_summary = tuning_natural_summary(&display_name, &metrics, None);
+            let recommended_next_action = tuning_recommended_action(&metrics, None);
+            let trend_tags = tuning_trend_tags(&metrics);
             json_text(json!({
                 "success": true,
                 "writeResult": write_result,
                 "observedMs": observe_ms,
+                "selector": inferred_selector,
+                "selectorInferred": selector_inferred,
                 "series": {
                     "source": series.source,
                     "key": series.key,
                     "semanticKey": telemetry_semantic_key(&series),
-                    "displayName": telemetry_display_name(&series),
-                    "unit": telemetry_unit_for_name(&telemetry_display_name(&series)),
+                    "displayName": display_name,
+                    "unit": telemetry_unit_for_snapshot(&series),
                 },
                 "summary": telemetry_sample_stats(&samples, timestamp_ms()),
                 "metrics": metrics,
+                "trendTags": trend_tags,
+                "naturalSummary": natural_summary,
+                "recommendedNextAction": recommended_next_action,
                 "recommendation": "Lower gain if overshoot or oscillationTrend is high; increase gain if responseTimeMs is too slow and oscillation is low."
             }))
         }
@@ -5932,6 +6640,8 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                     return json_text(json!({
                         "success": false,
                         "telemetryUsable": false,
+                        "nextTool": "telemetry_find_series",
+                        "nextArgs": { "query": selector.unwrap_or("yaw"), "source": source, "timeWindowMs": 10000 },
                         "message": "No matching telemetry series found. Call telemetry_find_series first."
                     }));
                 };
@@ -5954,12 +6664,13 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }
             let before_metrics = tuning_metrics(&before_samples, target_value);
             let after_metrics = tuning_metrics(&after_samples, target_value);
-            let improved = before_metrics
-                .get("tailStddev")
-                .and_then(|v| v.as_f64())
-                .zip(after_metrics.get("tailStddev").and_then(|v| v.as_f64()))
-                .map(|(before, after)| after <= before)
-                .unwrap_or(false);
+            let improved = tuning_improvement(&before_metrics, &after_metrics);
+            let natural_summary = tuning_natural_summary(
+                "before/after telemetry comparison",
+                &after_metrics,
+                improved,
+            );
+            let recommended_next_action = tuning_recommended_action(&after_metrics, improved);
             json_text(json!({
                 "success": true,
                 "beforeSummary": telemetry_sample_stats(&before_samples, timestamp_ms()),
@@ -5967,7 +6678,10 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 "beforeMetrics": before_metrics,
                 "afterMetrics": after_metrics,
                 "improved": improved,
-                "recommendation": if improved {
+                "trendTags": tuning_trend_tags(&after_metrics),
+                "naturalSummary": natural_summary,
+                "recommendedNextAction": recommended_next_action,
+                "recommendation": if improved == Some(true) {
                     "After window is at least as stable as before. Check steadyStateError and responseTimeMs for final tuning."
                 } else {
                     "After window is noisier or less stable. Consider reducing gain or checking mechanical/measurement noise."
@@ -6229,8 +6943,8 @@ fn build_recommendations(
         )
     } else if target_state == "running" {
         (
-            "Target is running. Use target_interrupt to halt, then inspect variables or source.",
-            "target_interrupt",
+            "Target state says running. Call get_mcp_session_health or debug_get_session_state first — these probe the target and may detect it is actually halted. If still running, use target_interrupt to halt.",
+            "get_mcp_session_health",
             json!({}),
         )
     } else if target_state == "stopped" {
@@ -6265,6 +6979,7 @@ fn build_recommendations(
         "recommendedAction": recommended_action,
         "recommendedTool": recommended_tool,
         "recommendedArgs": recommended_args,
+        "considerStateProbe": target_state == "running",
     })
 }
 
@@ -6379,6 +7094,24 @@ mod tests {
         );
     }
 
+    fn telemetry_stream_snapshot(key: &str) -> TelemetrySeriesSnapshot {
+        TelemetrySeriesSnapshot {
+            source: "stream".to_string(),
+            key: key.to_string(),
+            label: Some(format!("var_{} {}", key.trim_start_matches("stream:"), key)),
+            count: 100,
+            samples: vec![TelemetrySample {
+                timestamp_ms: 1000,
+                source: "stream".to_string(),
+                key: key.to_string(),
+                label: Some(format!("var_{}", key.trim_start_matches("stream:"))),
+                value: Some(1.0),
+                text: Some("1.0".to_string()),
+                raw: Some(format!("bin:{}", key.trim_start_matches("stream:"))),
+            }],
+        }
+    }
+
     #[test]
     fn telemetry_semantic_key_uses_default_stream_binding() {
         let snapshot = TelemetrySeriesSnapshot {
@@ -6411,6 +7144,301 @@ mod tests {
         assert!(reasons
             .iter()
             .any(|r| r.contains("semantic") || r.contains("match")));
+    }
+
+    #[test]
+    fn telemetry_default_bindings_cover_mini_gimbal_series() {
+        assert_eq!(
+            default_semantic_key("stream", "stream:210"),
+            Some("mini_gimbal_clock_ms")
+        );
+        assert_eq!(default_semantic_unit("stream", "stream:210"), Some("ms"));
+        assert_eq!(
+            default_semantic_key("stream", "stream:219"),
+            Some("mini_gimbal_pitch_cmd_rpm")
+        );
+        assert_eq!(default_semantic_unit("stream", "stream:219"), Some("rpm"));
+        assert_eq!(
+            default_semantic_key("stream", "stream:220"),
+            Some("mini_gimbal_yaw_cmd_rpm")
+        );
+        assert_eq!(default_semantic_unit("stream", "stream:220"), Some("rpm"));
+        assert_eq!(
+            default_semantic_key("stream", "stream:222"),
+            Some("mini_gimbal_last_status")
+        );
+    }
+
+    #[test]
+    fn telemetry_query_score_prefers_axis_and_unit_matches() {
+        let yaw_rpm = telemetry_stream_snapshot("stream:220");
+        let yaw_angle = telemetry_stream_snapshot("stream:214");
+        let pitch_rpm = telemetry_stream_snapshot("stream:219");
+
+        let (yaw_rpm_score, yaw_rpm_reasons) = telemetry_query_score(&yaw_rpm, Some("yaw rpm"));
+        let (yaw_angle_score, _) = telemetry_query_score(&yaw_angle, Some("yaw rpm"));
+        let (pitch_rpm_score, _) = telemetry_query_score(&pitch_rpm, Some("yaw rpm"));
+
+        assert!(
+            yaw_rpm_score > yaw_angle_score,
+            "yaw rpm should outrank yaw angle"
+        );
+        assert!(
+            yaw_rpm_score > pitch_rpm_score,
+            "yaw rpm should outrank pitch rpm"
+        );
+        assert!(yaw_rpm_reasons
+            .iter()
+            .any(|reason| reason.contains("query terms")));
+
+        let (pitch_rpm_score, _) = telemetry_query_score(&pitch_rpm, Some("pitch rpm"));
+        let (yaw_rpm_score, _) = telemetry_query_score(&yaw_rpm, Some("pitch rpm"));
+        assert!(
+            pitch_rpm_score > yaw_rpm_score,
+            "pitch rpm should outrank yaw rpm"
+        );
+    }
+
+    #[test]
+    fn tuning_selector_infers_mini_gimbal_telemetry_from_expression() {
+        assert_eq!(
+            infer_tuning_selector("mini_gimbal_yaw_kp"),
+            Some("mini_gimbal_yaw_error_deg")
+        );
+        assert_eq!(
+            infer_tuning_selector("yaw_cmd_rpm"),
+            Some("mini_gimbal_yaw_cmd_rpm")
+        );
+        assert_eq!(
+            infer_tuning_selector("pitch_error"),
+            Some("mini_gimbal_pitch_error_deg")
+        );
+        assert_eq!(
+            infer_tuning_selector("pitch_speed_cmd"),
+            Some("mini_gimbal_pitch_cmd_rpm")
+        );
+    }
+
+    #[test]
+    fn exact_semantic_selector_does_not_fallback_to_unrelated_fresh_stream() {
+        let telemetry = crate::state::init_telemetry_history_state();
+        telemetry.record_samples(vec![TelemetrySample {
+            timestamp_ms: 1000,
+            source: "stream".to_string(),
+            key: "stream:230".to_string(),
+            label: Some("var_230 stream:230".to_string()),
+            value: Some(10.0),
+            text: Some("10".to_string()),
+            raw: Some("bin:230".to_string()),
+        }]);
+
+        assert!(resolve_telemetry_key(
+            &telemetry,
+            Some("stream"),
+            Some("mini_gimbal_yaw_cmd_rpm"),
+            None
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn exact_semantic_selector_resolves_matching_default_stream() {
+        let telemetry = crate::state::init_telemetry_history_state();
+        telemetry.record_samples(vec![TelemetrySample {
+            timestamp_ms: 1000,
+            source: "stream".to_string(),
+            key: "stream:220".to_string(),
+            label: Some("var_220 stream:220".to_string()),
+            value: Some(42.0),
+            text: Some("42".to_string()),
+            raw: Some("bin:220".to_string()),
+        }]);
+
+        let resolved = resolve_telemetry_key(
+            &telemetry,
+            Some("stream"),
+            Some("mini_gimbal_yaw_cmd_rpm"),
+            None,
+        )
+        .expect("semantic selector should resolve stream:220");
+        assert_eq!(resolved.key, "stream:220");
+        assert_eq!(
+            telemetry_semantic_key(&resolved).as_deref(),
+            Some("mini_gimbal_yaw_cmd_rpm")
+        );
+    }
+
+    #[test]
+    fn default_stream_binding_covers_test_jc_driver_series() {
+        assert_eq!(
+            default_semantic_key("stream", "stream:230"),
+            Some("test_jc_driver_state")
+        );
+        assert_eq!(default_semantic_unit("stream", "stream:230"), None);
+        assert_eq!(
+            default_semantic_key("stream", "stream:231"),
+            Some("test_jc_driver_active_motor_id")
+        );
+        assert_eq!(
+            default_semantic_key("stream", "stream:235"),
+            Some("test_jc_driver_commanded_torque_nm")
+        );
+        assert_eq!(default_semantic_unit("stream", "stream:235"), Some("Nm"));
+        assert_eq!(
+            default_semantic_key("stream", "stream:236"),
+            Some("test_jc_driver_commanded_speed_rpm")
+        );
+        assert_eq!(default_semantic_unit("stream", "stream:236"), Some("rpm"));
+        assert_eq!(
+            default_semantic_key("stream", "stream:240"),
+            Some("test_jc_driver_speed_feedback_rpm")
+        );
+        assert_eq!(default_semantic_unit("stream", "stream:240"), Some("rpm"));
+        assert_eq!(
+            default_semantic_key("stream", "stream:242"),
+            Some("test_jc_driver_drv_temp_c")
+        );
+        assert_eq!(default_semantic_unit("stream", "stream:242"), Some("C"));
+        assert_eq!(
+            default_semantic_key("stream", "stream:248"),
+            Some("test_jc_driver_last_status")
+        );
+    }
+
+    #[test]
+    fn default_stream_profile_returns_test_jc_driver() {
+        assert_eq!(default_stream_profile("stream:230"), Some("test_jc_driver"));
+        assert_eq!(default_stream_profile("stream:248"), Some("test_jc_driver"));
+        assert_eq!(default_stream_profile("stream:210"), Some("mini_gimbal"));
+        assert_eq!(default_stream_profile("stream:999"), None);
+    }
+
+    #[test]
+    fn telemetry_query_score_ranks_test_jc_driver_speed_feedback_rpm() {
+        let commanded_speed = telemetry_stream_snapshot("stream:236");
+        let speed_feedback = telemetry_stream_snapshot("stream:240");
+        let state = telemetry_stream_snapshot("stream:230");
+
+        // "speed feedback rpm" should rank stream:240 first
+        let (fb_score, _) = telemetry_query_score(&speed_feedback, Some("speed feedback rpm"));
+        let (cmd_score, _) = telemetry_query_score(&commanded_speed, Some("speed feedback rpm"));
+        let (st_score, _) = telemetry_query_score(&state, Some("speed feedback rpm"));
+        assert!(
+            fb_score > cmd_score,
+            "speed feedback rpm: stream:240 should outrank stream:236"
+        );
+        assert!(
+            fb_score > st_score,
+            "speed feedback rpm: stream:240 should outrank stream:230"
+        );
+
+        // "commanded speed rpm" should rank stream:236 first
+        let (cmd_score2, _) = telemetry_query_score(&commanded_speed, Some("commanded speed rpm"));
+        let (fb_score2, _) = telemetry_query_score(&speed_feedback, Some("commanded speed rpm"));
+        assert!(
+            cmd_score2 > fb_score2,
+            "commanded speed rpm: stream:236 should outrank stream:240"
+        );
+    }
+
+    #[test]
+    fn telemetry_query_score_ranks_test_jc_driver_motor_id() {
+        let motor_id = telemetry_stream_snapshot("stream:231");
+        let state = telemetry_stream_snapshot("stream:230");
+        let speed = telemetry_stream_snapshot("stream:236");
+
+        let (id_score, _) = telemetry_query_score(&motor_id, Some("motor id"));
+        let (st_score, _) = telemetry_query_score(&state, Some("motor id"));
+        let (sp_score, _) = telemetry_query_score(&speed, Some("motor id"));
+        assert!(
+            id_score > st_score,
+            "motor id: stream:231 should outrank stream:230"
+        );
+        assert!(
+            id_score > sp_score,
+            "motor id: stream:231 should outrank stream:236"
+        );
+    }
+
+    #[test]
+    fn telemetry_query_score_ranks_test_jc_driver_drv_temp() {
+        let drv_temp = telemetry_stream_snapshot("stream:242");
+        let mot_temp = telemetry_stream_snapshot("stream:243");
+        let state = telemetry_stream_snapshot("stream:230");
+
+        // "drv temp" should rank stream:242 first
+        let (drv_score, _) = telemetry_query_score(&drv_temp, Some("drv temp"));
+        let (mot_score, _) = telemetry_query_score(&mot_temp, Some("drv temp"));
+        let (st_score, _) = telemetry_query_score(&state, Some("drv temp"));
+        assert!(
+            drv_score > mot_score,
+            "drv temp: stream:242 should outrank stream:243"
+        );
+        assert!(
+            drv_score > st_score,
+            "drv temp: stream:242 should outrank stream:230"
+        );
+
+        // "driver temperature" should also rank stream:242 first
+        let (drv_score2, _) = telemetry_query_score(&drv_temp, Some("driver temperature"));
+        let (mot_score2, _) = telemetry_query_score(&mot_temp, Some("driver temperature"));
+        assert!(
+            drv_score2 > mot_score2,
+            "driver temperature: stream:242 should outrank stream:243"
+        );
+    }
+
+    #[test]
+    fn exact_semantic_selector_resolves_test_jc_driver_speed_feedback_rpm() {
+        let telemetry = crate::state::init_telemetry_history_state();
+        telemetry.record_samples(vec![TelemetrySample {
+            timestamp_ms: 1000,
+            source: "stream".to_string(),
+            key: "stream:240".to_string(),
+            label: Some("var_240 stream:240".to_string()),
+            value: Some(1500.0),
+            text: Some("1500".to_string()),
+            raw: Some("bin:240".to_string()),
+        }]);
+
+        let resolved = resolve_telemetry_key(
+            &telemetry,
+            Some("stream"),
+            Some("test_jc_driver_speed_feedback_rpm"),
+            None,
+        )
+        .expect("semantic selector should resolve stream:240");
+        assert_eq!(resolved.key, "stream:240");
+        assert_eq!(
+            telemetry_semantic_key(&resolved).as_deref(),
+            Some("test_jc_driver_speed_feedback_rpm")
+        );
+    }
+
+    #[test]
+    fn exact_mini_gimbal_selector_does_not_resolve_to_test_jc_driver_streams() {
+        let telemetry = crate::state::init_telemetry_history_state();
+        // Only test_jc_driver streams active (230..248)
+        for id in 230u32..=248 {
+            telemetry.record_samples(vec![TelemetrySample {
+                timestamp_ms: 1000,
+                source: "stream".to_string(),
+                key: format!("stream:{}", id),
+                label: Some(format!("var_{} stream:{}", id, id)),
+                value: Some(1.0),
+                text: Some("1".to_string()),
+                raw: Some(format!("bin:{}", id)),
+            }]);
+        }
+
+        // mini_gimbal_yaw_cmd_rpm must NOT resolve to any test_jc_driver stream
+        assert!(resolve_telemetry_key(
+            &telemetry,
+            Some("stream"),
+            Some("mini_gimbal_yaw_cmd_rpm"),
+            None
+        )
+        .is_none());
     }
 
     #[test]
@@ -6554,11 +7582,10 @@ mod tests {
         let rec = build_recommendations(&snapshot, "target running");
         assert_eq!(rec["mcpReady"], true);
         assert_eq!(rec["targetState"], "running");
-        assert_eq!(rec["recommendedTool"], "target_interrupt");
-        assert!(rec["recommendedAction"]
-            .as_str()
-            .unwrap()
-            .contains("interrupt"));
+        // Now recommends probing first to catch stale state
+        assert_eq!(rec["recommendedTool"], "get_mcp_session_health");
+        assert_eq!(rec["considerStateProbe"], true);
+        assert!(rec["recommendedAction"].as_str().unwrap().contains("probe"));
     }
 
     #[test]

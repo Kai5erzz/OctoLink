@@ -79,6 +79,12 @@ export function StreamTabPanel({
     const name = sv.displayName || sv.name || sv.key;
     try { await navigator.clipboard.writeText(name); } catch {}
   };
+  const copyTuningPrompt = async (sv: StreamVariable) => {
+    const name = sv.displayName || sv.name || sv.key;
+    const axis = name.includes("yaw") ? "yaw" : name.includes("pitch") ? "pitch" : name;
+    const prompt = `Observe ${name} for 5 seconds and decide whether ${axis} control is oscillating, has steady-state error, and what tuning step should come next.`;
+    try { await navigator.clipboard.writeText(prompt); } catch {}
+  };
 
   return (
     <>
@@ -176,7 +182,7 @@ export function StreamTabPanel({
           <button className="btn-sm btn-secondary" onClick={() => onClearStreamData(true)}>{t.clearStreamAndTerminal}</button>
         </div>
         <div className="serial-console-hint">
-          <span>{language === "zh" ? "原始串口输出在底部控制台显示。" : "Raw serial output is shown in the bottom console."}</span>
+          <span>Raw serial output is shown in the bottom console.</span>
           <button className="btn-link-inline" onClick={onOpenSerialConsole}>{t.openFullConsole}</button>
         </div>
         {serialDecoderMode === "octolink_binary" && <OctoLiteSnippetPanel language={language} />}
@@ -214,16 +220,19 @@ export function StreamTabPanel({
                       className="serial-control stream-binding-name"
                       value={sv.displayName ?? sv.name}
                       onChange={(e) => onBindStreamVariable(sv.key, { displayName: e.target.value })}
-                      placeholder={language === "zh" ? "语义名" : "Semantic name"}
+                      placeholder="Semantic name"
                     />
                     <input
                       className="serial-control stream-binding-unit"
                       value={sv.unit ?? ""}
                       onChange={(e) => onBindStreamVariable(sv.key, { unit: e.target.value })}
-                      placeholder={language === "zh" ? "单位" : "Unit"}
+                      placeholder="Unit"
                     />
                     <button className="serial-small-button" onClick={() => copyAgentName(sv)}>
-                      {language === "zh" ? "复制" : "Copy"}
+                      Copy
+                    </button>
+                    <button className="serial-small-button" onClick={() => copyTuningPrompt(sv)}>
+                      Tuning
                     </button>
                   </div>
                 </div>

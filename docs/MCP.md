@@ -55,7 +55,7 @@ Messages without an `id` field (or with `"id":null`) are **notifications**. Per 
 | `get_offline_symbol_status` | Symbol indexer: running, ready, source/variable counts | - |
 | `get_debug_context` | Single snapshot of all debug subsystems (backend, OpenOCD, GDB, serial, offline symbols) with timestamp | - |
 | `gdb_health_check` | Quick GDB/MI responsiveness probe after timeouts | - |
-| `get_mcp_session_health` | Compact Agent readiness summary: GDB/OpenOCD/MCP state, recent timeouts/errors, safe read/write flags, recommended next tool | - |
+| `get_mcp_session_health` | Compact Agent readiness summary: GDB/OpenOCD/MCP state, recent timeouts/errors, safe read/write flags, recommended next tool. **Automatically probes target state** when it appears running to catch stale state (see `stateProbe` response field). | - |
 | `get_mcp_permission_policy` | Permission map for all MCP tools (`readonly`, `may_halt`, `write_variable`, `reset_target`, `serial_tx`) and confirm requirements | - |
 
 The JSON-RPC method `ping` is also supported directly and returns `{}`. It is not a `tools/call` tool.
@@ -122,12 +122,12 @@ These tools provide higher-level agent-friendly debug workflows. All except `deb
 | Tool | Description | Required params |
 |------|-------------|-----------------|
 | `debug_write_and_verify` | Write a value with auto halt-if-running, then read back to verify. Returns structured JSON with `haltedByTool`, `verified`, target state before/after, raw responses, and recovery suggestions on timeout. | `expression`, `value`, `confirm` |
-| `debug_capture_fault_context` | Read-only fault snapshot: GDB status, key registers (`$pc`, `$sp`, `$lr`, `$xpsr`, `$ipsr`), Cortex-M fault registers (`CFSR`, `HFSR`, `MMFAR`, `BFAR`, `DFSR`) via memory, current frame, and backtrace. Best-effort — individual read failures do not abort. | - |
+| `debug_capture_fault_context` | Read-only fault snapshot: GDB status, key registers (`$pc`, `$sp`, `$lr`, `$xpsr`, `$ipsr`), Cortex-M fault registers (`CFSR`, `HFSR`, `MMFAR`, `BFAR`, `DFSR`) via memory, current frame, and backtrace. Best-effort - individual read failures do not abort. | - |
 | `debug_run_to_breakpoint` | Set a breakpoint, continue, wait for stop. Returns `breakpointHit`, `stoppedReason`, `breakpointId`, and `nextSuggestion` on timeout. | `location`, `confirm` |
 | `debug_step_until` | Repeatedly step (into/over) evaluating an expression each step. Stops when expression changes (no condition) or condition evaluates truthy. Returns steps, per-step samples, `stoppedReason`. | `expression`, `confirm` |
 | `debug_watch_expression_until_changed` | Poll an expression until value changes or timeout. Optionally halt first. Returns initial/final values and poll samples. | `expression`, `confirm` |
 | `debug_collect_variable_dataset` | Halt if needed, sample multiple GDB expressions for a fixed duration, and return a compact time-series dataset. Useful when an agent needs a short tuning dataset from stopped/debuggable state. | `expressions`, `confirm` |
-| `debug_recover_session` | Agent-facing recovery tool. Alias for `gdb_recover_session` — restarts GDB with last config and reconnects to OpenOCD. | `confirm` |
+| `debug_recover_session` | Agent-facing recovery tool. Alias for `gdb_recover_session` - restarts GDB with last config and reconnects to OpenOCD. | `confirm` |
 
 ### Telemetry History And Trigger Capture
 
@@ -142,7 +142,7 @@ These tools read OctoLink's cached telemetry stream instead of repeatedly touchi
 | `telemetry_suggest_series` | Agent-friendly discovery: ranks active series by relevance to a query with human-readable reasons (recency, sample density, rate, key/label/semantic match). Preferred over `telemetry_list_series` when the exact key is unknown. | - |
 | `telemetry_find_series` | Compatibility alias for `telemetry_suggest_series`. Use natural language queries such as `yaw`, `pitch error`, `imu`, or `mini gimbal pitch error`. | - |
 | `telemetry_get_history` | Returns recent cached datasets by `source`, `key`, `sinceMs`, or `timeWindowMs`. Each series includes `summary` stats (`lastValue`, `min`, `max`, `mean`, `delta`, `sampleRateHz`, `ageMs`). Use this to fetch many samples in one MCP call. | - |
-| `telemetry_start_capture` | Creates a capture session that starts/stops when incoming samples satisfy trigger expressions. By default rejects when source/key has no recent samples (`captureUsable:false`) — call `telemetry_suggest_series` or `telemetry_list_series` first. Pass `allowEmptyCapture:true` to force. Supports `maxDurationMs` as a safety stop after recording starts. | - |
+| `telemetry_start_capture` | Creates a capture session that starts/stops when incoming samples satisfy trigger expressions. By default rejects when source/key has no recent samples (`captureUsable:false`) - call `telemetry_suggest_series` or `telemetry_list_series` first. Pass `allowEmptyCapture:true` to force. Supports `maxDurationMs` as a safety stop after recording starts. | - |
 | `telemetry_get_capture` | Returns one capture session, recorded samples, and summary stats. Pass `includeSamples:false` for compact stats-only output. | `id` |
 | `telemetry_list_captures` | Lists capture sessions and their status (`waiting`, `recording`, `stopped`). | - |
 | `telemetry_stop_capture` | Manually stops a capture and returns the final dataset. | `id` |
@@ -168,12 +168,65 @@ Telemetry tools accept either the raw key or a semantic key/name. For example, i
 { "source": "stream", "query": "yaw" }
 ```
 
-Default semantic bindings are provided for common OctoLite demos:
+Default semantic bindings are provided for the mini gimbal OctoLite demo. Raw keys remain valid everywhere; semantic keys are only a friendlier alias for agents and users:
 
 | Raw key | Semantic key | Unit |
 |---------|--------------|------|
+| `stream:210` | `mini_gimbal_clock_ms` | `ms` |
+| `stream:211` | `mini_gimbal_state` | - |
+| `stream:212` | `mini_gimbal_imu_roll` | `deg` |
+| `stream:213` | `mini_gimbal_imu_pitch` | `deg` |
 | `stream:214` | `mini_gimbal_imu_yaw` | `deg` |
-| `stream:213` | `pitch` | `deg` |
+| `stream:215` | `mini_gimbal_pitch_error_deg` | `deg` |
+| `stream:216` | `mini_gimbal_yaw_error_deg` | `deg` |
+| `stream:217` | `mini_gimbal_pitch_cmd_rad_s` | `rad/s` |
+| `stream:218` | `mini_gimbal_yaw_cmd_rad_s` | `rad/s` |
+| `stream:219` | `mini_gimbal_pitch_cmd_rpm` | `rpm` |
+| `stream:220` | `mini_gimbal_yaw_cmd_rpm` | `rpm` |
+| `stream:221` | `mini_gimbal_imu_rx_count` | - |
+| `stream:222` | `mini_gimbal_last_status` | - |
+
+Discovery examples:
+
+- `telemetry_find_series({ "query": "yaw rpm", "source": "stream" })` should select `stream:220` / `mini_gimbal_yaw_cmd_rpm`.
+- `telemetry_find_series({ "query": "pitch rpm", "source": "stream" })` should select `stream:219` / `mini_gimbal_pitch_cmd_rpm`.
+- `telemetry_get_history({ "source": "stream", "key": "mini_gimbal_yaw_cmd_rpm" })` resolves to the same data as `stream:220`.
+
+#### test_jc_driver profile
+
+Default semantic bindings for the JC driver test firmware. Active when the target firmware sends streams 230..248:
+
+| Raw key | Semantic key | Unit |
+|---------|--------------|------|
+| `stream:230` | `test_jc_driver_state` | - |
+| `stream:231` | `test_jc_driver_active_motor_id` | - |
+| `stream:232` | `test_jc_driver_active_model` | - |
+| `stream:233` | `test_jc_driver_active_role` | - |
+| `stream:234` | `test_jc_driver_step_index` | - |
+| `stream:235` | `test_jc_driver_commanded_torque_nm` | `Nm` |
+| `stream:236` | `test_jc_driver_commanded_speed_rpm` | `rpm` |
+| `stream:237` | `test_jc_driver_commanded_position_deg` | `deg` |
+| `stream:238` | `test_jc_driver_voltage_v` | `V` |
+| `stream:239` | `test_jc_driver_bus_current_a` | `A` |
+| `stream:240` | `test_jc_driver_speed_feedback_rpm` | `rpm` |
+| `stream:241` | `test_jc_driver_position_feedback_deg` | `deg` |
+| `stream:242` | `test_jc_driver_drv_temp_c` | `C` |
+| `stream:243` | `test_jc_driver_mot_temp_c` | `C` |
+| `stream:244` | `test_jc_driver_error_code` | - |
+| `stream:245` | `test_jc_driver_tx_count` | - |
+| `stream:246` | `test_jc_driver_rx_count` | - |
+| `stream:247` | `test_jc_driver_timeout_count` | - |
+| `stream:248` | `test_jc_driver_last_status` | - |
+
+Discovery examples for test_jc_driver:
+
+- `telemetry_find_series({ "query": "commanded speed rpm", "source": "stream" })` → `stream:236` / `test_jc_driver_commanded_speed_rpm`
+- `telemetry_find_series({ "query": "speed feedback rpm", "source": "stream" })` → `stream:240` / `test_jc_driver_speed_feedback_rpm`
+- `telemetry_find_series({ "query": "motor id", "source": "stream" })` → `stream:231` / `test_jc_driver_active_motor_id`
+- `telemetry_find_series({ "query": "drv temp", "source": "stream" })` → `stream:242` / `test_jc_driver_drv_temp_c`
+- `telemetry_get_history({ "source": "stream", "key": "test_jc_driver_speed_feedback_rpm" })` resolves to `stream:240`.
+
+Candidate and series responses include a `profile` field (`"mini_gimbal"`, `"test_jc_driver"`, or `null`) when the stream key matches a known default binding. Exact semantic selectors (e.g. `mini_gimbal_yaw_cmd_rpm`) only resolve to streams within their own profile — they will not fall back to unrelated active streams.
 
 Use `debug_collect_variable_dataset` when the agent needs an on-demand GDB sample window and can safely halt the MCU. Use `telemetry_get_history` / `telemetry_start_capture` for live stream data while the target keeps running.
 
@@ -205,9 +258,9 @@ These tools are designed for Agent tuning. They prefer cached stream telemetry a
 
 | Tool | Description | Required params |
 |------|-------------|-----------------|
-| `tuning_write_and_observe` | Write a GDB variable with `confirm:true`, wait 3-5 seconds, fetch related telemetry, and return before/after samples, metrics, and suggestions. | `expression`, `value`, `confirm` |
-| `tuning_step_response` | Optional setpoint/gain write, then observe telemetry and compute response metrics. | `confirm` when writing |
-| `tuning_compare_before_after` | Compare two telemetry windows or captures and report mean/peak/delta/oscillation improvements. | - |
+| `tuning_write_and_observe` | Write a GDB variable with `confirm:true`, wait 3-5 seconds, fetch related telemetry, and return before/after samples, metrics, trend tags, a natural-language summary, and the recommended next action. If `telemetryKey` is omitted, OctoLink infers yaw/pitch/error/cmd series from the expression name. | `expression`, `value`, `confirm` |
+| `tuning_step_response` | Optional setpoint/gain write, then observe telemetry and compute response metrics. If the selector is omitted, OctoLink reuses the same internal telemetry suggestion logic instead of failing immediately. | `confirm` when writing |
+| `tuning_compare_before_after` | Compare two telemetry windows or captures and report mean/peak/delta/oscillation improvements, natural summary, and recommended next action. Accepts raw or semantic keys. | - |
 
 Returned metrics are intentionally simple and explainable:
 
@@ -223,11 +276,11 @@ Recommended Agent flow:
 
 ```json
 { "name": "telemetry_find_series", "arguments": { "query": "yaw", "source": "stream" } }
-{ "name": "tuning_write_and_observe", "arguments": { "expression": "mini_gimbal.kp", "value": "12.0", "telemetryKey": "mini_gimbal_imu_yaw", "confirm": true } }
+{ "name": "tuning_write_and_observe", "arguments": { "expression": "mini_gimbal_yaw_kp", "value": "12.0", "confirm": true } }
 { "name": "debug_export_session_report", "arguments": {} }
 ```
 
-If no usable telemetry is found, tuning tools return candidate suggestions and do not pretend an empty capture is successful.
+If no usable telemetry is found, tuning tools return candidate suggestions, `nextTool`, and `nextArgs`; they do not pretend an empty capture is successful.
 
 Example: capture GDB watch samples for `uwTick` after a threshold:
 
@@ -242,7 +295,7 @@ Example: capture GDB watch samples for `uwTick` after a threshold:
 }
 ```
 
-If the threshold, variable, or stop rule is unclear, agents should ask the user before calling `telemetry_start_capture`. Capture sessions observe incoming telemetry; they do not automatically add UI watches, start serial ports, or poll GDB by themselves. If `telemetry_start_capture` returns `captureUsable:false`, the capture was **not** created — this is a rejection, not a success. Use `suggestedSeries` from the response or call `telemetry_suggest_series` / `telemetry_list_series` to discover an active series. Pass `allowEmptyCapture:true` only when explicitly waiting for future data. For live tuning while the target is running, prefer telemetry tools over repeated synchronous GDB reads to avoid GDB timeout cascades.
+If the threshold, variable, or stop rule is unclear, agents should ask the user before calling `telemetry_start_capture`. Capture sessions observe incoming telemetry; they do not automatically add UI watches, start serial ports, or poll GDB by themselves. If `telemetry_start_capture` returns `captureUsable:false`, the capture was **not** created - this is a rejection, not a success. Use `suggestedSeries` from the response or call `telemetry_suggest_series` / `telemetry_list_series` to discover an active series. Pass `allowEmptyCapture:true` only when explicitly waiting for future data. For live tuning while the target is running, prefer telemetry tools over repeated synchronous GDB reads to avoid GDB timeout cascades.
 
 ### Agent Debug Inspector Window
 
@@ -300,6 +353,24 @@ If a command times out and the state is still not coherent, call `gdb_health_che
 
 Step tools (`target_step`, `target_next`, `target_finish`) return as soon as GDB accepts the motion command. The final source position is updated by the next async `*stopped` record; agents should call `debug_get_session_state` after the stop event.
 
+### Automatic State Probing
+
+Sometimes the target is already halted but OctoLink's `target_state` still reports `"running"` (known OpenOCD/GDB async event desync). To catch this, `get_mcp_session_health`, `debug_get_session_state`, and `debug_diagnose_session` automatically perform a cheap non-blocking probe when `target_state` is `"running"`.
+
+The probe sends `-stack-info-frame` to GDB with a short timeout. If GDB responds, the target is confirmed halted and the state is corrected. The response includes a `stateProbe` field:
+
+| Field | Description |
+|-------|-------------|
+| `probed` | Whether the probe was attempted (false if state was not "running" or GDB was busy) |
+| `probeSuccess` | Whether GDB responded to the probe |
+| `stateChanged` | Whether `target_state` was corrected from `"running"` to `"stopped"` |
+| `stateBefore` | Target state before the probe |
+| `stateAfter` | Target state after the probe |
+| `reason` | Why the probe was triggered (e.g. `"health_check"`, `"session_state"`) |
+| `confidence` | `"verified_halted"`, `"verified_running"`, `"unchanged"`, or `"probe_failed"` |
+
+**Agent guidance:** If `stateProbe.stateChanged` is `true`, the target is actually halted and synchronous GDB reads are safe. Do not call `target_interrupt` — proceed directly with variable reads or inspection.
+
 ### Agent-Friendly Variable Reads
 
 For agents, prefer `gdb_read_expressions_safe` when the target may be running:
@@ -318,16 +389,17 @@ The tool returns:
 
 - `target_state_before` / `target_state_after`
 - `halted` and `resumed`
-- `read_attempted` — `false` if halt failed and `allowReadWhileRunning=false` (no expressions were read)
-- `success` — `false` if halt failed early or any expression failed
+- `read_attempted` - `false` if halt failed and `allowReadWhileRunning=false` (no expressions were read)
+- `success` - `false` if halt failed early or any expression failed
 - `count` and `chunk_count`
 - per-expression `results` (empty array when `read_attempted=false`)
 - `warnings` for non-fatal halt/resume problems
-- `haltSucceeded` — whether the target was already safe to read or was halted by this call
-- `recommendedNextTool` — `"target_reset_halt"` when halt failed early, otherwise `null`
-- `recommendedNextArgs` — for example `{ "confirm": true }` when reset-halt is recommended
+- `haltSucceeded` - whether the target was already safe to read or was halted by this call
+- `recommendedNextTool` / `nextTool` - usually `telemetry_find_series` when halt failed early, otherwise `null`
+- `recommendedNextArgs` / `nextArgs` - ready-to-call arguments for the recommended tool
+- `workflowHint` - human-readable guidance such as `telemetry_first`
 
-When halt fails and `allowReadWhileRunning=false` (default), the tool returns immediately with `readAttempted=false` instead of attempting reads that will likely timeout. Set `allowReadWhileRunning=true` to degrade gracefully and attempt reads anyway.
+When halt fails and `allowReadWhileRunning=false` (default), the tool returns immediately with `readAttempted=false` instead of attempting reads that will likely timeout. Do not retry synchronous reads or `target_interrupt` in a loop. First use `telemetry_find_series` / `telemetry_get_history` for live data; if exact GDB reads are mandatory, ask for permission before `gdb_recover_session { "confirm": true }` or any reset workflow. Set `allowReadWhileRunning=true` only when the user explicitly accepts best-effort reads.
 
 Use `resumeAfterRead:false` when the user wants the target to stay halted for follow-up inspection.
 

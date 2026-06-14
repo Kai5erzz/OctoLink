@@ -44,6 +44,7 @@ Returns a single snapshot of all subsystems: backend, OpenOCD, GDB, serial, offl
 |------|-------------------|
 | `get_debug_context` | Full subsystem snapshot - fastest way to see what's ready |
 | `get_mcp_session_health` | Agent readiness summary: safe read/write flags, recent GDB timeouts, recovery suggestion |
+| `telemetry_find_series` | First discovery call for tuning/trend/recent-data tasks; use before guessing raw stream keys |
 | `get_mcp_permission_policy` | Tool permission levels and `confirm:true` requirements |
 | `get_gdb_status` | GDB running, PID, ELF path, connection state |
 | `get_openocd_status` | OpenOCD running, PID, port, target detection |
@@ -122,10 +123,12 @@ Response fields to check:
 | `readAttempted` | `false` if halt failed and `allowReadWhileRunning=false` - no data read |
 | `haltSucceeded` | Whether target was halted for the read |
 | `target_state_before` / `target_state_after` | State transitions |
-| `recommendedNextTool` | `"target_reset_halt"` when halt failed early |
+| `recommendedNextTool` / `nextTool` | Usually `telemetry_find_series` when halt failed early |
+| `nextArgs` | Ready-to-call arguments for the recommended next tool |
+| `workflowHint` | Text such as `telemetry_first`; use it to avoid GDB timeout loops |
 | `warnings` | Non-fatal halt/resume problems |
 
-**If `readAttempted: false`:** Do NOT retry single-expression reads. The target could not be halted cleanly. Ask the user before attempting `target_reset_halt`.
+**If `readAttempted: false`:** Do NOT retry single-expression reads or repeatedly call `target_interrupt`. First use `telemetry_find_series` / `telemetry_get_history` for live data. If exact GDB reads are mandatory, ask the user before `gdb_recover_session { "confirm": true }`; reset is a last-resort user-confirmed option.
 
 ---
 
@@ -140,13 +143,14 @@ OctoLink records two telemetry sources in memory:
 
 ### Telemetry-first rule for live tuning
 
-When `get_debug_context` reports `gdb.target_state: "running"` and the user asks for trend, tuning, recent data, real-time behavior, a time window, a dataset, or 调参:
+When `get_debug_context` or `get_mcp_session_health` reports `gdb.target_state: "running"` and the user asks for trend, tuning, recent data, real-time behavior, a time window, a dataset, or tuning:
 
-1. Prefer `telemetry_find_series` / `telemetry_suggest_series` (ranked, with reasons) or `telemetry_list_series` first when the exact `source` + `key` is unknown. **Always discover before capturing.**
-2. Prefer `telemetry_get_history` once a likely series is known.
-3. Do not call `gdb_evaluate_expression`, `gdb_list_breakpoints`, or other synchronous GDB reads in a retry loop while the target is running.
-4. If no telemetry is cached, ask the user to enable the matching GDB watch or stream variable in OctoLink, or ask for permission to halt/recover the target.
-5. Use `includeSamples:false` for quick decisions and `includeSamples:true` only when raw points are needed for plotting or numerical fitting.
+1. **Check for stale state first.** Call `get_mcp_session_health` or `debug_get_session_state` — these automatically probe the target. If `stateProbe.stateChanged` is `true`, the target is actually halted and synchronous GDB reads are safe. Skip the telemetry-first path.
+2. Prefer `telemetry_find_series` / `telemetry_suggest_series` (ranked, with reasons) or `telemetry_list_series` first when the exact `source` + `key` is unknown. **Always discover before capturing.**
+3. Prefer `telemetry_get_history` once a likely series is known.
+4. Do not call `gdb_evaluate_expression`, `gdb_evaluate_expressions`, `gdb_read_expressions_safe`, `gdb_list_breakpoints`, or other synchronous GDB reads in a retry loop while the target is running.
+5. If no telemetry is cached, ask the user to enable the matching GDB watch or stream variable in OctoLink, or ask for permission to halt/recover the target.
+6. Use `includeSamples:false` for quick decisions and `includeSamples:true` only when raw points are needed for plotting or numerical fitting.
 
 This keeps the MCU running and avoids GDB timeout cascades.
 
@@ -154,7 +158,7 @@ This keeps the MCU running and avoids GDB timeout cascades.
 
 When the agent does not know the exact `source` + `key`, **must** call one of these before `telemetry_start_capture`:
 
-**`telemetry_suggest_series`** — ranked candidates with human-readable reasons (preferred):
+**`telemetry_suggest_series`** - ranked candidates with human-readable reasons (preferred):
 
 ```
 Tool: telemetry_suggest_series
@@ -166,9 +170,9 @@ Args: {
 }
 ```
 
-Each candidate includes `score`, `reason` (e.g. "exact key match; 120 samples — high density; ~50 Hz — high rate; latest value: 1.2345"), and `summary` stats. Pick the highest-scored candidate.
+Each candidate includes `score`, `reason` (e.g. "exact key match; 120 samples - high density; ~50 Hz - high rate; latest value: 1.2345"), and `summary` stats. Pick the highest-scored candidate.
 
-**`telemetry_list_series`** — flat list with compact summaries (alternative):
+**`telemetry_list_series`** - flat list with compact summaries (alternative):
 
 ```
 Tool: telemetry_list_series
@@ -184,14 +188,65 @@ Use the returned `series[].source` and `series[].key` exactly. For example, a la
 
 ### Semantic names and tuning tools
 
-Telemetry tools support semantic stream bindings. A user can bind a raw stream key to a readable name in the OctoLink GUI. Defaults include:
+Telemetry tools support semantic stream bindings. A user can bind a raw stream key to a readable name in the OctoLink GUI. Mini gimbal defaults include:
 
-| Raw key | Semantic key | Typical meaning |
-|---------|--------------|-----------------|
-| `stream:214` | `mini_gimbal_imu_yaw` | IMU yaw telemetry |
-| `stream:213` | `pitch` | pitch telemetry |
+| Raw key | Semantic key | Unit |
+|---------|--------------|------|
+| `stream:210` | `mini_gimbal_clock_ms` | `ms` |
+| `stream:211` | `mini_gimbal_state` | - |
+| `stream:212` | `mini_gimbal_imu_roll` | `deg` |
+| `stream:213` | `mini_gimbal_imu_pitch` | `deg` |
+| `stream:214` | `mini_gimbal_imu_yaw` | `deg` |
+| `stream:215` | `mini_gimbal_pitch_error_deg` | `deg` |
+| `stream:216` | `mini_gimbal_yaw_error_deg` | `deg` |
+| `stream:217` | `mini_gimbal_pitch_cmd_rad_s` | `rad/s` |
+| `stream:218` | `mini_gimbal_yaw_cmd_rad_s` | `rad/s` |
+| `stream:219` | `mini_gimbal_pitch_cmd_rpm` | `rpm` |
+| `stream:220` | `mini_gimbal_yaw_cmd_rpm` | `rpm` |
+| `stream:221` | `mini_gimbal_imu_rx_count` | - |
+| `stream:222` | `mini_gimbal_last_status` | - |
 
-After binding, use `stream:214`, `mini_gimbal_imu_yaw`, or a natural-language query like `yaw`. Prefer semantic keys in user-facing explanations.
+After binding, use raw keys, semantic keys, or natural-language queries. Prefer semantic keys in user-facing explanations. Examples:
+
+- `telemetry_find_series({ "query": "yaw rpm", "source": "stream" })` should pick `mini_gimbal_yaw_cmd_rpm` / `stream:220`.
+- `telemetry_find_series({ "query": "pitch rpm", "source": "stream" })` should pick `mini_gimbal_pitch_cmd_rpm` / `stream:219`.
+- `telemetry_get_history({ "source": "stream", "key": "mini_gimbal_yaw_cmd_rpm" })` reads the same series as `stream:220`.
+
+#### test_jc_driver profile
+
+For JC driver test firmware (streams 230..248):
+
+| Raw key | Semantic key | Unit |
+|---------|--------------|------|
+| `stream:230` | `test_jc_driver_state` | - |
+| `stream:231` | `test_jc_driver_active_motor_id` | - |
+| `stream:232` | `test_jc_driver_active_model` | - |
+| `stream:233` | `test_jc_driver_active_role` | - |
+| `stream:234` | `test_jc_driver_step_index` | - |
+| `stream:235` | `test_jc_driver_commanded_torque_nm` | `Nm` |
+| `stream:236` | `test_jc_driver_commanded_speed_rpm` | `rpm` |
+| `stream:237` | `test_jc_driver_commanded_position_deg` | `deg` |
+| `stream:238` | `test_jc_driver_voltage_v` | `V` |
+| `stream:239` | `test_jc_driver_bus_current_a` | `A` |
+| `stream:240` | `test_jc_driver_speed_feedback_rpm` | `rpm` |
+| `stream:241` | `test_jc_driver_position_feedback_deg` | `deg` |
+| `stream:242` | `test_jc_driver_drv_temp_c` | `C` |
+| `stream:243` | `test_jc_driver_mot_temp_c` | `C` |
+| `stream:244` | `test_jc_driver_error_code` | - |
+| `stream:245` | `test_jc_driver_tx_count` | - |
+| `stream:246` | `test_jc_driver_rx_count` | - |
+| `stream:247` | `test_jc_driver_timeout_count` | - |
+| `stream:248` | `test_jc_driver_last_status` | - |
+
+Examples:
+
+- `telemetry_find_series({ "query": "commanded speed rpm", "source": "stream" })` → `stream:236` / `test_jc_driver_commanded_speed_rpm`
+- `telemetry_find_series({ "query": "speed feedback rpm", "source": "stream" })` → `stream:240` / `test_jc_driver_speed_feedback_rpm`
+- `telemetry_find_series({ "query": "motor id", "source": "stream" })` → `stream:231` / `test_jc_driver_active_motor_id`
+- `telemetry_find_series({ "query": "drv temp", "source": "stream" })` → `stream:242` / `test_jc_driver_drv_temp_c`
+- `telemetry_get_history({ "source": "stream", "key": "test_jc_driver_speed_feedback_rpm" })` resolves to `stream:240`.
+
+Candidate and series responses include a `profile` field (`"mini_gimbal"`, `"test_jc_driver"`, or `null`) when the stream key matches a known default binding. Exact semantic selectors only resolve to streams within their own profile — `mini_gimbal_yaw_cmd_rpm` will not fall back to unrelated active streams.
 
 For control tuning, prefer high-level tuning tools:
 
@@ -201,16 +256,15 @@ Args: { "query": "yaw", "source": "stream", "timeWindowMs": 10000 }
 
 Tool: tuning_write_and_observe
 Args: {
-  "expression": "mini_gimbal.kp",
+  "expression": "mini_gimbal_yaw_kp",
   "value": "12.0",
   "telemetrySource": "stream",
-  "telemetryKey": "mini_gimbal_imu_yaw",
   "observeMs": 4000,
   "confirm": true
 }
 ```
 
-Read `overshoot`, `steadyStateError`, `responseTimeMs`, `settlingTimeMs`, and `oscillationTrend` before giving tuning advice. If the tool reports no usable telemetry, do not claim the test succeeded; use returned candidates or ask the user to enable the relevant watch/stream first.
+When `telemetryKey` is omitted, OctoLink infers a likely mini gimbal series from the expression name (`yaw_kp` -> yaw error, `yaw_cmd` -> yaw command rpm, etc.). Read `naturalSummary`, `trendTags`, `recommendedNextAction`, `overshoot`, `steadyStateError`, `responseTimeMs`, `settlingTimeMs`, and `oscillationTrend` before giving tuning advice. If the tool reports no usable telemetry, do not claim the test succeeded; use returned candidates or ask the user to enable the relevant watch/stream first.
 
 ### Get recent history
 
@@ -267,7 +321,7 @@ Do not use this tool if the user expects a fresh target halt/read. It returns ca
 
 ### Triggered capture
 
-Use triggered capture when the user or agent wants to record data only after a condition happens. **Before calling `telemetry_start_capture`, the agent must know the exact `source` + `key`** — discover via `telemetry_suggest_series` or `telemetry_list_series` if unknown.
+Use triggered capture when the user or agent wants to record data only after a condition happens. **Before calling `telemetry_start_capture`, the agent must know the exact `source` + `key`** - discover via `telemetry_suggest_series` or `telemetry_list_series` if unknown.
 
 Condition syntax is simple numeric comparison over `value` or `v`:
 
@@ -292,7 +346,7 @@ Args: {
 
 Always set either `stopCondition` or `maxDurationMs` unless the user explicitly wants a manually stopped capture.
 
-If `telemetry_start_capture` returns `captureUsable:false`, the capture was **NOT** successfully created — do not report it as a working capture to the user. The requested source/key has no recent data. Use the included `suggestedSeries` to pick an active series, or call `telemetry_suggest_series` / `telemetry_list_series` to discover alternatives. Pass `allowEmptyCapture:true` only when the agent explicitly needs a capture waiting for future data.
+If `telemetry_start_capture` returns `captureUsable:false`, the capture was **NOT** successfully created - do not report it as a working capture to the user. The requested source/key has no recent data. Use the included `suggestedSeries` to pick an active series, or call `telemetry_suggest_series` / `telemetry_list_series` to discover alternatives. Pass `allowEmptyCapture:true` only when the agent explicitly needs a capture waiting for future data.
 
 Check progress:
 
@@ -327,7 +381,7 @@ Example phrasing:
 
 > 我可以帮你开一个触发采样。你希望监控哪个变量？达到什么条件开始，什么时候停止？
 
-Capture sessions observe incoming telemetry only. They do not automatically add a GDB watch, open the serial port, or start polling. If `telemetry_start_capture` returns `captureUsable:false`, the capture was **not** created — this is a rejection, not a success. The requested source/key has no recent data. Use the included `suggestedSeries` or call `telemetry_suggest_series` / `telemetry_list_series` to discover an active series, or ask the user to enable the relevant watch/stream first. Pass `allowEmptyCapture:true` only when explicitly waiting for future data.
+Capture sessions observe incoming telemetry only. They do not automatically add a GDB watch, open the serial port, or start polling. If `telemetry_start_capture` returns `captureUsable:false`, the capture was **not** created - this is a rejection, not a success. The requested source/key has no recent data. Use the included `suggestedSeries` or call `telemetry_suggest_series` / `telemetry_list_series` to discover an active series, or ask the user to enable the relevant watch/stream first. Pass `allowEmptyCapture:true` only when explicitly waiting for future data.
 
 Recommended concise prompt when trigger details are missing:
 
@@ -580,7 +634,7 @@ Response includes `haltedByTool` (true if this call halted a running target), `v
 Tool: debug_capture_fault_context
 ```
 
-Read-only. Captures GDB status, key registers (`$pc`, `$sp`, `$lr`, `$xpsr`, `$ipsr`), Cortex-M fault registers (`CFSR`, `HFSR`, `MMFAR`, `BFAR`, `DFSR` via memory), current frame, and backtrace. Best-effort — individual read failures are reported in `warnings` but do not abort the tool. Use this before recovery to understand why the target faulted.
+Read-only. Captures GDB status, key registers (`$pc`, `$sp`, `$lr`, `$xpsr`, `$ipsr`), Cortex-M fault registers (`CFSR`, `HFSR`, `MMFAR`, `BFAR`, `DFSR` via memory), current frame, and backtrace. Best-effort - individual read failures are reported in `warnings` but do not abort the tool. Use this before recovery to understand why the target faulted.
 
 ### Run to breakpoint
 
@@ -656,7 +710,7 @@ The **Debug Console** is for quick inspection, not session setup. It accepts GDB
 
 ### Inspector Does NOT Affect the Main Window
 
-The Inspector is a **read-only observation window**. It does not interfere with the main OctoLink workspace, TopBar, file operations, or window controls. If the Inspector window becomes unresponsive or shows an error, simply close it — the main window and MCP server continue working normally.
+The Inspector is a **read-only observation window**. It does not interfere with the main OctoLink workspace, TopBar, file operations, or window controls. If the Inspector window becomes unresponsive or shows an error, simply close it - the main window and MCP server continue working normally.
 
 ### Source Root for Path Mapping
 
@@ -719,7 +773,7 @@ Tool: target_continue        (confirm: true)
 ```
 
 **Key points:**
-- `debug_get_session_state` is the recommended first call — it gives you target state, breakpoints, recent timeline, and **recommendations** in one shot.
+- `debug_get_session_state` is the recommended first call - it gives you target state, breakpoints, recent timeline, and **recommendations** in one shot.
 - To read variables at runtime, the target must be halted. Use `target_interrupt` or let a breakpoint hit first. If the target is running, `gdb_read_expressions_safe` will auto-halt for you.
 - OctoLink guards synchronous GDB/MI reads while the target is running, but breakpoint commands are allowed during execution. If a read reports that the target is running, do not retry it in a loop; pause first, wait for a breakpoint, or use telemetry history.
 - `target_interrupt` behaves like an IDE pause button: it sends GDB/MI `exec-interrupt` first and waits for a fresh stop event. If it cannot confirm a stop, assume the remote GDB session may be wedged and use `gdb_recover_session` instead of repeatedly interrupting.
@@ -727,14 +781,14 @@ Tool: target_continue        (confirm: true)
 - For automated workflows, use `debug_run_to_breakpoint` (set + continue + wait in one call) and `debug_step_until` (step until condition) instead of manual multi-step sequences.
 - For tuning datasets, prefer `telemetry_get_history` / `telemetry_start_capture` while the MCU is running. Use `debug_collect_variable_dataset` only when it is acceptable to halt the target for a bounded GDB sample window.
 - After a fault, call `debug_capture_fault_context` to snapshot registers and fault status before recovery.
-- Use `debug_recover_session` when GDB becomes unresponsive — it restarts GDB and reconnects to OpenOCD.
-- `debug_open_source_location` only changes the Inspector's view — it does not affect target execution.
+- Use `debug_recover_session` when GDB becomes unresponsive - it restarts GDB and reconnects to OpenOCD.
+- `debug_open_source_location` only changes the Inspector's view - it does not affect target execution.
 
 ---
 
 ## Response Field Reference
 
-### `debug_get_session_state` → `recommendations`
+### `debug_get_session_state` -> `recommendations`
 
 The `recommendations` field is a compact object designed for agents to quickly decide the next action without parsing the full snapshot:
 
@@ -744,7 +798,7 @@ The `recommendations` field is a compact object designed for agents to quickly d
     "mcpReady": true,
     "gdbRunning": true,
     "targetState": "stopped",
-    "currentLocation": "stopped · main:42",
+    "currentLocation": "stopped - main:42",
     "recentErrors": [
       { "toolName": "gdb_evaluate_expression", "summary": "FAIL gdb_evaluate_expression foo: ..." }
     ],
@@ -823,14 +877,14 @@ A: Close it and reopen from the Agent Bridge side panel. The MCP server and main
 **Q: Source files show "not found" in the Inspector.**
 A: Set the **source root** in the Inspector's code panel header to your firmware project's root directory. The Inspector resolves relative paths from the ELF's compilation directory against this root.
 
-**Q: I can't read variables — the target is running.**
-A: Use `target_interrupt` (no confirm needed) to halt the target first. Or use `gdb_read_expressions_safe` with `haltIfRunning: true` — it will halt, read, and optionally resume automatically.
+**Q: I can't read variables because the target is running.**
+A: First, call `get_mcp_session_health` or `debug_get_session_state` — these now automatically probe the target and may detect it is actually halted (check `stateProbe.stateChanged`). If the probe confirms halted, proceed with variable reads directly. If the target is truly running: for trend/tuning/recent data, use `telemetry_find_series` and `telemetry_get_history` first. For exact GDB reads, use `gdb_read_expressions_safe` once; if it returns `readAttempted:false`, do not loop interrupts. Ask before `gdb_recover_session` or reset.
 
 **Q: `debug_get_session_state` shows no breakpoints or variables.**
 A: The Inspector only tracks breakpoints and variables set through MCP tools during the current session. Breakpoints set from the main OctoLink GUI are shown if they appear in GDB's breakpoint list (`gdb_list_breakpoints`).
 
 **Q: How do I clear the timeline?**
-A: Call `debug_clear_session_timeline`. This only clears the Inspector's event log — breakpoints and variable cache are preserved.
+A: Call `debug_clear_session_timeline`. This only clears the Inspector's event log - breakpoints and variable cache are preserved.
 
 ---
 
@@ -840,11 +894,11 @@ A: Call `debug_clear_session_timeline`. This only clears the Inspector's event l
 |---------|-------|-----|
 | GDB tools timeout repeatedly | GDB/OpenOCD connection wedged | Call `get_gdb_status` + `get_openocd_status`. Restart GDB from OctoLink. If persists, restart OpenOCD too. Then `target_reset_halt` and retry. |
 | `write_gdb_variable` returns `verified:false` | Target is running, so OctoLink sent an async write without read-back | Verify the effect through `telemetry_get_history` or halt later for exact read-back. |
-| `gdb_read_expressions_safe` returns `readAttempted: false` | Halt failed, target may be stuck | Do NOT retry reads. Ask user, then try `target_reset_halt` with `confirm: true`. |
-| `recommendedNextTool: "target_reset_halt"` | Halt failed early | Explain to user that this resets the MCU. Only proceed with user consent. |
+| `gdb_read_expressions_safe` returns `readAttempted: false` | Halt failed, target may be stuck or running-only workflow is safer | Do NOT retry reads or interrupts. Use returned `nextTool` / `nextArgs`, usually telemetry first. Ask user before recovery/reset. |
+| `recommendedNextTool: "target_reset_halt"` | Reset is suggested as a last resort | Explain to user that this resets the MCU. Only proceed with user consent. |
 | Proxy exits with code 2 | MCP server not running | Open Agent Bridge -> Start MCP Server. |
 | `tools/call` returns "confirm required" | Missing `confirm` flag | Add `"confirm": true` to arguments. |
-| GDB reports "target is running" on read | Target not halted | Use `gdb_read_expressions_safe` with `haltIfRunning: true`, or halt manually first. |
+| GDB reports "target is running" on read | Target not halted (may be stale state) | First call `get_mcp_session_health` or `debug_get_session_state` to probe — the target may actually be halted. If probe confirms halted, proceed with reads. Otherwise use telemetry history for live data. Use `gdb_read_expressions_safe` only once when exact GDB values are mandatory. |
 | Function call limitations | GDB `call` on target requires special setup | `gdb_evaluate_expression` evaluates expressions in GDB's context. Calling arbitrary target functions (e.g., HAL_Delay) may not work via MI commands. Use direct memory/variable reads instead. |
 | `CLOSE_WAIT` on TCP socket | Client disconnected uncleanly | Restart the MCP server from Agent Bridge. |
 | Proxy stale / no response | OctoLink GUI was restarted while proxy was running | Restart the proxy process. The proxy does not auto-reconnect. |
