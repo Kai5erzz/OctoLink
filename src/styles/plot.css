@@ -5,10 +5,10 @@
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
-  background: var(--surface);
+  background: var(--surface-2);
   border: 1px solid var(--border);
-  border-radius: 14px;
-  box-shadow: var(--shadow);
+  border-radius: 0;
+  box-shadow: none;
 }
 
 .plot-panel .panel-header {
@@ -31,7 +31,7 @@
   align-items: center;
   padding: 6px 14px;
   border-top: 1px solid var(--border);
-  background: var(--surface-2);
+  background: var(--surface);
 }
 .plot-zoom-strip label {
   display: grid;
@@ -63,7 +63,7 @@
   flex-wrap: wrap;
   padding: 6px 16px;
   border-bottom: 1px solid var(--border);
-  background: var(--surface-2);
+  background: var(--surface);
   font-size: 0.85em;
   flex: 0 0 auto;
 }
@@ -130,7 +130,11 @@
   width: 100%;
   position: relative;
   overflow: hidden;
-  background: var(--plot-bg);
+  background:
+    linear-gradient(var(--plot-grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--plot-grid) 1px, transparent 1px),
+    var(--plot-bg);
+  background-size: 32px 32px;
 }
 
 .live-plot-canvas-fill {
@@ -186,7 +190,7 @@
 }
 .plot-crosshair-tooltip {
   position: absolute;
-  background: var(--surface);
+  background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 6px 10px;

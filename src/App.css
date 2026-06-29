@@ -1,85 +1,96 @@
 /* ── Light warm-orange theme (default) ─────────────────────────────────── */
 
+@import url("https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=Spectral:wght@500;600&display=swap");
+
 :root {
-  --bg: #f7f3ea;
-  --bg-soft: #fbf7ef;
-  --surface: #fffaf2;
-  --surface-2: #fdf4e5;
-  --surface-3: #f4ead8;
-  --border: #eadfce;
-  --border-strong: #d8c7ae;
+  --bg: #efe9dd;
+  --bg-soft: #e8e1d2;
+  --surface: #f6f2e9;
+  --surface-2: #fdfbf5;
+  --surface-3: #e8e1d2;
+  --border: #e0d8c7;
+  --border-strong: #d0c6b2;
 
-  --text: #2f2a23;
-  --text-soft: #4b4237;
-  --muted: #817566;
+  --text: #2a2722;
+  --text-soft: #6c655a;
+  --muted: #9a9183;
 
-  --accent: #d97706;
-  --accent-hover: #b85f00;
-  --accent-soft: #f5d6a6;
-  --accent-bg: #fff1d6;
+  --accent: #cc6b3f;
+  --accent-hover: #b95c34;
+  --accent-soft: #e3bfa6;
+  --accent-bg: #f3e1d4;
 
-  --success: #4f7d4a;
-  --success-bg: #edf7e8;
-  --warning: #b7791f;
-  --warning-bg: #fff7df;
-  --danger: #b94a48;
-  --danger-bg: #fdeceb;
+  --success: #5a7d52;
+  --success-bg: #e2ead9;
+  --warning: #b07a2e;
+  --warning-bg: #f0e4cd;
+  --danger: #b5482f;
+  --danger-bg: #f1ddd5;
 
-  --mono-bg: #f3eee6;
-  --shadow: 0 1px 2px rgba(80, 60, 30, 0.06);
-  --shadow-lg: 0 4px 12px rgba(80, 60, 30, 0.08);
+  --mono-bg: #e8e1d2;
+  --shadow: 0 1px 2px rgba(60, 45, 25, 0.06), 0 6px 18px rgba(60, 45, 25, 0.05);
+  --shadow-lg: 0 1px 2px rgba(60, 45, 25, 0.08), 0 10px 28px rgba(60, 45, 25, 0.08);
 
-  --plot-bg: #fdf8f0;
-  --plot-grid: #e8e0d4;
-  --plot-border: #d0c8b8;
-  --plot-muted: #817566;
+  --plot-bg: #fdfbf5;
+  --plot-grid: rgba(140, 120, 90, 0.10);
+  --plot-border: #d0c6b2;
+  --plot-muted: #9a9183;
 }
 
 /* ── Dark warm-orange theme ────────────────────────────────────────────── */
 
 :root[data-theme="dark"] {
-  --bg: #15110d;
-  --bg-soft: #1c1712;
-  --surface: #211a14;
-  --surface-2: #2a2118;
-  --surface-3: #35291e;
-  --border: #443526;
-  --border-strong: #5a4632;
+  --bg: #1a1815;
+  --bg-soft: #161310;
+  --surface: #211e1a;
+  --surface-2: #272320;
+  --surface-3: #161310;
+  --border: #332e27;
+  --border-strong: #433d34;
 
-  --text: #f4eadc;
-  --text-soft: #d8c8b6;
-  --muted: #a8947e;
+  --text: #ece5d7;
+  --text-soft: #a79e8d;
+  --muted: #766d5e;
 
-  --accent: #f59e0b;
-  --accent-hover: #fbbf24;
-  --accent-soft: #6b4517;
-  --accent-bg: #3a2813;
+  --accent: #dc8156;
+  --accent-hover: #f09566;
+  --accent-soft: #4d3a2c;
+  --accent-bg: #33271f;
 
-  --success: #8fbc8a;
-  --success-bg: #1f3320;
-  --warning: #f0b45a;
-  --warning-bg: #3a2a11;
-  --danger: #f17878;
-  --danger-bg: #3b1c1c;
+  --success: #8fb07f;
+  --success-bg: #262b22;
+  --warning: #cf9e54;
+  --warning-bg: #2e271a;
+  --danger: #d8765a;
+  --danger-bg: #2e201b;
 
-  --mono-bg: #18130f;
-  --shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
-  --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --mono-bg: #161310;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 22px rgba(0, 0, 0, 0.28);
+  --shadow-lg: 0 1px 2px rgba(0, 0, 0, 0.35), 0 12px 30px rgba(0, 0, 0, 0.32);
 
-  --plot-bg: #18130f;
-  --plot-grid: #3a3028;
-  --plot-border: #5a4738;
-  --plot-muted: #aa9480;
+  --plot-bg: #211e1a;
+  --plot-grid: rgba(220, 200, 160, 0.06);
+  --plot-border: #433d34;
+  --plot-muted: #766d5e;
 }
 
 * { box-sizing: border-box; }
+
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border: 2px solid transparent;
+  border-radius: 6px;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-track { background: transparent; }
 
 body {
   margin: 0;
   overflow: hidden;
   background: var(--bg);
-  font-family: Inter, Avenir, Helvetica, Arial, sans-serif;
-  font-size: 14px;
+  font-family: "IBM Plex Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 13px;
   line-height: 1.5;
   font-weight: 400;
   color: var(--text);
@@ -130,10 +141,10 @@ button {
   border-radius: 8px;
   border: 1px solid transparent;
   padding: 5px 14px;
-  font-size: 0.85em;
-  font-weight: 500;
+  font-size: 12.5px;
+  font-weight: 600;
   font-family: inherit;
-  color: #fff;
+  color: var(--surface-2);
   background-color: var(--accent);
   cursor: pointer;
   transition: background-color 0.12s ease, box-shadow 0.12s ease, transform 0.1s ease;
@@ -150,7 +161,7 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .btn-secondary { background-color: var(--surface-3); color: var(--text-soft); border: 1px solid var(--border); transition: background-color 0.12s ease, border-color 0.12s ease, transform 0.1s ease; }
-.btn-secondary:hover { background-color: var(--border); }
+.btn-secondary:hover { background-color: var(--surface-2); border-color: var(--accent-soft); color: var(--accent); }
 .btn-secondary:active { transform: scale(0.97); }
 .btn-danger { background-color: var(--danger); transition: background-color 0.12s ease, transform 0.1s ease; }
 .btn-danger:hover { background-color: #a33; }
@@ -196,9 +207,9 @@ textarea {
   border-radius: 8px;
   border: 1px solid var(--border);
   padding: 5px 10px;
-  font-size: 0.85em;
-  font-family: inherit;
-  background: var(--surface);
+  font-size: 12px;
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  background: var(--surface-2);
   color: var(--text);
   height: 32px;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
@@ -220,7 +231,7 @@ input[type="checkbox"] {
 }
 
 .mono {
-  font-family: "Cascadia Code", "Fira Code", "Consolas", monospace;
+  font-family: "IBM Plex Mono", "Cascadia Code", "Fira Code", "Consolas", monospace;
   font-size: 0.85em;
 }
 
@@ -529,7 +540,7 @@ input[type="checkbox"] {
 
 .profile-display {
   flex-shrink: 0;
-  margin-left: 8px;
+  margin-left: 0;
   transition: opacity 0.15s ease;
 }
 
@@ -538,9 +549,10 @@ input[type="checkbox"] {
 }
 
 .profile-name {
-  font-size: 0.75em;
-  color: var(--muted);
-  font-weight: 500;
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--text);
+  font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

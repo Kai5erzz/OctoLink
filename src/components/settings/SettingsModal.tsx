@@ -1,8 +1,10 @@
+import { useMemo, useState } from "react";
 import type { I18nDict } from "../../app/i18n";
+import { normalizeOpenAiChatEndpoint, type PidAgentApiSettings } from "../../app/pidAgent";
 
 export type AppLanguage = "zh" | "en";
 export type AppTheme = "light" | "dark";
-export type SettingsTab = "general" | "toolchain" | "openocd";
+export type SettingsTab = "general" | "toolchain" | "openocd" | "agent";
 
 export interface DeviceProfileEntry {
   label: string;
@@ -27,6 +29,7 @@ interface SettingsModalProps {
   ocdCfgFile: string;
   ocdExtraCommands: string;
   disableTelnetTcl: boolean;
+  agentApiSettings: PidAgentApiSettings;
   t: I18nDict;
   onClose: () => void;
   onSettingsTabChange: (tab: SettingsTab) => void;
@@ -41,6 +44,7 @@ interface SettingsModalProps {
   onOcdCfgFileChange: (v: string) => void;
   onOcdExtraCommandsChange: (v: string) => void;
   onDisableTelnetTclChange: (v: boolean) => void;
+  onAgentApiSettingsChange: (patch: Partial<PidAgentApiSettings>) => void;
   onPickFile: (setter: (v: string) => void, filters?: { name: string; extensions: string[] }[]) => void;
   onPickDirectory: (setter: (v: string) => void) => void;
 }
@@ -59,6 +63,7 @@ export function SettingsModal({
   ocdCfgFile,
   ocdExtraCommands,
   disableTelnetTcl,
+  agentApiSettings,
   t,
   onClose,
   onSettingsTabChange,
@@ -73,9 +78,41 @@ export function SettingsModal({
   onOcdCfgFileChange,
   onOcdExtraCommandsChange,
   onDisableTelnetTclChange,
+  onAgentApiSettingsChange,
   onPickFile,
   onPickDirectory,
 }: SettingsModalProps) {
+  const [showAgentApiKey, setShowAgentApiKey] = useState(false);
+  const normalizedAgentEndpoint = useMemo(() => normalizeOpenAiChatEndpoint(agentApiSettings.endpoint), [agentApiSettings.endpoint]);
+  const agentText = language === "zh"
+    ? {
+        tab: "Agent API",
+        title: "OpenAI 兼容接口",
+        endpoint: "Base URL / Endpoint",
+        endpointHint: "可以填写根地址、/v1 地址或完整 /chat/completions；OctoLink 会自动规范化。",
+        endpointPlaceholder: "https://api.deepseek.com/v1",
+        actualEndpoint: "实际请求地址",
+        model: "模型",
+        apiKey: "API Key",
+        reveal: "显示",
+        hide: "隐藏",
+        temp: "Temperature",
+        tempHint: "PID Agent 调参和后续 Agent 辅助工具会使用这套配置。",
+      }
+    : {
+        tab: "Agent API",
+        title: "OpenAI-compatible API",
+        endpoint: "Base URL / Endpoint",
+        endpointHint: "Root URL, /v1 URL, or full /chat/completions are accepted; OctoLink normalizes it.",
+        endpointPlaceholder: "https://api.deepseek.com/v1",
+        actualEndpoint: "Actual request URL",
+        model: "Model",
+        apiKey: "API Key",
+        reveal: "Show",
+        hide: "Hide",
+        temp: "Temperature",
+        tempHint: "Used by PID Agent Tuner and future agent-assisted tools.",
+      };
   return (
     <div className="settings-backdrop" onClick={onClose}>
       <div className="settings-modal" onClick={(e) => e.stopPropagation()}>
@@ -88,6 +125,7 @@ export function SettingsModal({
             <button className={`settings-sidebar-item${settingsTab === "general" ? " active" : ""}`} onClick={() => onSettingsTabChange("general")}>{t.general}</button>
             <button className={`settings-sidebar-item${settingsTab === "toolchain" ? " active" : ""}`} onClick={() => onSettingsTabChange("toolchain")}>{t.toolchain}</button>
             <button className={`settings-sidebar-item${settingsTab === "openocd" ? " active" : ""}`} onClick={() => onSettingsTabChange("openocd")}>{t.openocd}</button>
+            <button className={`settings-sidebar-item${settingsTab === "agent" ? " active" : ""}`} onClick={() => onSettingsTabChange("agent")}>{agentText.tab}</button>
           </div>
           <div className="settings-content">
             {settingsTab === "general" && (
@@ -157,6 +195,63 @@ export function SettingsModal({
                   <input type="checkbox" checked={disableTelnetTcl} onChange={(e) => onDisableTelnetTclChange(e.target.checked)} />
                   <span>{t.disableTclTelnet}</span>
                 </label>
+              </div>
+            )}
+            {settingsTab === "agent" && (
+              <div className="settings-section settings-api-section">
+                <h3>{agentText.title}</h3>
+                <div className="settings-api-card">
+                <div className="settings-row settings-row-stack">
+                  <label>{agentText.endpoint}</label>
+                  <input
+                    type="text"
+                    value={agentApiSettings.endpoint}
+                    onChange={(e) => onAgentApiSettingsChange({ endpoint: e.target.value })}
+                    placeholder={agentText.endpointPlaceholder}
+                  />
+                  <span className="settings-field-hint">{agentText.endpointHint}</span>
+                  <span className="settings-api-endpoint-preview">
+                    <span>{agentText.actualEndpoint}</span>
+                    <code>{normalizedAgentEndpoint || "-"}</code>
+                  </span>
+                </div>
+                <div className="settings-row settings-row-stack">
+                  <label>{agentText.model}</label>
+                  <input
+                    type="text"
+                    value={agentApiSettings.model}
+                    onChange={(e) => onAgentApiSettingsChange({ model: e.target.value })}
+                    placeholder="gpt-4.1-mini"
+                  />
+                </div>
+                <div className="settings-row settings-row-stack">
+                  <label>{agentText.apiKey}</label>
+                  <div className="settings-secret-control">
+                    <input
+                      type={showAgentApiKey ? "text" : "password"}
+                      value={agentApiSettings.apiKey}
+                      onChange={(e) => onAgentApiSettingsChange({ apiKey: e.target.value })}
+                      placeholder="sk-..."
+                      autoComplete="off"
+                    />
+                    <button type="button" onClick={() => setShowAgentApiKey((v) => !v)}>
+                      {showAgentApiKey ? agentText.hide : agentText.reveal}
+                    </button>
+                  </div>
+                </div>
+                <div className="settings-row settings-row-stack">
+                  <label>{agentText.temp}</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={Number.isFinite(agentApiSettings.temperature) ? agentApiSettings.temperature : 0.15}
+                    onChange={(e) => onAgentApiSettingsChange({ temperature: Math.max(0, Math.min(1, Number(e.target.value) || 0)) })}
+                  />
+                  <span className="settings-field-hint">{agentText.tempHint}</span>
+                </div>
+                </div>
               </div>
             )}
           </div>

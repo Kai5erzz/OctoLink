@@ -52,6 +52,7 @@ interface TopBarProps {
   onOpenDebugSnapshot: () => void;
   onOpenAgentBridge: () => void;
   onOpenAgentDebugInspector: () => void;
+  onOpenPidTuner: () => void;
   onOpenDevTools: () => void;
   onOpenClaudeProjectSetup: () => void;
   onOpenSettings: () => void;
@@ -104,6 +105,7 @@ export function TopBar({
   onOpenDebugSnapshot,
   onOpenAgentBridge,
   onOpenAgentDebugInspector,
+  onOpenPidTuner,
   onOpenDevTools,
   onOpenClaudeProjectSetup,
   onOpenSettings,
@@ -119,8 +121,10 @@ export function TopBar({
           <img className="app-title-icon" src="/icon.png" alt="" draggable={false} />
           <span className="octo-pet-bubble">ready</span>
         </span>
-        <span className="brand-title">OctoLink</span>
-        <span className="brand-subtitle">Embedded Debugging Bridge</span>
+        <span className="brand-copy">
+          <span className="brand-title">OctoLink</span>
+          <span className="brand-subtitle">Embedded Debug Bridge</span>
+        </span>
       </div>
 
       <nav className="menu-bar">
@@ -196,6 +200,7 @@ export function TopBar({
               <button className="menu-dropdown-item" onClick={() => { onOpenDebugSnapshot(); onSetActiveMenu(null); }}>{t.debugSnapshot}</button>
               <button className="menu-dropdown-item" onClick={() => { onOpenAgentBridge(); onSetActiveMenu(null); }}>{t.agentBridge}</button>
               <button className="menu-dropdown-item" onClick={() => { onOpenAgentDebugInspector(); onSetActiveMenu(null); }}>{t.agentDebugInspector || "Agent Debug Inspector"}</button>
+              <button className="menu-dropdown-item" onClick={() => { onOpenPidTuner(); onSetActiveMenu(null); }}>{t.pidAgentTuner || "PID Agent Tuner"}</button>
               <button className="menu-dropdown-item" onClick={() => { onOpenClaudeProjectSetup(); onSetActiveMenu(null); }}>{t.claudeProjectSetup||"Claude Project Setup"}</button>
               <button className="menu-dropdown-item" onClick={() => { onOpenDevTools(); onSetActiveMenu(null); }}>{t.toggleDevTools}</button>
               <div className="menu-dropdown-divider" />
@@ -220,12 +225,6 @@ export function TopBar({
       </div>
 
       <div className="top-status">
-        <span><span className={ocdOk ? "badge badge-ok" : ocdStatus.running ? "badge badge-stale" : "badge badge-neutral"}>
-          {t.openocd}: {ocdOk ? "Ready" : ocdStatus.running ? "Starting" : "Stopped"}
-        </span></span>
-        <span><span className={gdbOk ? "badge badge-ok" : gdbStatus.running ? "badge badge-stale" : "badge badge-neutral"}>
-          {t.gdb}: {gdbOk ? "Connected" : gdbStatus.running ? "Running" : "Stopped"}
-        </span></span>
         <span><span className={ocdOk ? "debug-status-chip ready" : ocdStatus.running ? "debug-status-chip warning" : "debug-status-chip stopped"}>{t.openocd}: {ocdOk ? "Ready" : ocdStatus.running ? "Starting" : "Stopped"}</span></span>
         <span><span className={gdbOk ? "debug-status-chip ready" : gdbStatus.running ? "debug-status-chip warning" : "debug-status-chip stopped"}>{t.gdb}: {gdbOk ? "Connected" : gdbStatus.running ? "Running" : "Stopped"}</span></span>
         <span><span className={gdbStatus.target_state === "running" ? "debug-status-chip ready" : "debug-status-chip stopped"}>{t.target}: {gdbStatus.target_state === "running" ? t.running : t.stopped}</span></span>

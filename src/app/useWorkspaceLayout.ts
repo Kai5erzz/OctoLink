@@ -2,11 +2,21 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { DEFAULT_WORKSPACE_LAYOUT, LAYOUT_PRESETS } from "./workspaceUtils";
 import type { WorkspaceLayout, LayoutPreset } from "./workspaceUtils";
 
+function normalizeWorkspaceLayout(layout: WorkspaceLayout): WorkspaceLayout {
+  return {
+    leftWidth: Math.max(240, Math.min(460, Math.round(layout.leftWidth))),
+    rightWidth: Math.max(360, Math.min(560, Math.round(layout.rightWidth))),
+    consoleHeight: Math.max(80, Math.min(360, Math.round(layout.consoleHeight))),
+  };
+}
+
 export function useWorkspaceLayout() {
   const [workspaceLayout, setWorkspaceLayout] = useState<WorkspaceLayout>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem("octolink.workspaceLayout") || "");
-      if (saved && typeof saved.leftWidth === "number" && typeof saved.rightWidth === "number" && typeof saved.consoleHeight === "number") return saved;
+      if (saved && typeof saved.leftWidth === "number" && typeof saved.rightWidth === "number" && typeof saved.consoleHeight === "number") {
+        return normalizeWorkspaceLayout(saved);
+      }
     } catch {}
     return DEFAULT_WORKSPACE_LAYOUT;
   });
@@ -16,12 +26,13 @@ export function useWorkspaceLayout() {
     localStorage.setItem("octolink.workspaceLayout", JSON.stringify(workspaceLayout));
   }, [workspaceLayout]);
   function resetWorkspaceLayout() {
-    setWorkspaceLayout(DEFAULT_WORKSPACE_LAYOUT);
-    wsLayoutRef.current = DEFAULT_WORKSPACE_LAYOUT;
+    const layout = normalizeWorkspaceLayout(DEFAULT_WORKSPACE_LAYOUT);
+    setWorkspaceLayout(layout);
+    wsLayoutRef.current = layout;
   }
 
   function applyLayoutPreset(preset: LayoutPreset) {
-    const layout = LAYOUT_PRESETS[preset];
+    const layout = LAYOUT_PRESETS[preset] ? normalizeWorkspaceLayout(LAYOUT_PRESETS[preset]) : null;
     if (layout) {
       setWorkspaceLayout(layout);
       wsLayoutRef.current = layout;
@@ -44,7 +55,7 @@ export function useWorkspaceLayout() {
       if (target === "left") {
         next.leftWidth = Math.max(240, Math.min(460, Math.round(startLayout.leftWidth + dx)));
       } else if (target === "right") {
-        next.rightWidth = Math.max(260, Math.min(520, Math.round(startLayout.rightWidth - dx)));
+        next.rightWidth = Math.max(340, Math.min(560, Math.round(startLayout.rightWidth - dx)));
       } else if (target === "console") {
         next.consoleHeight = Math.max(80, Math.min(360, Math.round(startLayout.consoleHeight - dy)));
       }

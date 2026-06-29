@@ -234,9 +234,9 @@
 /* ── Watch Sidebar (Right Rail) ───────────────────────────────────────────── */
 
 .watch-sidebar-panel {
-  background: var(--surface);
+  background: var(--surface-2);
   border: 1px solid var(--border);
-  border-radius: 14px;
+  border-radius: 0;
   box-shadow: var(--shadow);
   display: flex;
   flex-direction: column;
@@ -249,14 +249,14 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 12px 16px;
+  padding: 10px 12px;
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
 }
 
 .watch-sidebar-panel .panel-header h2 {
   margin: 0;
-  font-size: 0.92em;
+  font-size: 12px;
   font-weight: 600;
   color: var(--text);
 }
@@ -271,7 +271,7 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 8px 12px;
+  padding: 7px 10px;
   cursor: pointer;
   border-bottom: 1px solid var(--border);
   transition: background 0.12s ease, padding-left 0.15s ease;
@@ -380,7 +380,7 @@
 }
 
 .watch-sidebar-expr {
-  font-family: "Cascadia Code", "Fira Code", "Consolas", monospace;
+  font-family: "IBM Plex Mono", "Cascadia Code", "Fira Code", "Consolas", monospace;
   font-size: 0.82em;
   font-weight: 600;
   color: var(--text);
@@ -405,7 +405,7 @@
 }
 
 .watch-sidebar-value {
-  font-family: "Cascadia Code", "Fira Code", "Consolas", monospace;
+  font-family: "IBM Plex Mono", "Cascadia Code", "Fira Code", "Consolas", monospace;
   font-size: 0.82em;
   font-weight: 600;
   color: var(--success);
@@ -464,7 +464,7 @@
 /* ── Watch Sidebar Toolbar ──────────────────────────────────────────────── */
 
 .watch-sidebar-toolbar {
-  padding: 8px 12px;
+  padding: 8px 10px;
   border-bottom: 1px solid var(--border);
   display: flex;
   flex-direction: column;
@@ -711,17 +711,48 @@
 .watch-usage-badge { display: inline-flex; align-items: center; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--accent-bg); color: var(--accent); font-size: 0.65em; font-weight: 600; cursor: pointer; margin-left: 4px; }
 
 /* ── Watch Quick Controls ───────────────────────────────────────────── */
-.watch-quickbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 14px; border-bottom: 1px solid var(--border); background: var(--surface-2); backdrop-filter: blur(8px); animation: quickbar-in 150ms ease-out; }
+.watch-quickbar {
+  flex: none;
+  min-height: 50px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+  backdrop-filter: none;
+  animation: quickbar-in 150ms ease-out;
+}
 
 @keyframes quickbar-in {
   from { opacity: 0; transform: translateY(-4px); }
   to { opacity: 1; transform: translateY(0); }
 }
-.watch-quickbar-left { display: flex; align-items: center; gap: 8px; min-width: 180px; }
-.watch-quickbar-title { font-weight: 700; font-size: 13px; color: var(--text); }
-.watch-status-pill { font-size: 11px; border-radius: 999px; padding: 3px 8px; border: 1px solid var(--border); color: var(--muted); transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease; }
-.watch-status-pill.running { background: #dcfce7; color: #15803d; border-color: #bbf7d0; }
-.watch-status-pill.stopped { background: var(--surface-2); }
+.watch-quickbar-left { display: flex; align-items: center; gap: 9px; min-width: 180px; }
+.watch-quickbar-title { font-family: "Spectral", Georgia, serif; font-weight: 600; font-size: 15px; color: var(--text); }
+.watch-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 10px;
+  border-radius: 999px;
+  padding: 3px 8px;
+  border: none;
+  color: var(--muted);
+  background: var(--surface-2);
+  transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+}
+.watch-status-pill::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.watch-status-pill.running { background: var(--success-bg); color: var(--success); }
+.watch-status-pill.stopped { background: var(--danger-bg); color: var(--danger); }
 .watch-quickbar-error {
   max-width: 280px;
   overflow: hidden;
@@ -730,11 +761,240 @@
   color: #b91c1c;
   font-size: 11px;
 }
-.watch-quickbar-stat { font-size: 11px; color: var(--muted); }
+.watch-quickbar-stat { font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; color: var(--muted); }
 .watch-quickbar-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
-.watch-quick-add-input { width: 220px; height: 32px; border: 1px solid var(--border); border-radius: 8px; padding: 0 10px; background: var(--surface); color: var(--text); }
-.watch-quick-type-select { height: 32px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); }
+.watch-quick-add-input { width: 240px; height: 32px; border: 1px solid var(--border); border-radius: 8px; padding: 0 12px; background: var(--surface-2); color: var(--text); }
+.watch-quick-type-select,
+.watch-quick-mode-select { height: 32px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); color: var(--text); }
+.watch-quick-mode-select { width: 92px; }
 .watch-quickbar button { height: 32px; border-radius: 8px; padding: 0 10px; font-size: 12px; }
-.watch-quick-interval { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }
+.watch-quick-interval { display: flex; align-items: center; gap: 7px; font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; color: var(--muted); }
 .watch-quick-interval input { width: 72px; height: 32px; }
 @media (max-width: 1100px) { .watch-quickbar { align-items: stretch; flex-direction: column; } .watch-quickbar-actions { justify-content: flex-start; } .watch-quick-add-input { width: 100%; min-width: 180px; } }
+
+.right-rail .watch-sidebar-panel {
+  flex: none;
+  min-height: auto;
+  max-height: 380px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  box-shadow: none;
+  overflow: hidden;
+}
+
+.right-rail .watch-sidebar-toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 86px;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  margin-bottom: 8px;
+}
+
+.right-rail .watch-filter-input,
+.right-rail .watch-group-select {
+  width: 100%;
+  height: 34px;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  padding: 0 10px;
+}
+
+.right-rail .watch-bulk-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.right-rail .watch-bulk-actions button {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text-soft);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.right-rail .watch-sidebar-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 250px;
+  overflow-y: auto;
+  min-height: 0;
+  padding: 1px 4px 1px 1px;
+}
+
+.watch-compact-item {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  padding: 10px 11px;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.watch-compact-item.active,
+.watch-compact-item:hover {
+  border-color: var(--accent-soft);
+  box-shadow: none;
+  background: var(--surface-2);
+}
+
+.watch-compact-main,
+.watch-compact-value-row,
+.watch-compact-actions,
+.watch-compact-write {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.watch-compact-main {
+  gap: 8px;
+}
+
+.watch-compact-main input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+  flex: none;
+}
+
+.watch-compact-status {
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--muted);
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 9.5px;
+  line-height: 19px;
+  text-transform: uppercase;
+  flex: none;
+}
+
+.watch-compact-status.ok { background: var(--success-bg); color: var(--success); }
+.watch-compact-status.stale { background: var(--warning-bg); color: var(--warning); }
+.watch-compact-status.error { background: var(--danger-bg); color: var(--danger); }
+
+.watch-compact-value-row {
+  justify-content: space-between;
+  gap: 9px;
+  margin-top: 6px;
+}
+
+.right-rail .watch-sidebar-value {
+  max-width: 132px;
+  color: var(--accent);
+  font-size: 12px;
+  text-align: left;
+}
+
+.right-rail .watch-sidebar-meta {
+  color: var(--muted);
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.watch-compact-write {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 72px;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.watch-compact-write input {
+  height: 32px;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12px;
+  padding: 0 10px;
+}
+
+.watch-compact-write button,
+.watch-compact-actions button {
+  height: 30px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 0 8px;
+}
+
+.watch-compact-write button:disabled {
+  opacity: 0.55;
+}
+
+.watch-compact-actions {
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.watch-compact-actions button {
+  flex: 1;
+  background: var(--surface-2);
+  color: var(--text-soft);
+  padding: 0 6px;
+}
+
+.watch-compact-actions button:hover {
+  border-color: var(--accent-soft);
+  color: var(--accent);
+}
+
+.watch-compact-actions .watch-usage-badge {
+  margin-left: 0;
+  min-width: 72px;
+  flex: none;
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+.right-rail .watch-group {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+}
+
+.right-rail .watch-group-header {
+  min-height: 30px;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 10.5px;
+}
+
+.right-rail .watch-group-actions {
+  gap: 4px;
+}
+
+.right-rail .watch-group-action-button {
+  height: 22px;
+  min-width: 38px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 10px;
+}

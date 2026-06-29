@@ -14,6 +14,8 @@ export interface VariablesTabPanelProps {
   onAddWatchFromTemplate: (expression: string, valueType: WatchVariable["value_type"]) => void;
 }
 
+const TEMPLATES = ["uwTick", "ins_data.yaw", "ins_data.roll", "ins_data.pitch"];
+
 export function VariablesTabPanel({
   t,
   recentAddedExpressions,
@@ -24,22 +26,40 @@ export function VariablesTabPanel({
   onAddWatchFromTemplate,
 }: VariablesTabPanelProps) {
   return (
-    <div className="panel variables-panel-compact">
-      <div className="variables-panel-section">
-        <div className="panel-row">
-          <button className="btn-sm btn-accent" style={{ flex: 1 }} onClick={onOpenVariablePicker}>
-            {t.variablePicker}
-          </button>
-        </div>
-        <div className="panel-row">
-          <button className="btn-sm btn-secondary" style={{ flex: 1 }} onClick={onOpenSymbolBrowser}>
-            {t.symbolBrowser}
-          </button>
-        </div>
+    <div className="side-panel-stack variables-side-panel">
+      <div className="side-action-row">
+        <button className="btn-accent" onClick={onOpenVariablePicker}>{t.variablePicker}</button>
+        <button className="btn-secondary" onClick={onOpenSymbolBrowser}>{t.symbolBrowser}</button>
       </div>
+
+      <section className="side-section-flat">
+        <div className="side-section-rule"><span>// {t.quickTemplates}</span></div>
+        <div className="template-chips">
+          {TEMPLATES.map((tpl) => {
+            const vt = (tpl.includes("yaw") || tpl.includes("roll") || tpl.includes("pitch") ? "float" : "u32") as WatchVariable["value_type"];
+            return (
+              <span
+                key={tpl}
+                className="template-chip expression-draggable"
+                draggable
+                onDragStart={(ev) => {
+                  const p = onMakeDragPayload({ expression: tpl, valueType: vt, source: "quickTemplate", label: tpl });
+                  ev.dataTransfer.setData("application/octolink-expression", p);
+                  ev.dataTransfer.setData("text/plain", tpl);
+                  ev.dataTransfer.effectAllowed = "copy";
+                }}
+                onClick={() => onAddWatchFromTemplate(tpl, vt)}
+              >
+                <span>+</span>{tpl}
+              </span>
+            );
+          })}
+        </div>
+      </section>
+
       {recentAddedExpressions.length > 0 && (
-        <div className="variables-panel-section">
-          <span className="variables-section-label">{t.recentAdded}</span>
+        <section className="side-section-flat">
+          <div className="side-section-rule"><span>// {t.recentAdded}</span></div>
           <div className="template-chips">
             {recentAddedExpressions.slice(0, 8).map((e) => (
               <span
@@ -58,32 +78,8 @@ export function VariablesTabPanel({
               </span>
             ))}
           </div>
-        </div>
+        </section>
       )}
-      <div className="variables-panel-section">
-        <span className="variables-section-label">{t.quickTemplates}</span>
-        <div className="template-chips">
-          {["uwTick", "ins_data.yaw", "ins_data.roll", "ins_data.pitch"].map((tpl) => {
-            const vt = (tpl.includes("yaw") || tpl.includes("roll") || tpl.includes("pitch") ? "float" : "u32") as WatchVariable["value_type"];
-            return (
-              <span
-                key={tpl}
-                className="template-chip expression-draggable"
-                draggable
-                onDragStart={(ev) => {
-                  const p = onMakeDragPayload({ expression: tpl, valueType: vt, source: "quickTemplate", label: tpl });
-                  ev.dataTransfer.setData("application/octolink-expression", p);
-                  ev.dataTransfer.setData("text/plain", tpl);
-                  ev.dataTransfer.effectAllowed = "copy";
-                }}
-                onClick={() => onAddWatchFromTemplate(tpl, vt)}
-              >
-                {tpl}
-              </span>
-            );
-          })}
-        </div>
-      </div>
     </div>
   );
 }

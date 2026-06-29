@@ -5,9 +5,11 @@ import App from "./App";
 import { AppErrorBoundary } from "./app/AppErrorBoundary";
 import { InspectorApp } from "./inspector/InspectorApp";
 import { OctoPetApp } from "./pet/OctoPetApp";
+import { PidTunerWindowApp } from "./pid/PidTunerWindowApp";
 import "./App.css";
 import "./inspector/inspector.css";
 import "./pet/octopet.css";
+import "./pid/pidTunerWindow.css";
 
 function detectInspectorWindow() {
   if (new URLSearchParams(window.location.search).get("window") === "inspector") return true;
@@ -27,8 +29,18 @@ function detectPetWindow() {
   }
 }
 
+function detectPidTunerWindow() {
+  if (new URLSearchParams(window.location.search).get("window") === "pid-tuner") return true;
+  try {
+    return getCurrentWindow().label === "pid-tuner";
+  } catch {
+    return false;
+  }
+}
+
 const isInspectorWindow = detectInspectorWindow();
 const isPetWindow = detectPetWindow();
+const isPidTunerWindow = detectPidTunerWindow();
 
 if (isPetWindow) {
   document.documentElement.classList.add("octopet-document");
@@ -38,7 +50,7 @@ if (isPetWindow) {
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <AppErrorBoundary>
-      {isPetWindow ? <OctoPetApp /> : isInspectorWindow ? <InspectorApp /> : <App />}
+      {isPetWindow ? <OctoPetApp /> : isPidTunerWindow ? <PidTunerWindowApp /> : isInspectorWindow ? <InspectorApp /> : <App />}
     </AppErrorBoundary>
   </React.StrictMode>,
 );

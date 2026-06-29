@@ -275,8 +275,11 @@ export function useSerialHandlers(deps: {
     const patches = buildStreamHistoryPatches(key, value, raw, now);
     for (const p of patches) {
       if (!streamHistoryRef.current[p.key]) streamHistoryRef.current[p.key] = [];
-      streamHistoryRef.current[p.key].push(p.point);
-      if (streamHistoryRef.current[p.key].length > maxStreamHistory) streamHistoryRef.current[p.key] = streamHistoryRef.current[p.key].slice(-maxStreamHistory);
+      const history = streamHistoryRef.current[p.key];
+      history.push(p.point);
+      if (history.length > maxStreamHistory) {
+        history.splice(0, history.length - maxStreamHistory);
+      }
       enqueueStreamTelemetry(p.key, telemetryName, p.point);
     }
     if (!streamHzTimestampsRef.current[key]) streamHzTimestampsRef.current[key] = [];

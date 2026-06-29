@@ -147,14 +147,14 @@ export interface WorkspaceLayout {
   consoleHeight: number;
 }
 
-export const DEFAULT_WORKSPACE_LAYOUT: WorkspaceLayout = { leftWidth: 300, rightWidth: 320, consoleHeight: 180 };
+export const DEFAULT_WORKSPACE_LAYOUT: WorkspaceLayout = { leftWidth: 316, rightWidth: 380, consoleHeight: 180 };
 
 export const LAYOUT_PRESETS: Record<string, WorkspaceLayout> = {
-  balanced: { leftWidth: 300, rightWidth: 320, consoleHeight: 180 },
-  plot_focus: { leftWidth: 260, rightWidth: 280, consoleHeight: 90 },
-  watch_focus: { leftWidth: 260, rightWidth: 430, consoleHeight: 140 },
-  console_focus: { leftWidth: 300, rightWidth: 300, consoleHeight: 320 },
-  variable_work: { leftWidth: 360, rightWidth: 380, consoleHeight: 120 },
+  balanced: { leftWidth: 316, rightWidth: 380, consoleHeight: 180 },
+  plot_focus: { leftWidth: 260, rightWidth: 340, consoleHeight: 90 },
+  watch_focus: { leftWidth: 260, rightWidth: 460, consoleHeight: 140 },
+  console_focus: { leftWidth: 316, rightWidth: 360, consoleHeight: 320 },
+  variable_work: { leftWidth: 360, rightWidth: 420, consoleHeight: 120 },
 };
 
 export type LayoutPreset = keyof typeof LAYOUT_PRESETS;

@@ -22,7 +22,9 @@ export function InspectorTitleBar({
   return (
     <header className="inspector-titlebar" data-tauri-drag-region>
       <div className="inspector-titlebar-brand" data-tauri-drag-region>
-        <img className="inspector-titlebar-icon" src="/icon.png" alt="" draggable={false} />
+        <span className="inspector-titlebar-icon" aria-hidden="true">
+          <span className="inspector-titlebar-icon-core" />
+        </span>
         <span className="inspector-titlebar-title">{t.title}</span>
       </div>
 
@@ -41,11 +43,11 @@ export function InspectorTitleBar({
           onClick={() => onThemeChange(theme === "dark" ? "light" : "dark")}
           title={theme === "dark" ? "Light theme" : "Dark theme"}
         >
-          {theme === "dark" ? (lang === "zh" ? "浅" : "L") : (lang === "zh" ? "深" : "D")}
+          {theme === "dark" ? "L" : "D"}
         </button>
         <button className="inspector-win-btn" onClick={onMinimize} title="Minimize">-</button>
-        <button className="inspector-win-btn" onClick={onMaximize} title="Maximize">□</button>
-        <button className="inspector-win-btn inspector-win-close" onClick={onClose} title="Close">×</button>
+        <button className="inspector-win-btn" onClick={onMaximize} title="Maximize">[]</button>
+        <button className="inspector-win-btn inspector-win-close" onClick={onClose} title="Close">x</button>
       </div>
     </header>
   );

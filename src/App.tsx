@@ -80,7 +80,7 @@ import type {
   DashboardWidgetType,
   WidgetBinding,
 } from "./types/dashboard";
-import { writeGdbVariable, openAgentDebugInspector } from "./app/tauriApi";
+import { writeGdbVariable, openAgentDebugInspector, openPidTunerWindow, safeListen } from "./app/tauriApi";
 // ── Extracted components ────────────────────────────────────────────────────
 
 import { setBindingResolver } from "./components/dashboard/widgets";
@@ -268,8 +268,12 @@ function App() {
 
   // ── Workspace state (workspaceDirty kept here to avoid circular dep with useSerialHandlers) ──
   const [workspaceDirty, setWorkspaceDirty] = useState(false);
+  const [pidWatchAutoStartSignal, setPidWatchAutoStartSignal] = useState(0);
 
   const watchVarsRef=useRef(watchVars);useEffect(()=>{watchVarsRef.current=watchVars;},[watchVars]);
+  const watchRunningRef = useRef(watchRunning);useEffect(()=>{watchRunningRef.current=watchRunning;},[watchRunning]);
+  const gdbStatusRef = useRef(gdbStatus);useEffect(()=>{gdbStatusRef.current=gdbStatus;},[gdbStatus]);
+  const startWatchPollingRef = useRef<() => void>(() => {});
 
   // ── Left Tab Rail (extracted to src/app/useLogUiState.ts) ─────────────
   const {
@@ -384,6 +388,7 @@ function App() {
     agentLastWriteMs, setAgentLastWriteMs,
     agentBridgeError, setAgentBridgeError,
     autoOpenInspector, setAutoOpenInspector,
+    agentApiSettings, updateAgentApiSettings,
   } = useAgentBridge();
 
   // ── MCP Debug Log (shared across console, side panel, modal) ─────────────
@@ -723,7 +728,52 @@ function App() {
     refreshGdbStatus: () => refreshGdbStatusRef.current(),
   });
   stopWatchPollingRef.current = stopWatchPolling;
+  startWatchPollingRef.current = startWatchPolling;
   addWatchExpressionRef.current = addWatchExpression;
+
+  useEffect(() => {
+    let disposed = false;
+    let cleanup: (() => void) | undefined;
+    void safeListen<{
+      expressions?: Array<{ expression?: string; valueType?: WatchVariable["value_type"] }>;
+      reason?: string;
+    }>("octolink-pid-watch-subscribe", (event) => {
+      const expressions = event.payload?.expressions ?? [];
+      const existing = new Set(watchVarsRef.current.map((item) => item.expression));
+      const added: string[] = [];
+      for (const item of expressions) {
+        const expression = item.expression?.trim();
+        if (!expression || expression.startsWith("stream:") || existing.has(expression)) continue;
+        existing.add(expression);
+        added.push(expression);
+        addWatchExpressionRef.current(expression, item.valueType, { plotVisible: true });
+      }
+      if (added.length > 0) {
+        setProfileMessage({
+          type: "success",
+          text: language === "zh"
+            ? `PID 已自动加入 ${added.length} 个 Watch 变量`
+            : `PID added ${added.length} watch variable${added.length === 1 ? "" : "s"}`,
+        });
+        if (gdbStatusRef.current.connected_to_target && !watchRunningRef.current) {
+          setPidWatchAutoStartSignal((value) => value + 1);
+        }
+      }
+    }).then((unlisten) => {
+      if (disposed) unlisten();
+      else cleanup = unlisten;
+    });
+    return () => {
+      disposed = true;
+      cleanup?.();
+    };
+  }, [language, setProfileMessage]);
+
+  useEffect(() => {
+    if (pidWatchAutoStartSignal <= 0) return;
+    if (!gdbStatus.connected_to_target || watchRunning || watchVars.length === 0) return;
+    startWatchPollingRef.current();
+  }, [pidWatchAutoStartSignal, gdbStatus.connected_to_target, watchRunning, watchVars.length]);
 
   async function writeDashboardVariable(binding: WidgetBinding, value: string) {
     const expression = binding.expression.trim();
@@ -1001,6 +1051,7 @@ function App() {
         onOpenDebugSnapshot={() => setDebugSnapshotOpen(true)}
         onOpenAgentBridge={() => setAgentBridgeOpen(true)}
         onOpenAgentDebugInspector={() => { void openAgentDebugInspector(); }}
+        onOpenPidTuner={() => { void openPidTunerWindow(); }}
         onOpenDevTools={() => setDevToolsOpen(true)}
         onOpenClaudeProjectSetup={() => setClaudeProjectSetupOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
@@ -1025,13 +1076,16 @@ function App() {
         watchVars={watchVars}
         watchInput={watchInput}
         valueType={valueType}
+        watchMode={watchMode}
         watchInterval={watchInterval}
         watchError={watchError}
         lastPollStatus={lastPollStatus}
         lastPollElapsed={lastPollElapsed}
         onWatchInputChange={setWatchInput}
         onValueTypeChange={setValueType}
+        onWatchModeChange={setWatchMode}
         onWatchIntervalChange={setWatchInterval}
+        onBrowseSymbols={() => { setSymbolBrowserOpen(true); if (symbols.length === 0) loadElfSymbols(); }}
         onAddWatch={addWatch}
         onStartWatch={startWatchPolling}
         onStopWatch={stopWatchPolling}
@@ -1044,7 +1098,7 @@ function App() {
         </div>
       )}
 
-      <div className="workbench" style={{ gridTemplateColumns: `56px ${workspaceLayout.leftWidth}px 6px minmax(0, 1fr) 6px ${workspaceLayout.rightWidth}px` }}>
+      <div className="workbench" style={{ gridTemplateColumns: `52px ${workspaceLayout.leftWidth}px 0 minmax(0, 1fr) 0 ${workspaceLayout.rightWidth}px` }}>
 
         {/* ════════════ LEFT TAB RAIL ════════════ */}
         <LeftTabRail activeLeftTab={activeLeftTab} onTabChange={setActiveLeftTab} language={language} />
@@ -1220,7 +1274,7 @@ function App() {
         <div className="workspace-resizer vertical" onPointerDown={handleWsResizerDown("left")} />
 
         {/* ═══════════════════ CENTER STAGE ═══════════════════ */}
-        <main className="center-stage" style={{ gridTemplateRows: `minmax(0, 1fr) 6px ${showLogs ? Math.max(120, workspaceLayout.consoleHeight) : 38}px` }}>
+        <main className="center-stage" style={{ gridTemplateRows: `minmax(0, 1fr) 0 ${showLogs ? Math.max(120, workspaceLayout.consoleHeight) : 38}px` }}>
 
           {dashboardMode === "dashboard" ? (<>
             <DashboardCanvasPanel
@@ -1575,6 +1629,8 @@ function App() {
         ocdCfgFile={ocdCfgFile}
         ocdExtraCommands={ocdExtraCommands}
         disableTelnetTcl={disableTelnetTcl}
+        agentApiSettings={agentApiSettings}
+        onAgentApiSettingsChange={updateAgentApiSettings}
         setSettingsOpen={setSettingsOpen}
         setSettingsTab={setSettingsTab}
         setLanguage={setLanguage}

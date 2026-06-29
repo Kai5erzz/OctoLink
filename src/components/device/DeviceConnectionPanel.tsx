@@ -94,67 +94,56 @@ export function DeviceConnectionPanel({
 }: DeviceConnectionPanelProps) {
   const [showManualControls, setShowManualControls] = useState(false);
 
+  const ocdText = ocdStatus.running ? (ocdStatus.gdb_server_ready ? t.ready : t.starting) : t.stopped;
+  const gdbText = gdbStatus.running ? (gdbStatus.connected_to_target ? t.connected : t.running) : t.stopped;
+  const targetText = gdbStatus.target_state === "running" ? t.running : gdbStatus.target_state === "stopped" ? t.stopped : "-";
+
   return (
-    <div className="panel device-card">
-      <h3 className="panel-title">{t.connectToDevice}</h3>
-
-      {/* ELF File */}
-      <label className="panel-label"><span>{t.elfPath}</span></label>
-      <div className="path-input-row">
-        <input type="text" value={elfPath} onChange={(e) => onElfPathChange(e.target.value)} placeholder="path/to/file.elf" />
-        <button className="browse-button" onClick={() => onPickFile(onElfPathChange, [{ name: "ELF", extensions: ["elf", "axf", "out"] }])}>{t.browse}</button>
+    <div className="side-panel-stack device-side-panel">
+      <div className="device-status-grid">
+        <div className="side-mini-stat">
+          <span>OCD</span>
+          <strong className={ocdStatus.gdb_server_ready ? "ok" : ocdStatus.running ? "warn" : ""}>{ocdText}</strong>
+        </div>
+        <div className="side-mini-stat">
+          <span>GDB</span>
+          <strong className={gdbStatus.connected_to_target ? "ok" : gdbStatus.running ? "warn" : ""}>{gdbText}</strong>
+        </div>
+        <div className="side-mini-stat">
+          <span>{t.target}</span>
+          <strong className={gdbStatus.target_state === "running" ? "warn" : gdbStatus.target_state === "stopped" ? "ok" : ""}>{targetText}</strong>
+        </div>
       </div>
 
-      {/* OpenOCD CFG */}
-      <label className="panel-label"><span>{t.ocdCfgFile}</span></label>
-      {ocdMode === "custom" ? (
-        <div className="path-input-row">
-          <input type="text" value={ocdCfgFile} onChange={(e) => onOcdCfgFileChange(e.target.value)} placeholder="path/to/openocd.cfg" />
-          <button className="browse-button" onClick={() => onPickFile(onOcdCfgFileChange, [{ name: "OpenOCD Config", extensions: ["cfg"] }])}>{t.browse}</button>
-        </div>
-      ) : (
-        <div className="openocd-cfg-selectors">
-          <label className="panel-label"><span>{t.interfaceCfg}</span></label>
-          <select value={interfaceCfg} onChange={(e) => onInterfaceCfgChange(e.target.value)}>
-            {interfaceCfg && !openOcdCfgFiles.interfaces.includes(interfaceCfg) && <option value={interfaceCfg}>{interfaceCfg}</option>}
-            {openOcdCfgFiles.interfaces.map((cfg) => <option key={cfg} value={cfg}>{cfg}</option>)}
-          </select>
-          <label className="panel-label"><span>{t.targetCfg}</span></label>
-          <select value={targetCfg} onChange={(e) => onTargetCfgChange(e.target.value)}>
-            {targetCfg && !openOcdCfgFiles.targets.includes(targetCfg) && <option value={targetCfg}>{targetCfg}</option>}
-            {openOcdCfgFiles.targets.map((cfg) => <option key={cfg} value={cfg}>{cfg}</option>)}
-          </select>
-          <div className="split-summary">
-            <span className="mono" style={{ fontSize: "0.72em", color: "var(--muted)" }}>
-              {language === "zh" ? "速度" : "Speed"}: {adapterSpeed}
-            </span>
-            {openOcdCfgFiles.error && (
-              <span style={{ display: "block", marginTop: 3, fontSize: "0.68em", color: "var(--danger)" }}>{openOcdCfgFiles.error}</span>
-            )}
+      <section className="side-section-flat">
+        <div className="side-section-rule"><span>// {language === "zh" ? "连接" : "connection"}</span></div>
+
+        <label className="side-field">
+          <span>{t.elfPath}</span>
+          <div className="side-input-row">
+            <input type="text" value={elfPath} onChange={(e) => onElfPathChange(e.target.value)} placeholder="path/to/file.elf" />
+            <button className="side-inline-button" onClick={() => onPickFile(onElfPathChange, [{ name: "ELF", extensions: ["elf", "axf", "out"] }])}>{t.browse}</button>
           </div>
-        </div>
-      )}
+        </label>
 
-      {/* Device Profile */}
-      <label className="panel-label"><span>{t.deviceProfile}</span></label>
-      <select value={deviceProfile} onChange={(e) => onDeviceProfileSelect(e.target.value)}>
-        {Object.entries(deviceProfiles).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
-      </select>
+        {ocdMode === "custom" && (
+          <label className="side-field">
+            <span>{t.ocdCfgFile}</span>
+            <div className="side-input-row">
+              <input type="text" value={ocdCfgFile} onChange={(e) => onOcdCfgFileChange(e.target.value)} placeholder="path/to/openocd.cfg" />
+              <button className="side-inline-button" onClick={() => onPickFile(onOcdCfgFileChange, [{ name: "OpenOCD Config", extensions: ["cfg"] }])}>{t.browse}</button>
+            </div>
+          </label>
+        )}
 
-      {/* Status chips */}
-      <div className="status-chips">
-        <span className={ocdStatus.running ? (ocdStatus.gdb_server_ready ? "badge badge-ok" : "badge badge-stale") : "badge badge-neutral"}>
-          OCD: {ocdStatus.running ? (ocdStatus.gdb_server_ready ? t.ready : t.starting) : t.stopped}
-        </span>
-        <span className={gdbStatus.running ? (gdbStatus.connected_to_target ? "badge badge-ok" : "badge badge-stale") : "badge badge-neutral"}>
-          GDB: {gdbStatus.running ? (gdbStatus.connected_to_target ? t.connected : t.running) : t.stopped}
-        </span>
-        <span className={gdbStatus.target_state === "running" ? "badge badge-accent" : gdbStatus.target_state === "stopped" ? "badge badge-ok" : "badge badge-neutral"}>
-          {gdbStatus.target_state === "running" ? t.running : gdbStatus.target_state === "stopped" ? t.stopped : "—"}
-        </span>
-      </div>
+        <label className="side-field">
+          <span>{t.deviceProfile}</span>
+          <select value={deviceProfile} onChange={(e) => onDeviceProfileSelect(e.target.value)}>
+            {Object.entries(deviceProfiles).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+          </select>
+        </label>
+      </section>
 
-      {/* Connect / Disconnect */}
       <button
         className={isDeviceConnected ? "disconnect-device-button" : "connect-button"}
         disabled={connectLoading || disconnectLoading}
@@ -164,53 +153,69 @@ export function DeviceConnectionPanel({
       </button>
       {connectError && <p className="error">{connectError}</p>}
 
-      {/* Advanced: OpenOCD config + Manual Controls */}
-      <div className="panel-divider" />
-      <div className="collapsible-header" onClick={() => setShowManualControls(!showManualControls)}>
-        <span className="arrow">{showManualControls ? "▼" : "▶"}</span> {language === "zh" ? "高级配置与手动控制" : "Advanced Config & Manual Controls"}
-      </div>
-      {showManualControls && (<div className="manual-controls-section">
-        {ocdMode !== "custom" && (
-          <>
-            <label className="panel-label"><span>{t.interfaceCfg}</span></label>
-            <div className="path-input-row compact">
-              <input type="text" value={interfaceCfg} onChange={(e) => onInterfaceCfgChange(e.target.value)} className="path-preview" />
-              <button className="browse-button" onClick={() => onPickFile(onInterfaceCfgChange, [{ name: "OpenOCD Config", extensions: ["cfg"] }])}>{t.browse}</button>
+      <section className="side-collapse">
+        <button className="side-collapse-trigger" onClick={() => setShowManualControls((v) => !v)}>
+          <span>{language === "zh" ? "高级" : "Advanced"} · OpenOCD / GDB / {t.target}</span>
+          <span className={showManualControls ? "open" : ""}>v</span>
+        </button>
+        {showManualControls && (
+          <div className="side-collapse-body">
+            {ocdMode !== "custom" && (
+              <div className="side-advanced-grid">
+                <label className="side-field">
+                  <span>{t.interfaceCfg}</span>
+                  <select value={interfaceCfg} onChange={(e) => onInterfaceCfgChange(e.target.value)}>
+                    {interfaceCfg && !openOcdCfgFiles.interfaces.includes(interfaceCfg) && <option value={interfaceCfg}>{interfaceCfg}</option>}
+                    {openOcdCfgFiles.interfaces.map((cfg) => <option key={cfg} value={cfg}>{cfg}</option>)}
+                  </select>
+                </label>
+                <label className="side-field">
+                  <span>{t.targetCfg}</span>
+                  <select value={targetCfg} onChange={(e) => onTargetCfgChange(e.target.value)}>
+                    {targetCfg && !openOcdCfgFiles.targets.includes(targetCfg) && <option value={targetCfg}>{targetCfg}</option>}
+                    {openOcdCfgFiles.targets.map((cfg) => <option key={cfg} value={cfg}>{cfg}</option>)}
+                  </select>
+                </label>
+                <label className="side-field">
+                  <span>{t.adapterSpeed}</span>
+                  <input type="text" value={adapterSpeed} onChange={(e) => onAdapterSpeedChange(e.target.value)} />
+                </label>
+              </div>
+            )}
+            {openOcdCfgFiles.error && <p className="error">{openOcdCfgFiles.error}</p>}
+
+            <div className="side-command-preview">{onPreviewCommand()}</div>
+
+            <div className="side-button-group">
+              <span>OPENOCD</span>
+              <div>
+                <button onClick={onStartOpenOcd} disabled={ocdLoading || ocdStatus.running}>{t.startOpenOcd}</button>
+                <button onClick={onStopOpenOcd} disabled={ocdLoading || !ocdStatus.running}>{t.stopOpenOcd}</button>
+                <button onClick={onKillAllOpenOcd}>{t.killAll}</button>
+              </div>
             </div>
-            <label className="panel-label"><span>{t.targetCfg}</span></label>
-            <div className="path-input-row compact">
-              <input type="text" value={targetCfg} onChange={(e) => onTargetCfgChange(e.target.value)} className="path-preview" />
-              <button className="browse-button" onClick={() => onPickFile(onTargetCfgChange, [{ name: "OpenOCD Config", extensions: ["cfg"] }])}>{t.browse}</button>
+            <div className="side-button-group">
+              <span>GDB</span>
+              <div>
+                <button onClick={onStartGdb} disabled={gdbLoading || gdbStatus.running}>{t.startGdb}</button>
+                <button onClick={onStopGdb} disabled={gdbLoading || !gdbStatus.running}>{t.stopGdb}</button>
+                <button onClick={onConnectToOpenOcd} disabled={!gdbStatus.running}>{t.connect}</button>
+              </div>
             </div>
-            <label className="panel-label"><span>{t.adapterSpeed}</span></label>
-            <div className="path-input-row compact">
-              <input type="text" value={adapterSpeed} onChange={(e) => onAdapterSpeedChange(e.target.value)} className="path-preview" />
+            <div className="side-button-group">
+              <span>{t.target}</span>
+              <div className="side-target-grid">
+                <button onClick={onContinueTarget} disabled={!gdbStatus.running}>{t.continue_}</button>
+                <button onClick={onInterruptTarget} disabled={!gdbStatus.running}>{t.interrupt}</button>
+                <button onClick={onResetHaltTarget} disabled={!gdbStatus.running}>{t.resetHalt}</button>
+                <button onClick={onResetRunTarget} disabled={!gdbStatus.running}>{t.resetRun}</button>
+              </div>
             </div>
-          </>
+            {ocdError && <p className="error">{ocdError}</p>}
+            {gdbError && <p className="error">{gdbError}</p>}
+          </div>
         )}
-        <div className="preview-box">{onPreviewCommand()}</div>
-        <span className="manual-controls-group-label">OpenOCD</span>
-        <div className="button-row">
-          <button onClick={onStartOpenOcd} disabled={ocdLoading || ocdStatus.running} className="btn-sm">{t.startOpenOcd}</button>
-          <button onClick={onStopOpenOcd} disabled={ocdLoading || !ocdStatus.running} className="btn-sm btn-secondary">{t.stopOpenOcd}</button>
-          <button onClick={onKillAllOpenOcd} className="btn-sm btn-danger">{t.killAll}</button>
-        </div>
-        <span className="manual-controls-group-label">GDB</span>
-        <div className="button-row">
-          <button onClick={onStartGdb} disabled={gdbLoading || gdbStatus.running} className="btn-sm">{t.startGdb}</button>
-          <button onClick={onStopGdb} disabled={gdbLoading || !gdbStatus.running} className="btn-sm btn-secondary">{t.stopGdb}</button>
-          <button onClick={onConnectToOpenOcd} disabled={!gdbStatus.running} className="btn-sm btn-accent">{t.connect}</button>
-        </div>
-        <span className="manual-controls-group-label">{language === "zh" ? "目标控制" : "Target"}</span>
-        <div className="button-row">
-          <button onClick={onContinueTarget} disabled={!gdbStatus.running} className="btn-sm">{t.continue_}</button>
-          <button onClick={onInterruptTarget} disabled={!gdbStatus.running} className="btn-sm">{t.interrupt}</button>
-          <button onClick={onResetHaltTarget} disabled={!gdbStatus.running} className="btn-sm">{t.resetHalt}</button>
-          <button onClick={onResetRunTarget} disabled={!gdbStatus.running} className="btn-sm">{t.resetRun}</button>
-        </div>
-        {ocdError && <p className="error" style={{ fontSize: "0.75em" }}>{ocdError}</p>}
-        {gdbError && <p className="error" style={{ fontSize: "0.75em" }}>{gdbError}</p>}
-      </div>)}
+      </section>
     </div>
   );
 }

@@ -122,6 +122,38 @@ pub async fn open_agent_debug_inspector(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn open_pid_tuner_window(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("pid-tuner") {
+        win.show().map_err(|e| e.to_string())?;
+        win.set_focus().map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+
+    let app_for_window = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri::WebviewUrl;
+        use tauri::WebviewWindowBuilder;
+
+        WebviewWindowBuilder::new(
+            &app_for_window,
+            "pid-tuner",
+            WebviewUrl::App("index.html?window=pid-tuner".into()),
+        )
+        .title("OctoLink PID Agent Tuner")
+        .inner_size(1180.0, 760.0)
+        .min_inner_size(900.0, 560.0)
+        .decorations(false)
+        .visible(true)
+        .focused(true)
+        .build()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub async fn open_octo_pet(app: AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("octopet") {
         win.show().map_err(|e| e.to_string())?;

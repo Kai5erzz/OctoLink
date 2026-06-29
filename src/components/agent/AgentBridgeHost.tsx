@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import type { I18nDict } from "../../app/i18n";
 import type { AgentSnapshot } from "../../app/agentSnapshot";
 import { buildAgentPromptFromSnapshot } from "../../app/agentSnapshot";
@@ -44,16 +44,26 @@ export function AgentBridgeHost({
 }) {
   const [mcpStatus, setMcpStatus] = useState<McpServerStatus | null>(null);
   const [mcpPort, setMcpPort] = useState(48731);
+  const refreshInFlightRef = useRef(false);
+  const mcpPortRef = useRef(mcpPort);
+  mcpPortRef.current = mcpPort;
+  const { logOk, logErr, logInfo } = mcpLog;
 
-  const refreshMcpStatus = useCallback(async () => {
+  const refreshMcpStatus = useCallback(async (options?: { log?: boolean }) => {
+    if (refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
     try {
       const s = await getMcpStatus();
       setMcpStatus(s);
-      mcpLog.logOk("MCP status refreshed", `running=${s.running}, port=${s.port ?? mcpPort}`);
+      if (options?.log) {
+        logOk("MCP status refreshed", `running=${s.running}, port=${s.port ?? mcpPortRef.current}`);
+      }
     } catch (err) {
-      mcpLog.logErr("MCP status refresh failed", String(err));
+      if (options?.log) logErr("MCP status refresh failed", String(err));
+    } finally {
+      refreshInFlightRef.current = false;
     }
-  }, [mcpLog, mcpPort]);
+  }, [logOk, logErr]);
 
   // Poll MCP status every 5s while modal is open
   useEffect(() => {
@@ -64,35 +74,35 @@ export function AgentBridgeHost({
   }, [agentBridgeOpen, refreshMcpStatus]);
 
   const handleMcpStart = useCallback(async () => {
-    mcpLog.logInfo("MCP start", `port ${mcpPort}`);
+    logInfo("MCP start", `port ${mcpPort}`);
     try {
       const s = await startMcpServer(mcpPort);
       setMcpStatus(s);
-      mcpLog.logOk("MCP started", `port ${s.port ?? mcpPort}`);
+      logOk("MCP started", `port ${s.port ?? mcpPort}`);
       // MCP 启动成功后，根据设置自动打开 Inspector
       if (autoOpenInspector) {
         try {
           await openAgentDebugInspector();
-          mcpLog.logOk("Inspector opened", "auto-open on MCP start");
+          logOk("Inspector opened", "auto-open on MCP start");
         } catch (inspErr) {
-          mcpLog.logErr("Inspector auto-open failed", String(inspErr));
+          logErr("Inspector auto-open failed", String(inspErr));
         }
       }
     } catch (err) {
-      mcpLog.logErr("MCP start failed", String(err));
+      logErr("MCP start failed", String(err));
     }
-  }, [mcpPort, mcpLog, autoOpenInspector]);
+  }, [mcpPort, logInfo, logOk, logErr, autoOpenInspector]);
 
   const handleMcpStop = useCallback(async () => {
-    mcpLog.logInfo("MCP stop");
+    logInfo("MCP stop");
     try {
       const s = await stopMcpServer();
       setMcpStatus(s);
-      mcpLog.logOk("MCP stopped");
+      logOk("MCP stopped");
     } catch (err) {
-      mcpLog.logErr("MCP stop failed", String(err));
+      logErr("MCP stop failed", String(err));
     }
-  }, [mcpLog]);
+  }, [logInfo, logOk, logErr]);
 
   if (!agentBridgeOpen) return null;
 
@@ -127,7 +137,7 @@ export function AgentBridgeHost({
       onMcpPortChange={setMcpPort}
       onMcpStart={handleMcpStart}
       onMcpStop={handleMcpStop}
-      onMcpRefresh={refreshMcpStatus}
+      onMcpRefresh={() => refreshMcpStatus({ log: true })}
     />
   );
 }

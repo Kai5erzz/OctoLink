@@ -146,6 +146,107 @@
   max-width: 360px;
 }
 
+.settings-row-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+}
+
+.settings-row-stack label {
+  color: var(--muted);
+  font-size: 0.78em;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.settings-row-stack input {
+  max-width: 520px;
+}
+
+.settings-api-section {
+  max-width: 680px;
+}
+
+.settings-api-card {
+  display: grid;
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.settings-field-hint {
+  color: var(--muted);
+  font-size: 0.78em;
+  line-height: 1.45;
+}
+
+.settings-secret-control {
+  width: 100%;
+  max-width: 520px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: stretch;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.settings-secret-control input {
+  border: 0;
+  max-width: none;
+  background: transparent;
+  border-radius: 0;
+}
+
+.settings-secret-control input:focus {
+  outline: none;
+  box-shadow: none;
+}
+
+.settings-secret-control:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.settings-secret-control button {
+  border: 0;
+  border-left: 1px solid var(--border);
+  border-radius: 0;
+  padding: 0 14px;
+  background: var(--panel);
+  color: var(--text);
+  font-weight: 700;
+}
+
+.settings-api-endpoint-preview {
+  width: 100%;
+  max-width: 620px;
+  display: grid;
+  gap: 5px;
+  padding: 9px 10px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface) 80%, transparent);
+}
+
+.settings-api-endpoint-preview span {
+  color: var(--muted);
+  font-size: 0.76em;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.settings-api-endpoint-preview code {
+  color: var(--text);
+  font-size: 0.82em;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .settings-section textarea {
   width: 100%;
   max-width: 480px;

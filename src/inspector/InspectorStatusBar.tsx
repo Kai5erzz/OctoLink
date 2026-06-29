@@ -78,7 +78,7 @@ export function InspectorStatusBar({
           <option value={10000}>10s</option>
         </select>
       )}
-      <button className="btn-sm btn-secondary" onClick={onRefresh}>{t.refresh}</button>
+      <button className="btn-sm inspector-refresh-btn" onClick={onRefresh}>{t.refresh}</button>
 
       {lastRefreshMs && (
         <span className="inspector-last-refresh">

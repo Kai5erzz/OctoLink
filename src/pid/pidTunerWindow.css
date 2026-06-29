@@ -1,0 +1,1836 @@
+/* ── PID Tuner Window ─────────────────────────────────────────────────────
+   Visual language: aligned with Agent Debug Inspector
+   - 36px titlebar (var(--surface))
+   - 30px info banner
+   - 3 columns, gap: 0, 1px borders
+   - sides: var(--surface) slightly darker, center: var(--bg) lighter
+   - 6-8px corner radius, no big drop shadows
+   - Mono font for numbers, chip badges for status
+   ─────────────────────────────────────────────────────────────────────── */
+
+.pid-window-shell {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+/* ── Title Bar ─────────────────────────────────────────────────────────── */
+
+.pid-window-titlebar {
+  height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 6px 0 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+}
+
+.pid-window-titlebar:active {
+  cursor: grabbing;
+}
+
+.pid-window-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pid-window-brand-icon {
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  background: linear-gradient(135deg, var(--accent), var(--accent-hover));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.pid-window-brand-text {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pid-window-kicker {
+  color: var(--muted);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+}
+
+.pid-window-titlebar strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pid-window-controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+  cursor: default;
+}
+
+.pid-window-controls button {
+  width: 32px;
+  height: 26px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pid-window-controls button:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.pid-window-controls .close:hover {
+  background: var(--danger);
+  color: #fff;
+}
+
+/* ── Info Banner ───────────────────────────────────────────────────────── */
+
+.pid-window-info-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  background: linear-gradient(90deg, var(--surface) 0%, var(--surface-2) 100%);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.pid-window-info-banner-title {
+  font-weight: 600;
+  color: var(--accent);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.pid-window-info-banner-sep {
+  color: var(--muted);
+  opacity: 0.4;
+  flex-shrink: 0;
+}
+
+.pid-window-info-banner-desc {
+  color: var(--muted);
+  font-size: 11px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pid-window-info-banner-chip {
+  margin-left: auto;
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pid-window-info-banner-chip.ok {
+  background: var(--success-bg);
+  color: var(--success);
+}
+
+.pid-window-info-banner-chip.warn {
+  background: var(--warning-bg);
+  color: var(--warning);
+}
+
+.pid-window-info-banner-chip.error {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.pid-window-info-banner-chip.neutral {
+  background: var(--surface-2);
+  color: var(--muted);
+}
+
+/* ── Body (3-column, no gap, 1px borders) ─────────────────────────────── */
+
+.pid-window-main {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr) 320px;
+  gap: 0;
+  overflow: hidden;
+}
+
+.pid-window-sidebar,
+.pid-window-workspace,
+.pid-window-aside {
+  min-height: 0;
+  overflow: auto;
+}
+
+.pid-window-sidebar,
+.pid-window-aside {
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  flex-shrink: 0;
+}
+
+.pid-window-sidebar {
+  border-right: 1px solid var(--border);
+}
+
+.pid-window-aside {
+  border-left: 1px solid var(--border);
+}
+
+.pid-window-workspace {
+  background: var(--bg);
+}
+
+/* ── Sidebar: matches main window's SidePanelContent style ────────────── */
+
+.pid-window-sidebar {
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border);
+  background: var(--surface);
+  flex-shrink: 0;
+  min-height: 0;
+}
+
+.pid-window-side-header {
+  padding: 14px 16px 12px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.pid-window-side-title {
+  font-family: "Spectral", Georgia, "Times New Roman", serif;
+  font-weight: 600;
+  font-size: 16px;
+  line-height: 1.3;
+  color: var(--text);
+  display: block;
+}
+
+.pid-window-side-subtitle {
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: var(--muted);
+  display: block;
+}
+
+.pid-window-side-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 12px 12px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Each section becomes a rounded panel (matches main window's .panel) */
+.pid-window-side-panel {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  box-shadow: var(--shadow);
+  padding: 11px 13px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pid-window-side-panel-head {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  border-bottom: 1px solid var(--border);
+  padding: 0 0 7px;
+  margin: 0;
+}
+
+.pid-window-side-panel-head > strong {
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+  letter-spacing: 0;
+}
+
+.pid-window-side-panel-head > span {
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 9.5px;
+  line-height: 1.3;
+  color: var(--muted);
+  margin-top: 1px;
+  letter-spacing: 0.02em;
+}
+
+.pid-window-side-panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pid-window-side-label {
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.pid-window-side-hint {
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 10px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.pid-window-side-error {
+  font-size: 10px;
+  line-height: 1.4;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+.pid-window-side-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* Project panel: ELF path code + candidates */
+.pid-window-project code {
+  display: block;
+  max-height: 56px;
+  overflow: auto;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text-soft);
+  font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
+  font-size: 10px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.pid-window-project-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.pid-window-project-status.ready {
+  background: var(--success-bg);
+  color: var(--success);
+}
+
+.pid-window-project-status.loading {
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+.pid-window-project-status.error {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.pid-window-project-status.idle {
+  background: var(--bg);
+  color: var(--muted);
+}
+
+/* Runtime facts (GDB / Target / Vars / Streams) */
+.pid-window-facts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 6px;
+}
+
+.pid-window-facts-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 5px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  gap: 4px;
+  min-width: 0;
+  border: 1px solid transparent;
+  transition: border-color 0.12s, background 0.12s;
+}
+
+.pid-window-facts-row:hover {
+  background: var(--bg);
+  border-color: var(--border);
+}
+
+.pid-window-facts-label {
+  color: var(--muted);
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 10.5px;
+  flex-shrink: 0;
+}
+
+.pid-window-facts-value {
+  font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
+  font-size: 11px;
+  color: var(--text);
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.pid-window-facts-value.ok { color: var(--success); }
+.pid-window-facts-value.warn { color: var(--warning); }
+.pid-window-facts-value.error { color: var(--danger); }
+
+/* API panel */
+.pid-window-api-model {
+  display: block;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  line-height: 1.3;
+}
+
+.pid-window-api code {
+  display: block;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text-soft);
+  font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
+  font-size: 10px;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+  max-height: 48px;
+  overflow: auto;
+}
+
+/* Reference strategy */
+.pid-window-reference {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pid-window-reference-item {
+  padding: 6px 8px 6px 10px;
+  border-left: 2px solid var(--accent-soft);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-soft);
+  background: var(--bg);
+  border-radius: 0 4px 4px 0;
+}
+
+/* ── Aside (right) panels ──────────────────────────────────────────────── */
+
+.pid-window-aside-section {
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.pid-window-aside-section h3 {
+  margin: 0;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface-2) 50%, transparent);
+  flex-shrink: 0;
+}
+
+/* Activity log (chat) */
+.pid-window-log {
+  flex: 1;
+  min-height: 0;
+}
+
+.pid-agent-chat-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pid-agent-bubble {
+  display: grid;
+  gap: 4px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+}
+
+.pid-agent-bubble header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pid-agent-bubble header strong {
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.pid-agent-bubble header span {
+  color: var(--muted);
+  font-size: 10px;
+  font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
+}
+
+.pid-agent-bubble p {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.pid-agent-bubble small {
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.pid-agent-bubble.ok {
+  border-color: color-mix(in srgb, var(--success) 32%, var(--border));
+  background: color-mix(in srgb, var(--success-bg) 60%, var(--surface));
+}
+
+.pid-agent-bubble.error {
+  border-color: color-mix(in srgb, var(--danger) 34%, var(--border));
+  background: color-mix(in srgb, var(--danger-bg) 60%, var(--surface));
+}
+
+.pid-agent-bubble.user {
+  background: color-mix(in srgb, var(--accent-bg) 60%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 24%, var(--border));
+}
+
+.pid-agent-composer {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.pid-agent-composer small {
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.35;
+}
+
+.pid-agent-composer textarea {
+  width: 100%;
+  min-height: 56px;
+  resize: vertical;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.pid-agent-composer textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.pid-agent-composer button {
+  justify-self: stretch;
+}
+
+.pid-window-empty {
+  color: var(--muted);
+  font-size: 11px;
+  font-style: normal;
+  text-align: center;
+  padding: 20px 0;
+}
+
+/* Signal list */
+.pid-window-signal-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.pid-window-signal-list > span {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 2px 8px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--border);
+  align-items: center;
+}
+
+.pid-window-signal-list em {
+  color: var(--muted);
+  font-size: 9px;
+  font-style: normal;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.pid-window-signal-list strong {
+  min-width: 0;
+  color: var(--text);
+  font-size: 11px;
+  font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pid-window-signal-list code {
+  color: var(--accent);
+  font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
+  font-size: 10px;
+  text-align: right;
+}
+
+/* ── Workspace (middle) — wraps PidTuningAgentPanel ───────────────────── */
+
+.pid-agent-window-panel {
+  display: flex;
+  flex-direction: column;
+  padding: 14px;
+  gap: 12px;
+  min-height: 100%;
+  background: var(--bg);
+}
+
+/* Hero row: title + quality chip */
+.pid-agent-hero-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 0 6px 0;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.pid-agent-hero-row > div:first-child {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.pid-agent-title {
+  font-family: "Spectral", Georgia, "Times New Roman", serif;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text);
+  letter-spacing: 0;
+}
+
+.pid-agent-hero-row small {
+  color: var(--muted);
+  font-size: 10.5px;
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  margin-top: 1px;
+}
+
+/* Quality chip */
+.pid-quality-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+}
+
+.pid-quality-pill.ready { background: var(--success-bg); color: var(--success); }
+.pid-quality-pill.weak { background: var(--warning-bg); color: var(--warning); }
+.pid-quality-pill.missing { background: var(--danger-bg); color: var(--danger); }
+
+/* ── Status strip: full-width, 7 cards in one row ─────────────────────── */
+
+.pid-status-strip {
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--surface-2);
+  box-shadow: var(--shadow);
+  flex-shrink: 0;
+}
+
+.pid-agent-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  flex: 1;
+}
+
+.pid-agent-metrics > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 10px;
+  min-width: 0;
+}
+
+.pid-agent-metrics > div > span {
+  color: var(--muted);
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-weight: 600;
+}
+
+.pid-agent-metrics > div > strong {
+  font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.2;
+}
+
+.pid-agent-metrics > div > strong.empty {
+  color: var(--muted);
+  opacity: 0.4;
+  font-weight: 400;
+}
+
+.pid-status-strip-divider {
+  width: 1px;
+  background: var(--border);
+  margin: 0 8px;
+  flex-shrink: 0;
+}
+
+.pid-gain-preview {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  flex: 1;
+}
+
+.pid-gain-preview > div {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  min-width: 0;
+}
+
+.pid-gain-preview > div > span {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-weight: 600;
+  margin-bottom: -2px;
+}
+
+.pid-gain-preview > div > strong {
+  font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+  text-align: right;
+  min-width: 0;
+}
+
+.pid-gain-preview > div > strong.empty {
+  color: var(--muted);
+  opacity: 0.4;
+  font-weight: 400;
+}
+
+.pid-gain-preview > div > em {
+  font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent);
+  text-align: left;
+  font-style: normal;
+  min-width: 0;
+}
+
+.pid-gain-preview > div > em::before {
+  content: "→ ";
+  color: var(--muted);
+  opacity: 0.5;
+  font-weight: 400;
+}
+
+.pid-gain-preview > div > em.empty {
+  color: var(--muted);
+  opacity: 0.4;
+  font-weight: 400;
+}
+
+/* ── Two-column grid ──────────────────────────────────────────────────── */
+
+.pid-agent-grid {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: hidden;
+}
+
+.pid-agent-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  flex: 1;
+}
+
+/* Each section = a panel card */
+.pid-agent-section {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.pid-agent-section-grow {
+  flex: 1;
+  min-height: 0;
+}
+
+.pid-agent-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.pid-agent-section-head > strong {
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.pid-agent-section-head > span {
+  font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
+  font-size: 11px;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.pid-agent-section-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  min-width: 0;
+}
+
+/* Recommendation summary */
+.pid-rec-summary {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-soft);
+}
+
+.pid-rec-hold {
+  font-size: 11px;
+  color: var(--warning);
+  line-height: 1.4;
+}
+
+.pid-agent-status {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+.pid-agent-status.busy { color: var(--accent); }
+.pid-agent-status.ok { color: var(--success); }
+.pid-agent-status.error { color: var(--danger); }
+
+/* Action rows */
+.pid-action-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pid-action-row .btn-secondary,
+.pid-action-row .btn-accent {
+  height: 28px;
+  padding: 0 12px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 6px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.pid-action-row .btn-secondary {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.pid-action-row .btn-secondary:hover {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+}
+
+.pid-action-row .btn-accent {
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+
+.pid-action-row .btn-accent:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.pid-action-row .btn-accent:disabled,
+.pid-action-row .btn-secondary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pid-muted {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.pid-apply-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.pid-apply-row .agent-side-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-soft);
+  cursor: pointer;
+  margin: 0;
+  flex: 1;
+}
+
+.pid-apply-row .agent-side-toggle input {
+  accent-color: var(--accent);
+}
+
+.pid-apply-row .btn-accent {
+  height: 26px;
+  padding: 0 12px;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 6px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: #fff;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.pid-apply-row .btn-accent:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--muted);
+}
+
+/* Collapsible section header (mapping / safety) */
+.pid-agent-section-collapse {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: none;
+  background: transparent;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+  text-align: left;
+  transition: background 0.12s;
+}
+
+.pid-agent-section-collapse:hover {
+  background: var(--surface);
+}
+
+.pid-collapse-count {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--muted);
+  font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface);
+  flex-shrink: 0;
+}
+
+.pid-chevron {
+  font-size: 10px;
+  line-height: 1;
+  color: var(--muted);
+  transition: transform 0.15s;
+  display: inline-block;
+  transform: rotate(0deg);
+  flex-shrink: 0;
+}
+
+.pid-chevron.open {
+  transform: rotate(90deg);
+}
+
+/* Binding pick fields */
+.pid-binding-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.pid-binding-pick {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.pid-binding-pick:hover {
+  border-color: var(--accent);
+}
+
+.pid-binding-pick.filled {
+  border-color: color-mix(in srgb, var(--success) 32%, var(--border));
+}
+
+.pid-binding-pick.optional {
+  opacity: 0.7;
+}
+
+.pid-binding-pick > span {
+  color: var(--muted);
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-weight: 600;
+}
+
+.pid-binding-pick > strong {
+  font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
+  font-size: 11px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pid-binding-pick > em {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: 10px;
+  font-style: normal;
+}
+
+/* Field grid (safety/objective/plant notes) */
+.pid-field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.pid-field-grid .side-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.pid-field-grid .side-field.pid-wide {
+  grid-column: 1 / -1;
+}
+
+.pid-field-grid .side-field > span {
+  color: var(--muted);
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-weight: 600;
+}
+
+.pid-field-grid .side-field input,
+.pid-field-grid .side-field textarea {
+  width: 100%;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11px;
+  font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
+  line-height: 1.4;
+}
+
+.pid-field-grid .side-field textarea {
+  height: auto;
+  min-height: 40px;
+  padding: 4px 8px;
+  resize: vertical;
+}
+
+.pid-field-grid .side-field input:focus,
+.pid-field-grid .side-field textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.pid-field-grid .agent-side-toggle.pid-wide {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-soft);
+  cursor: pointer;
+  margin: 0;
+  grid-column: 1 / -1;
+  padding: 4px 0;
+}
+
+.pid-field-grid .agent-side-toggle.pid-wide input {
+  accent-color: var(--accent);
+}
+
+/* Analysis detail */
+.pid-agent-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+  overflow-y: auto;
+}
+
+.pid-agent-detail > span,
+.pid-agent-detail > em {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-soft);
+  padding: 4px 6px;
+  border-left: 2px solid var(--border);
+  font-style: normal;
+}
+
+.pid-agent-detail > em {
+  border-left-color: var(--danger);
+  color: var(--text-soft);
+  background: color-mix(in srgb, var(--danger-bg) 40%, transparent);
+}
+
+.pid-agent-detail > em::before {
+  content: "⚠ ";
+  color: var(--danger);
+  font-weight: 600;
+}
+
+/* Context row (copy + signal count) */
+.pid-context-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  flex-shrink: 0;
+}
+
+.pid-context-row button {
+  height: 24px;
+  padding: 0 10px;
+  font-size: 11px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text-soft);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.pid-context-row button:hover {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.pid-context-row .pid-muted {
+  margin-left: auto;
+  font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
+  font-size: 10px;
+}
+
+/* Apply log */
+.pid-apply-log {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 10px;
+  border: 1px solid color-mix(in srgb, var(--success) 30%, var(--border));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--success-bg) 50%, var(--surface));
+  font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
+  font-size: 11px;
+  color: var(--success);
+}
+
+.pid-apply-log > span::before {
+  content: "✓ ";
+  color: var(--success);
+}
+
+.pid-error {
+  padding: 6px 10px;
+  border: 1px solid color-mix(in srgb, var(--danger) 30%, var(--border));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--danger-bg) 50%, var(--surface));
+  color: var(--danger);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.pid-error::before {
+  content: "✕ ";
+  color: var(--danger);
+  font-weight: 600;
+}
+
+/* ── Aside counter (badge next to section title) ──────────────────────── */
+
+.pid-window-aside-counter {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 8px;
+  font-size: 10px;
+  font-weight: 600;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
+}
+
+.pid-window-aside-section h3 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pid-window-aside-clear {
+  margin-left: auto;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 4px;
+  transition: background 0.12s, color 0.12s;
+  flex-shrink: 0;
+}
+
+.pid-window-aside-clear:hover {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+/* ── Agent Timeline (Claude Code style) ───────────────────────────────── */
+
+.pid-agent-timeline {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 8px 10px 6px;
+  background: var(--surface-2);
+}
+
+.pid-agent-timeline-empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 16px 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.pid-agent-timeline-empty-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+  opacity: 0.5;
+  flex-shrink: 0;
+}
+
+.pid-agent-timeline-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+/* Node = dot + content card */
+.pid-tl-node {
+  position: relative;
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 8px;
+  padding: 4px 0 6px 0;
+}
+
+/* Timeline vertical line — drawn behind the dot, length spans the node */
+.pid-tl-node::before {
+  content: "";
+  position: absolute;
+  left: 8px;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--border);
+}
+
+/* The first/last node should not extend the line off the screen */
+.pid-tl-node:first-child::before { top: 12px; }
+.pid-tl-node:last-child::before  { bottom: 50%; }
+
+.pid-tl-dot {
+  position: relative;
+  z-index: 1;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  margin: 5px 0 0 4px;
+  background: var(--muted);
+  border: 2px solid var(--surface-2);
+  box-shadow: 0 0 0 1px var(--border);
+  flex-shrink: 0;
+}
+
+/* Role-specific dot colors — Claude Code palette mapped to OctoLink vars */
+.pid-tl-user .pid-tl-dot {
+  background: var(--muted);
+  border-color: var(--surface-2);
+  box-shadow: 0 0 0 1px var(--border-strong);
+}
+
+.pid-tl-agent .pid-tl-dot {
+  background: var(--accent);
+  border-color: var(--surface-2);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.pid-tl-thinking .pid-tl-dot {
+  background: var(--muted);
+  border-color: var(--surface-2);
+  box-shadow: 0 0 0 1px var(--border-strong);
+  opacity: 0.7;
+}
+
+.pid-tl-thinking-done .pid-tl-dot {
+  background: var(--accent-soft);
+  border-color: var(--surface-2);
+  box-shadow: 0 0 0 1px var(--accent-soft);
+}
+
+.pid-tl-tool-read .pid-tl-dot {
+  background: var(--accent);
+  border-color: var(--surface-2);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.pid-tl-tool-write .pid-tl-dot {
+  background: var(--success);
+  border-color: var(--surface-2);
+  box-shadow: 0 0 0 1px var(--success);
+}
+
+.pid-tl-error .pid-tl-dot,
+.pid-tl-err .pid-tl-dot {
+  background: var(--danger);
+  border-color: var(--surface-2);
+  box-shadow: 0 0 0 1px var(--danger);
+}
+
+.pid-tl-system .pid-tl-dot {
+  background: var(--warning);
+  border-color: var(--surface-2);
+  box-shadow: 0 0 0 1px var(--warning);
+}
+
+.pid-tl-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 1px;
+  align-items: stretch;
+}
+
+.pid-tl-time {
+  font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
+  font-size: 9px;
+  color: var(--muted);
+  opacity: 0.65;
+  margin-top: 1px;
+  align-self: flex-start;
+}
+
+.pid-tl-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text);
+}
+
+.pid-tl-label {
+  font-weight: 600;
+  color: var(--text);
+  flex-shrink: 0;
+}
+
+.pid-tl-msg {
+  color: var(--text-soft);
+  word-break: break-word;
+  min-width: 0;
+  flex: 1;
+}
+
+.pid-tl-detail {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-soft);
+  padding: 4px 6px;
+  border-left: 2px solid var(--border);
+  word-break: break-word;
+}
+
+.pid-tl-err .pid-tl-detail {
+  border-left-color: var(--danger);
+  color: var(--danger);
+}
+
+/* User bubble (right-aligned speech bubble) */
+.pid-tl-bubble {
+  padding: 6px 9px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-word;
+  max-width: 95%;
+}
+
+.pid-tl-bubble-user {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
+  align-self: flex-start;
+}
+
+/* Block (system prompt / Read contents) */
+.pid-tl-block {
+  margin: 4px 0 0 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--text-soft);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-x: auto;
+}
+
+.pid-tl-block-thin {
+  font-size: 10px;
+  color: var(--muted);
+  background: transparent;
+  border-color: transparent;
+  padding: 4px 0 4px 8px;
+  border-left: 2px solid var(--border);
+  border-radius: 0;
+}
+
+/* Thinking collapsible (matches "Thinking >" in screenshot) */
+.pid-tl-thinking,
+.pid-tl-thinking:visited,
+.pid-tl-thinking:hover,
+.pid-tl-thinking:focus,
+.pid-tl-thinking:active,
+.pid-tl-thinking.open,
+.pid-tl-thinking.open:hover,
+.pid-tl-thinking.open:focus,
+.pid-tl-thinking.open:active {
+  appearance: none;
+  background: transparent !important;
+  background-color: transparent !important;
+  border: none;
+  box-shadow: none;
+  outline: none;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  font-family: inherit;
+  text-align: left;
+  align-self: flex-start;
+  width: auto;
+  margin: 0;
+  transform: none;
+}
+
+.pid-tl-thinking:disabled {
+  cursor: default;
+}
+
+.pid-tl-thinking .pid-tl-label {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.pid-tl-thinking.open .pid-tl-label {
+  color: var(--text-soft);
+}
+
+.pid-tl-chevron {
+  font-size: 12px;
+  line-height: 1;
+  color: var(--muted);
+  transition: transform 0.15s;
+  display: inline-block;
+  transform: rotate(0deg);
+  background: transparent;
+}
+
+.pid-tl-thinking.open .pid-tl-chevron {
+  transform: rotate(90deg);
+}
+
+/* Tool line (e.g. "Write  C:\...  13 lines") */
+.pid-tl-tool {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.55;
+  min-width: 0;
+}
+
+.pid-tl-tool-label {
+  font-weight: 600;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.pid-tl-tool-write .pid-tl-tool-label {
+  color: var(--success);
+}
+
+.pid-tl-tool-path {
+  font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
+  font-size: 11px;
+  color: var(--text-soft);
+  word-break: break-all;
+  flex: 1;
+  min-width: 0;
+}
+
+.pid-tl-tool-meta {
+  font-size: 10px;
+  color: var(--muted);
+  font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
+  margin-left: 0;
+}
+
+/* ── Composer (bottom) — Claude Code for VSCode style ────────────────────
+   Structure: the rounded rectangle IS the field; upload + send buttons
+   are absolutely positioned inside the field at the bottom-right.
+   ─────────────────────────────────────────────────────────────────────── */
+
+.pid-agent-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px 10px 10px;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+
+.pid-agent-composer-field {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+  padding: 6px 10px 32px 10px;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.pid-agent-composer-field:focus-within {
+  border-color: var(--accent);
+  background: var(--surface);
+}
+
+.pid-agent-composer-field textarea {
+  width: 100%;
+  min-height: 22px;
+  max-height: 200px;
+  resize: none;
+  padding: 4px 0 2px 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: "IBM Plex Sans", system-ui, -apple-system, sans-serif;
+  font-size: 12px;
+  line-height: 1.5;
+  outline: none;
+  -webkit-appearance: none;
+  appearance: none;
+  box-shadow: none;
+}
+
+.pid-agent-composer-field textarea:focus,
+.pid-agent-composer-field textarea:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+  border: none !important;
+}
+
+.pid-agent-composer-field textarea::placeholder {
+  color: var(--muted);
+  opacity: 0.75;
+}
+
+.pid-agent-composer-actions {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pid-agent-composer-upload,
+.pid-agent-composer-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  padding: 0;
+  transition: background 0.12s, color 0.12s, opacity 0.12s;
+}
+
+.pid-agent-composer-upload:hover {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent);
+}
+
+.pid-agent-composer-send {
+  background: var(--accent);
+  color: #fff;
+}
+
+.pid-agent-composer-send svg {
+  stroke: #fff;
+}
+
+.pid-agent-composer-send:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.pid-agent-composer-send:disabled {
+  background: color-mix(in srgb, var(--accent) 35%, var(--surface-2));
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.pid-agent-composer-send:disabled svg {
+  stroke: #fff;
+  opacity: 0.7;
+}
+
+.pid-agent-composer-foot {
+  display: block;
+  padding: 0 4px;
+  font-size: 10px;
+  color: var(--muted);
+  opacity: 0.7;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 980px) {
+  .pid-window-main {
+    grid-template-columns: 1fr;
+  }
+
+  .pid-window-sidebar,
+  .pid-window-aside {
+    display: none;
+  }
+}
+
+@media (max-width: 1180px) {
+  .pid-window-main {
+    grid-template-columns: 220px minmax(0, 1fr);
+  }
+
+  .pid-window-aside {
+    display: none;
+  }
+}

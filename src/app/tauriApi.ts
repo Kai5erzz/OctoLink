@@ -352,6 +352,48 @@ export async function checkWorkspaceHealth(request: WorkspaceHealthRequest): Pro
 
 // ── Window (fallback) ─────────────────────────────────────────────────────
 
+export async function agentChatCompletion(request: {
+  endpoint: string;
+  apiKey: string;
+  body: unknown;
+  timeoutMs?: number;
+}): Promise<unknown> {
+  return invoke<unknown>("agent_chat_completion", { request });
+}
+
+export interface TelemetrySampleSnapshot {
+  timestampMs: number;
+  source: string;
+  key: string;
+  label: string | null;
+  value: number | null;
+  text: string | null;
+  raw: string | null;
+}
+
+export interface TelemetrySeriesSnapshot {
+  source: string;
+  key: string;
+  label: string | null;
+  count: number;
+  samples: TelemetrySampleSnapshot[];
+}
+
+export interface TelemetryHistorySnapshotResult {
+  generatedAtMs: number;
+  series: TelemetrySeriesSnapshot[];
+}
+
+export async function getTelemetryHistorySnapshot(request: {
+  source?: string | null;
+  key?: string | null;
+  timeWindowMs?: number;
+  limitPerSeries?: number;
+  maxSeries?: number;
+}): Promise<TelemetryHistorySnapshotResult> {
+  return invoke<TelemetryHistorySnapshotResult>("get_telemetry_history_snapshot", { request });
+}
+
 export async function windowMinimize(): Promise<void> {
   return invoke("octolink_window_minimize");
 }
@@ -382,6 +424,10 @@ export async function windowCloseLabel(label: string): Promise<void> {
 
 export async function openAgentDebugInspector(): Promise<void> {
   return invoke("open_agent_debug_inspector");
+}
+
+export async function openPidTunerWindow(): Promise<void> {
+  return invoke("open_pid_tuner_window");
 }
 
 export async function openOctoPet(): Promise<void> {

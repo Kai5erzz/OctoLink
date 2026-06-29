@@ -864,6 +864,7 @@ export function InspectorApp() {
         data-tooltip={opts.tip ?? opts.label}
       >
         <span className="inspector-debug-icon" aria-hidden="true">{opts.icon}</span>
+        <span className="inspector-debug-label">{opts.label}</span>
       </button>
     );
   };

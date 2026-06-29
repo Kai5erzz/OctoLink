@@ -112,38 +112,38 @@ export function DataSourcePanel({
   };
 
   return (
-    <div className="panel" style={{ marginBottom: 4 }}>
-      <h3 className="panel-title">{t.dataSources}</h3>
-      <div style={{ display: "flex", gap: 4, marginBottom: 6 }}>
-        {(["all", "gdb", "stream"] as DataSourceFilter[]).map((f) => (
-          <button key={f} className={`serial-small-button${dataSourceFilter === f ? " btn-accent" : ""}`} onClick={() => setDataSourceFilter(f)}>
-            {f === "all" ? t.allSources : f === "gdb" ? t.gdbSource : t.streamSource}
-          </button>
-        ))}
+    <section className="right-dock-section data-source-panel">
+      <div className="right-section-header">
+        <h3>{t.dataSources}</h3>
+        <div className="right-filter-tabs">
+          {(["all", "gdb", "stream"] as DataSourceFilter[]).map((f) => (
+            <button key={f} className={dataSourceFilter === f ? "active" : ""} onClick={() => setDataSourceFilter(f)}>
+              {f === "all" ? t.allSources : f === "gdb" ? t.gdbSource : t.streamSource}
+            </button>
+          ))}
+        </div>
       </div>
+
       <input
         type="text"
-        className="serial-control"
-        style={{ width: "100%", height: 30, marginBottom: 6, fontSize: 12 }}
+        className="right-search-input"
         placeholder={`${t.sourceName}...`}
         value={dataSourceSearch}
         onChange={(e) => setDataSourceSearch(e.target.value)}
       />
-      <div style={{ maxHeight: 300, overflowY: "auto", display: "flex", flexDirection: "column", gap: 4 }}>
+
+      <div className="data-source-list">
         {filtered.length === 0 ? (
-          <div style={{ fontSize: 12, color: "var(--muted)", padding: "8px 0" }}>{t.noDataSources}</div>
+          <div className="right-empty-state">{t.noDataSources}</div>
         ) : (
           filtered.map((item) => (
-            <div key={item.id} className="stream-variable-item" style={{ padding: "6px 8px" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                <span className={`serial-terminal-badge ${item.source === "stream" ? "tx" : "rx"}`} style={{ fontSize: 9, minWidth: 28 }}>
-                  {item.source === "stream" ? "STR" : "GDB"}
-                </span>
+            <div key={item.id} className="data-source-card">
+              <div className="data-source-card-top">
+                <span className={`data-source-dot ${item.source}`} />
                 {item.source === "stream" && editingStreamNameKey === item.expression ? (
                   <input
                     type="text"
-                    className="serial-control"
-                    style={{ height: 22, fontSize: 12, flex: 1 }}
+                    className="data-source-name-input"
                     defaultValue={item.displayName}
                     autoFocus
                     onBlur={(e) => {
@@ -158,78 +158,69 @@ export function DataSourcePanel({
                     }}
                   />
                 ) : (
-                  <span
-                    className="stream-variable-name"
-                    style={{ flex: 1, cursor: item.source === "stream" ? "pointer" : "default" }}
+                  <button
+                    className="data-source-name"
                     onClick={() => item.source === "stream" && setEditingStreamNameKey(item.expression)}
                     title={item.source === "stream" ? t.rename : item.expression}
                   >
                     {item.displayName}
-                  </span>
+                  </button>
                 )}
-                <span className={`badge ${item.status === "ok" ? "badge-ok" : item.status === "stale" ? "badge-stale" : "badge-neutral"}`} style={{ fontSize: 10 }}>
-                  {item.status === "ok" ? "OK" : item.status === "stale" ? "STALE" : item.status === "error" ? "ERR" : "-"}
-                </span>
+                <span className={`data-source-status ${item.status}`}>{item.status === "ok" ? "OK" : item.status === "stale" ? "STALE" : item.status === "error" ? "ERR" : "-"}</span>
               </div>
 
-              <div style={{ fontSize: 12, color: "var(--accent)", fontFamily: "monospace", marginTop: 2 }}>{item.displayValue}</div>
+              <div className="data-source-meta">
+                <span>{item.source.toUpperCase()}</span>
+                <span>{item.valueType}</span>
+                <span>{item.sampleCount}</span>
+                {item.unit && <span>{item.unit}</span>}
+                {item.shape && item.shape.length > 0 && <span>{item.shape.join("x")}</span>}
+                <strong>{item.displayValue}</strong>
+              </div>
 
-              {item.source === "stream" && (
-                <>
-                  <div className="stream-binding-meta" style={{ marginTop: 4 }}>
-                    <span title={item.expression}>{item.expression}</span>
-                    {item.unit && <span>{item.unit}</span>}
-                    {item.shape && item.shape.length > 0 && <span>{item.shape.join("x")}</span>}
-                  </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 72px", gap: 4, marginTop: 5 }}>
+              <div className="data-source-bottom-row">
+                {item.source === "stream" ? (
+                  <div className="data-source-edit-row">
                     <input
-                      className="serial-control"
-                      style={{ height: 24, fontSize: 11 }}
-                      value={item.displayName}
-                      onChange={(e) => onRenameStreamVariable(item.expression, { displayName: e.target.value })}
-                      placeholder="semantic name"
-                    />
-                    <input
-                      className="serial-control"
-                      style={{ height: 24, fontSize: 11 }}
                       value={item.unit ?? ""}
                       onChange={(e) => onRenameStreamVariable(item.expression, { unit: e.target.value })}
                       placeholder="unit"
                     />
+                    <span title={item.expression}>{item.expression}</span>
                   </div>
-                </>
-              )}
+                ) : (
+                  <div className="data-source-expression" title={item.expression}>{item.expression}</div>
+                )}
 
-              <div style={{ display: "flex", gap: 4, marginTop: 4 }}>
-                <ExpressionDragSource
-                  expression={item.expression}
-                  valueType={item.valueType as WatchVariable["value_type"]}
-                  source={item.source === "stream" ? "stream" : "watch"}
-                  label={item.displayName}
-                  shape={item.shape}
-                  className=""
-                  onClick={() => {
-                    if (selectedWidgetId) onBindToWidget(item.expression, item.valueType as WatchVariable["value_type"], item.source === "stream" ? "stream" : "watch", item.displayName, item.shape);
-                    else onSetProfileMessage({ type: "info", text: t.selectWidgetFirst });
-                  }}
-                  onBeginDrag={onBeginDrag}
-                >
-                  <button className="serial-small-button" style={{ height: 22, fontSize: 10, padding: "0 6px" }}>{t.bind}</button>
-                </ExpressionDragSource>
-                <button className="serial-small-button" style={{ height: 22, fontSize: 10, padding: "0 6px", background: "var(--accent)", color: "#fff", borderColor: "var(--accent)" }} onClick={() => onCreateWidget("numeric_card", item.expression, item.valueType as WatchVariable["value_type"], item.source === "stream" ? "stream" : "watch", item.displayName, item.shape)}>
-                  {t.createCard}
-                </button>
-                <button className="serial-small-button" style={{ height: 22, fontSize: 10, padding: "0 6px", background: "var(--accent)", color: "#fff", borderColor: "var(--accent)" }} onClick={() => onCreateWidget("live_plot", item.expression, item.valueType as WatchVariable["value_type"], item.source === "stream" ? "stream" : "watch", item.displayName, item.shape)}>
-                  {t.createPlot}
-                </button>
-                <button className="serial-small-button" style={{ height: 22, fontSize: 10, padding: "0 6px" }} onClick={() => copyForAgent(item)}>
-                  Agent
-                </button>
+                <div className="data-source-actions">
+                  <ExpressionDragSource
+                    expression={item.expression}
+                    valueType={item.valueType as WatchVariable["value_type"]}
+                    source={item.source === "stream" ? "stream" : "watch"}
+                    label={item.displayName}
+                    shape={item.shape}
+                    className=""
+                    onClick={() => {
+                      if (selectedWidgetId) onBindToWidget(item.expression, item.valueType as WatchVariable["value_type"], item.source === "stream" ? "stream" : "watch", item.displayName, item.shape);
+                      else onSetProfileMessage({ type: "info", text: t.selectWidgetFirst });
+                    }}
+                    onBeginDrag={onBeginDrag}
+                  >
+                    <button>{t.bind}</button>
+                  </ExpressionDragSource>
+                  <button onClick={() => onCreateWidget("numeric_card", item.expression, item.valueType as WatchVariable["value_type"], item.source === "stream" ? "stream" : "watch", item.displayName, item.shape)}>
+                    {t.createCard}
+                  </button>
+                  <button onClick={() => onCreateWidget("live_plot", item.expression, item.valueType as WatchVariable["value_type"], item.source === "stream" ? "stream" : "watch", item.displayName, item.shape)}>
+                    {t.createPlot}
+                  </button>
+                  <button onClick={() => copyForAgent(item)}>Agent</button>
+                </div>
               </div>
             </div>
           ))
         )}
       </div>
-    </div>
+    </section>
   );
 }

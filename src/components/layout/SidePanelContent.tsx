@@ -1,5 +1,6 @@
 import type { I18nDict } from "../../app/i18n";
 import type {
+  GdbStatus,
   WatchVariable,
   WatchMode,
 } from "../../types/gdb";

@@ -444,38 +444,40 @@ export function OctoPetApp() {
         tabIndex={0}
       >
         <span className="octopet-shadow" />
-        <span className="octopet-pixel">
+        <span className="octopet-body">
+          <span className="octopet-prop prop-magnifier" />
+          <span className="octopet-prop prop-pencil" />
+          <span className="octopet-prop prop-book"><span /></span>
+          <span className="octopet-prop prop-gear" />
           <span className="octopet-head">
-            <span className="octopet-highlight" />
-            <span className="octopet-eye left" />
-            <span className="octopet-eye right" />
-            <span className="octopet-status-mark" />
+            <span className="octopet-prop prop-hardhat" />
+            <span className="octopet-prop prop-headlamp" />
+            <span className="octopet-prop prop-antenna"><span /></span>
+            <span className="octopet-prop prop-party" />
+            <span className="octopet-eye eye-round left"><span /></span>
+            <span className="octopet-eye eye-round right"><span /></span>
+            <span className="octopet-eye eye-x left"><span /><span /></span>
+            <span className="octopet-eye eye-x right"><span /><span /></span>
+            <span className="octopet-eye eye-happy left" />
+            <span className="octopet-eye eye-happy right" />
+            <span className="octopet-blush left" />
+            <span className="octopet-blush right" />
+            <span className="octopet-prop prop-bandage"><span /></span>
+            <span className="octopet-prop prop-glasses"><span /><span /></span>
+            <span className="octopet-prop prop-headphones" />
+            <span className="octopet-prop prop-scarf"><span /><span /><span /></span>
           </span>
-          <span className="octopet-costume" aria-hidden="true">
-            <span className="pet-prop prop-cap" />
-            <span className="pet-prop prop-glasses"><span /><span /></span>
-            <span className="pet-prop prop-book"><span /></span>
-            <span className="pet-prop prop-pencil" />
-            <span className="pet-prop prop-alert">!</span>
-            <span className="pet-prop prop-sweat" />
-            <span className="pet-prop prop-antenna"><span /><span /></span>
-            <span className="pet-prop prop-wrench" />
-            <span className="pet-prop prop-flag" />
-            <span className="pet-prop prop-chip"><span /><span /></span>
-            <span className="pet-prop prop-headset"><span /><span /></span>
-            <span className="pet-prop prop-terminal"><span /><span /><span /></span>
-            <span className="pet-prop prop-magnifier" />
-            <span className="pet-prop prop-shield" />
-            <span className="pet-prop prop-bubble"><span /><span /></span>
-            <span className="pet-prop prop-comet" />
-          </span>
-          <span className="octopet-tentacle tentacle-left" />
-          <span className="octopet-tentacle tentacle-mid-left" />
-          <span className="octopet-tentacle tentacle-mid-right" />
-          <span className="octopet-tentacle tentacle-right" />
-        </span>
-        <span className="octopet-pixels" aria-hidden="true">
-          <span className="spark s1" /><span className="spark s2" /><span className="spark s3" />
+          <span className="octopet-prop prop-sweat" />
+          <span className="octopet-prop prop-alert">!</span>
+          <span className="octopet-prop prop-zzz">z</span>
+          <span className="octopet-prop prop-boots"><span /><span /></span>
+          <span className="octopet-prop prop-confetti"><span /><span /><span /><span /></span>
+          <span className="octopet-prop prop-sparkle"><span>+</span><span>+</span></span>
+          <span className="octopet-tentacle tentacle-1"><span /></span>
+          <span className="octopet-tentacle tentacle-2"><span /></span>
+          <span className="octopet-tentacle tentacle-3"><span /></span>
+          <span className="octopet-tentacle tentacle-4"><span /></span>
+          <span className="octopet-tentacle tentacle-5"><span /></span>
         </span>
         <span className="octopet-label">{displayLabel}</span>
       </div>

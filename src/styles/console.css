@@ -5,23 +5,24 @@
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
-  background: var(--surface);
+  background: var(--surface-2);
   border: 1px solid var(--border);
-  border-radius: 14px;
-  box-shadow: var(--shadow);
+  border-radius: 0;
+  box-shadow: none;
 }
 
 .console-header {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 12px;
+  min-height: 38px;
+  padding: 0 12px;
   font-size: 0.82em;
   font-weight: 600;
   color: var(--muted);
   user-select: none;
   border-bottom: 1px solid var(--border);
-  background: var(--surface-2);
+  background: var(--surface);
   flex-shrink: 0;
   cursor: pointer;
 }
@@ -44,7 +45,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  background: var(--mono-bg);
+  background: var(--bg-soft);
   padding: 6px 10px;
   animation: console-body-in 150ms ease-out;
 }
@@ -57,7 +58,7 @@
 /* ── Log lines ──────────────────────────────────────────────────────────── */
 
 .log-line {
-  font-family: "Cascadia Code", "Fira Code", "Consolas", monospace;
+  font-family: "IBM Plex Mono", "Cascadia Code", "Fira Code", "Consolas", monospace;
   font-size: 0.7em;
   line-height: 1.45;
   white-space: pre-wrap;

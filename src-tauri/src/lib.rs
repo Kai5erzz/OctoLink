@@ -33,6 +33,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            commands::agent::agent_chat_completion,
             commands::backend::get_backend_status,
             commands::toolchain::check_toolchain,
             commands::toolchain::check_workspace_health,
@@ -89,6 +90,7 @@ pub fn run() {
             commands::serial::write_serial,
             commands::serial::clear_serial_counters,
             commands::telemetry::record_telemetry_samples,
+            commands::telemetry::get_telemetry_history_snapshot,
             commands::window::octolink_window_minimize,
             commands::window::octolink_window_toggle_maximize,
             commands::window::octolink_window_close,
@@ -99,6 +101,7 @@ pub fn run() {
             commands::window::octopet_get_position,
             commands::window::octopet_set_position,
             commands::window::open_agent_debug_inspector,
+            commands::window::open_pid_tuner_window,
             commands::window::open_octo_pet,
             commands::inspector::get_agent_debug_inspector_state,
             commands::inspector::clear_agent_debug_inspector_timeline,

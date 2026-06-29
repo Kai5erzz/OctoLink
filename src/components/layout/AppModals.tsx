@@ -1,5 +1,6 @@
 import type { I18nDict } from "../../app/i18n";
 import type { AgentSnapshot } from "../../app/agentSnapshot";
+import type { PidAgentApiSettings } from "../../app/pidAgent";
 import type { McpDebugLogApi } from "../../app/useMcpDebugLog";
 import type { AppLanguage, AppTheme, SettingsTab } from "../settings/SettingsModal";
 import type {
@@ -185,6 +186,7 @@ interface AppModalsProps {
   ocdCfgFile: string;
   ocdExtraCommands: string;
   disableTelnetTcl: boolean;
+  agentApiSettings: PidAgentApiSettings;
   setSettingsOpen: (v: boolean) => void;
   setSettingsTab: (tab: SettingsTab) => void;
   setLanguage: (lang: AppLanguage) => void;
@@ -198,6 +200,7 @@ interface AppModalsProps {
   setOcdCfgFile: (v: string) => void;
   setOcdExtraCommands: (v: string) => void;
   setDisableTelnetTcl: (v: boolean) => void;
+  onAgentApiSettingsChange: (patch: Partial<PidAgentApiSettings>) => void;
 
   // Dashboard Context Menu
   dashboardContextMenu: { kind: "widget" | "selection" | "canvas"; x: number; y: number; widgetId?: string } | null;
@@ -401,6 +404,7 @@ export function AppModals(p: AppModalsProps) {
           ocdCfgFile={p.ocdCfgFile}
           ocdExtraCommands={p.ocdExtraCommands}
           disableTelnetTcl={p.disableTelnetTcl}
+          agentApiSettings={p.agentApiSettings}
           t={p.t}
           onClose={() => p.setSettingsOpen(false)}
           onSettingsTabChange={p.setSettingsTab}
@@ -415,6 +419,7 @@ export function AppModals(p: AppModalsProps) {
           onOcdCfgFileChange={p.setOcdCfgFile}
           onOcdExtraCommandsChange={p.setOcdExtraCommands}
           onDisableTelnetTclChange={p.setDisableTelnetTcl}
+          onAgentApiSettingsChange={p.onAgentApiSettingsChange}
           onPickFile={pickFile}
           onPickDirectory={pickDirectory}
         />
