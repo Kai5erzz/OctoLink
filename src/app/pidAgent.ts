@@ -43,6 +43,7 @@ export interface PidTunerConfig {
   sampleWindowSec: number;
   sampleTimeMs: number;
   reverseAction: boolean;
+  wrapPeriod: number | null;
   outputMin: number | null;
   outputMax: number | null;
   limits: PidGainLimits;
@@ -60,12 +61,21 @@ export interface PidRuntimeOption {
   latestRaw: string | null;
   sampleCount: number;
   updatedAtMs: number | null;
+  sampleRateHz?: number | null;
+  matchReason?: string | null;
 }
 
 export interface NumericSeriesPoint {
   t: number;
   value: number;
   raw?: string | null;
+}
+
+export interface PidSignalSeries {
+  setpoint: NumericSeriesPoint[];
+  processVariable: NumericSeriesPoint[];
+  output: NumericSeriesPoint[];
+  error: NumericSeriesPoint[];
 }
 
 export interface PidLoopAnalysis {
@@ -100,6 +110,16 @@ export interface PidLoopAnalysis {
     pvSpan: number | null;
     pvSlopePerSec: number | null;
     outputSaturationPct: number | null;
+    integralAbsError: number | null;
+    integralSquaredError: number | null;
+    overshootPct: number | null;
+    riseTimeSec: number | null;
+    settlingTimeSec: number | null;
+    pvNoiseStdDev: number | null;
+    sampleJitterPct: number | null;
+    dropoutCount: number;
+    freshnessMs: number | null;
+    stepDetected: boolean;
   };
 }
 
@@ -136,6 +156,10 @@ export interface PidAgentRequestPayload {
   uiLanguage?: "zh" | "en";
   /** Optional prior conversation turns so the agent can reference past suggestions. */
   conversationHistory?: PidConversationTurn[];
+  projectContext?: {
+    root: string;
+    files: Array<{ path: string; excerpt: string }>;
+  };
 }
 
 interface PidSetupPlan {
@@ -206,6 +230,7 @@ export function defaultPidTunerConfig(): PidTunerConfig {
     sampleWindowSec: 12,
     sampleTimeMs: 10,
     reverseAction: false,
+    wrapPeriod: null,
     outputMin: null,
     outputMax: null,
     limits: {
@@ -303,14 +328,8 @@ export function buildPidLoopAnalysis(
   streamHistory: Record<string, StreamSamplePoint[]>,
 ): PidLoopAnalysis {
   const generatedAtMs = Date.now();
-  const cutoff = generatedAtMs - Math.max(1, config.sampleWindowSec) * 1000;
-  const setpoint = collectSeries(config.signals.setpoint, watchVars, watchHistory, streamVariables, streamHistory, cutoff);
-  const processVariable = collectSeries(config.signals.processVariable, watchVars, watchHistory, streamVariables, streamHistory, cutoff);
-  const output = collectSeries(config.signals.output, watchVars, watchHistory, streamVariables, streamHistory, cutoff);
-  const explicitError = collectSeries(config.signals.error, watchVars, watchHistory, streamVariables, streamHistory, cutoff);
-  const derivedError = explicitError.length > 0
-    ? explicitError
-    : deriveErrorSeries(setpoint, processVariable, config.reverseAction);
+  const series = buildPidSignalSeries(config, watchVars, watchHistory, streamVariables, streamHistory, generatedAtMs);
+  const { setpoint, processVariable, output, error: derivedError } = series;
   const currentGains = {
     kp: latestNumber(config.gains.kp, watchVars, streamVariables),
     ki: latestNumber(config.gains.ki, watchVars, streamVariables),
@@ -325,7 +344,7 @@ export function buildPidLoopAnalysis(
   if (processVariable.length < 8) missing.push("processVariableSamples");
   if (derivedError.length < 8) missing.push("errorSamples");
 
-  const metrics = computeMetrics(derivedError, processVariable, output, config);
+  const metrics = computeMetrics(derivedError, processVariable, setpoint, output, config, generatedAtMs);
   const quality = missing.length === 0 ? "ready" : missing.length <= 2 ? "weak" : "missing";
 
   return {
@@ -349,6 +368,25 @@ export function buildPidLoopAnalysis(
     },
     metrics,
   };
+}
+
+export function buildPidSignalSeries(
+  config: PidTunerConfig,
+  watchVars: WatchVariable[],
+  watchHistory: WatchHistoryMap,
+  streamVariables: Record<string, StreamVariable>,
+  streamHistory: Record<string, StreamSamplePoint[]>,
+  generatedAtMs = Date.now(),
+): PidSignalSeries {
+  const cutoff = generatedAtMs - Math.max(1, config.sampleWindowSec) * 1000;
+  const setpoint = collectSeries(config.signals.setpoint, watchVars, watchHistory, streamVariables, streamHistory, cutoff);
+  const processVariable = collectSeries(config.signals.processVariable, watchVars, watchHistory, streamVariables, streamHistory, cutoff);
+  const output = collectSeries(config.signals.output, watchVars, watchHistory, streamVariables, streamHistory, cutoff);
+  const explicitError = collectSeries(config.signals.error, watchVars, watchHistory, streamVariables, streamHistory, cutoff);
+  const error = explicitError.length > 0
+    ? explicitError
+    : deriveErrorSeries(setpoint, processVariable, config.reverseAction, config.wrapPeriod);
+  return { setpoint, processVariable, output, error };
 }
 
 export function buildLocalPidRecommendation(
@@ -464,6 +502,7 @@ export function normalizePidRecommendation(
 export async function requestPidAgentRecommendation(
   settings: PidAgentApiSettings,
   payload: PidAgentRequestPayload,
+  requestId?: string,
 ): Promise<PidAgentRecommendation> {
   if (!settings.endpoint.trim()) throw new Error("API endpoint is required.");
   if (!settings.model.trim()) throw new Error("Model is required.");
@@ -549,8 +588,20 @@ export async function requestPidAgentRecommendation(
     ],
   };
 
-  const json = await requestChatCompletionJson(settings, body) as ChatCompletionLike;
-  const content = extractAssistantText(json);
+  let json = await requestChatCompletionJson(settings, body, requestId) as ChatCompletionLike;
+  let content = extractAssistantText(json);
+  if (!content.trim()) {
+    const retryBody = {
+      ...body,
+      temperature: 0,
+      messages: [
+        ...body.messages,
+        { role: "user", content: "Your previous response contained no usable final answer. Return the requested strict JSON object now." },
+      ],
+    };
+    json = await requestChatCompletionJson(settings, retryBody, requestId) as ChatCompletionLike;
+    content = extractAssistantText(json);
+  }
   if (!content.trim()) throw new Error(describeEmptyAssistantMessage(json));
   const parsed = parseJsonObjectFromText(content);
   return mergeSetupPlanIntoRecommendation(
@@ -563,6 +614,7 @@ export async function requestPidAgentRecommendation(
 async function requestChatCompletionJson(
   settings: PidAgentApiSettings,
   body: unknown,
+  requestId?: string,
 ): Promise<unknown> {
   const endpoint = normalizeOpenAiChatEndpoint(settings.endpoint);
   try {
@@ -571,6 +623,7 @@ async function requestChatCompletionJson(
       apiKey: settings.apiKey.trim(),
       body,
       timeoutMs: 120000,
+      requestId,
     });
   } catch (tauriErr) {
     if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
@@ -997,6 +1050,7 @@ function deriveErrorSeries(
   setpoint: NumericSeriesPoint[],
   pv: NumericSeriesPoint[],
   reverseAction: boolean,
+  wrapPeriod: number | null,
 ): NumericSeriesPoint[] {
   if (pv.length === 0) return [];
   let spIndex = 0;
@@ -1004,7 +1058,10 @@ function deriveErrorSeries(
   return pv.map((point) => {
     while (spIndex + 1 < setpoint.length && setpoint[spIndex + 1].t <= point.t) spIndex += 1;
     const sp = setpoint[spIndex]?.value ?? latestSetpoint;
-    const value = reverseAction ? point.value - sp : sp - point.value;
+    const rawError = reverseAction ? point.value - sp : sp - point.value;
+    const value = wrapPeriod != null && wrapPeriod > 0
+      ? wrapSigned(rawError, wrapPeriod)
+      : rawError;
     return { t: point.t, value };
   });
 }
@@ -1025,8 +1082,10 @@ function latestNumber(
 function computeMetrics(
   error: NumericSeriesPoint[],
   pv: NumericSeriesPoint[],
+  setpoint: NumericSeriesPoint[],
   output: NumericSeriesPoint[],
   config: PidTunerConfig,
+  generatedAtMs: number,
 ): PidLoopAnalysis["metrics"] {
   const abs = error.map((point) => Math.abs(point.value));
   const durationSec = durationMs(error.length ? error : pv) / 1000;
@@ -1048,6 +1107,11 @@ function computeMetrics(
     ? (pv[pv.length - 1].value - pv[0].value) / Math.max(0.001, durationMs(pv) / 1000)
     : null;
   const outputSaturationPct = computeSaturationPct(output, config.outputMin, config.outputMax);
+  const integralAbsError = integrateSeries(error, (value) => Math.abs(value));
+  const integralSquaredError = integrateSeries(error, (value) => value * value);
+  const step = analyzeStepResponse(setpoint, pv);
+  const pvNoiseStdDev = estimateNoiseStdDev(pv);
+  const timing = analyzeSampleTiming(error.length > 1 ? error : pv, generatedAtMs);
   return {
     durationSec,
     sampleRateHz,
@@ -1061,7 +1125,110 @@ function computeMetrics(
     pvSpan,
     pvSlopePerSec,
     outputSaturationPct,
+    integralAbsError,
+    integralSquaredError,
+    overshootPct: step.overshootPct,
+    riseTimeSec: step.riseTimeSec,
+    settlingTimeSec: step.settlingTimeSec,
+    pvNoiseStdDev,
+    sampleJitterPct: timing.jitterPct,
+    dropoutCount: timing.dropoutCount,
+    freshnessMs: timing.freshnessMs,
+    stepDetected: step.detected,
   };
+}
+
+function wrapSigned(value: number, period: number): number {
+  const half = period / 2;
+  return ((value + half) % period + period) % period - half;
+}
+
+function integrateSeries(
+  series: NumericSeriesPoint[],
+  transform: (value: number) => number,
+): number | null {
+  if (series.length < 2) return null;
+  let area = 0;
+  for (let index = 1; index < series.length; index += 1) {
+    const dt = Math.max(0, series[index].t - series[index - 1].t) / 1000;
+    area += (transform(series[index - 1].value) + transform(series[index].value)) * 0.5 * dt;
+  }
+  return Number.isFinite(area) ? area : null;
+}
+
+function analyzeSampleTiming(series: NumericSeriesPoint[], generatedAtMs: number): {
+  jitterPct: number | null;
+  dropoutCount: number;
+  freshnessMs: number | null;
+} {
+  if (series.length === 0) return { jitterPct: null, dropoutCount: 0, freshnessMs: null };
+  const freshnessMs = Math.max(0, generatedAtMs - series[series.length - 1].t);
+  if (series.length < 3) return { jitterPct: null, dropoutCount: 0, freshnessMs };
+  const intervals = series.slice(1).map((point, index) => point.t - series[index].t).filter((value) => value > 0);
+  if (intervals.length < 2) return { jitterPct: null, dropoutCount: 0, freshnessMs };
+  const sorted = [...intervals].sort((a, b) => a - b);
+  const median = sorted[Math.floor(sorted.length / 2)] || 1;
+  const deviation = Math.sqrt(mean(intervals.map((value) => (value - median) ** 2)));
+  return {
+    jitterPct: clamp((deviation / median) * 100, 0, 999),
+    dropoutCount: intervals.filter((value) => value > median * 2.5).length,
+    freshnessMs,
+  };
+}
+
+function estimateNoiseStdDev(series: NumericSeriesPoint[]): number | null {
+  if (series.length < 5) return null;
+  const diffs = series.slice(1).map((point, index) => point.value - series[index].value);
+  const avg = mean(diffs);
+  const variance = mean(diffs.map((value) => (value - avg) ** 2));
+  return Math.sqrt(Math.max(0, variance / 2));
+}
+
+function analyzeStepResponse(
+  setpoint: NumericSeriesPoint[],
+  pv: NumericSeriesPoint[],
+): { detected: boolean; overshootPct: number | null; riseTimeSec: number | null; settlingTimeSec: number | null } {
+  const empty = { detected: false, overshootPct: null, riseTimeSec: null, settlingTimeSec: null };
+  if (setpoint.length < 3 || pv.length < 5) return empty;
+  let stepIndex = -1;
+  let stepSize = 0;
+  for (let index = 1; index < setpoint.length; index += 1) {
+    const delta = setpoint[index].value - setpoint[index - 1].value;
+    if (Math.abs(delta) > Math.abs(stepSize)) {
+      stepSize = delta;
+      stepIndex = index;
+    }
+  }
+  const setpointSpan = Math.max(...setpoint.map((point) => point.value)) - Math.min(...setpoint.map((point) => point.value));
+  const threshold = Math.max(Math.abs(setpoint[setpoint.length - 1].value) * 0.005, setpointSpan * 0.08, 1e-9);
+  if (stepIndex < 1 || Math.abs(stepSize) < threshold) return empty;
+
+  const stepTime = setpoint[stepIndex].t;
+  const before = pv.filter((point) => point.t < stepTime).slice(-5);
+  const after = pv.filter((point) => point.t >= stepTime);
+  if (before.length === 0 || after.length < 3) return empty;
+  const initial = mean(before.map((point) => point.value));
+  const target = setpoint[setpoint.length - 1].value;
+  const amplitude = target - initial;
+  if (Math.abs(amplitude) < 1e-9) return empty;
+  const direction = Math.sign(amplitude);
+  const progress = (value: number) => ((value - initial) / amplitude) * 100;
+  const t10 = after.find((point) => progress(point.value) >= 10)?.t ?? null;
+  const t90 = after.find((point) => progress(point.value) >= 90)?.t ?? null;
+  const riseTimeSec = t10 != null && t90 != null && t90 >= t10 ? (t90 - t10) / 1000 : null;
+  const peak = direction > 0
+    ? Math.max(...after.map((point) => point.value))
+    : Math.min(...after.map((point) => point.value));
+  const overshootPct = Math.max(0, direction * (peak - target) / Math.abs(amplitude) * 100);
+  const band = Math.max(Math.abs(amplitude) * 0.02, Math.abs(target) * 0.002, 1e-9);
+  let lastOutside = -1;
+  for (let index = 0; index < after.length; index += 1) {
+    if (Math.abs(after[index].value - target) > band) lastOutside = index;
+  }
+  const settlingTimeSec = lastOutside < after.length - 1
+    ? ((after[Math.max(0, lastOutside + 1)]?.t ?? after[after.length - 1].t) - stepTime) / 1000
+    : null;
+  return { detected: true, overshootPct, riseTimeSec, settlingTimeSec };
 }
 
 function computeSaturationPct(

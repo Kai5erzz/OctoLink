@@ -83,12 +83,12 @@ pub fn send_gdb_ctrl_c(
     if emit_debug_log {
         if let Some(app_handle) = app {
             let _ = app_handle.emit(
-                "gdb-log",
-                &GdbLogEvent {
+                "gdb-log-batch",
+                &[GdbLogEvent {
                     stream: "octolink".to_string(),
                     line: "[octolink -> gdb ctrl-c] 0x03".to_string(),
                     timestamp_ms: timestamp_ms(),
-                },
+                }],
             );
         }
     }
@@ -109,12 +109,12 @@ pub fn send_gdb_ctrl_c(
 /// Emit a watch-step debug log line.
 pub fn emit_watch_step(app: &AppHandle, msg: &str) {
     let _ = app.emit(
-        "gdb-log",
-        &GdbLogEvent {
+        "gdb-log-batch",
+        &[GdbLogEvent {
             stream: "octolink".to_string(),
             line: format!("[watch-step] {}", msg),
             timestamp_ms: timestamp_ms(),
-        },
+        }],
     );
 }
 

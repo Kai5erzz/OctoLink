@@ -410,7 +410,20 @@ export function useVariablePickerActions(d: VariablePickerActionsDeps) {
       const cached = d.symbolCacheRef.current?.expandedByExpression?.[expr];
       if (cached) return cached;
     }
-    // Try offline GDB expand
+    // Prefer the live GDB/MI variable-object path when a session exists. It
+    // understands typedefs, anonymous fields and debugger pretty-printers.
+    let emptyRuntimeResult: GdbExpandExpressionResult | null = null;
+    if (d.gdbStatus.running) {
+      try {
+        const result = await gdbExpandExpression({
+          expression: expr, maxArrayItems,
+        });
+        if (result?.success && result.children.length > 0) return result;
+        if (result?.success) emptyRuntimeResult = result;
+      } catch {}
+    }
+    // Fall back to static/offline type expansion when the target is running,
+    // unavailable, or GDB cannot materialize a variable object.
     let emptyOfflineResult: GdbExpandExpressionResult | null = null;
     if (d.elfPath) {
       try {
@@ -427,15 +440,7 @@ export function useVariablePickerActions(d: VariablePickerActionsDeps) {
         if (result?.success) emptyOfflineResult = result;
       } catch {}
     }
-    // Fallback to runtime GDB
-    if (d.gdbStatus.running) {
-      try {
-        const result = await gdbExpandExpression({
-          expression: expr, maxArrayItems,
-        });
-        if (result?.success) return result;
-      } catch {}
-    }
+    if (emptyRuntimeResult) return emptyRuntimeResult;
     if (emptyOfflineResult) return emptyOfflineResult;
     if (!options?.silent) {
       d.setProfileMessage({ type: "info", text: d.language === "zh" ? `无法展开: ${expr}` : `Cannot expand: ${expr}` });

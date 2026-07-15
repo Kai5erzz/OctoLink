@@ -737,13 +737,28 @@ function App() {
     void safeListen<{
       expressions?: Array<{ expression?: string; valueType?: WatchVariable["value_type"] }>;
       reason?: string;
+      requestId?: string;
     }>("octolink-pid-watch-subscribe", (event) => {
       const expressions = event.payload?.expressions ?? [];
       const existing = new Set(watchVarsRef.current.map((item) => item.expression));
       const added: string[] = [];
+      const alreadySubscribed: string[] = [];
+      const streamExpressions: string[] = [];
+      const rejected: Array<{ expression: string; reason: string }> = [];
       for (const item of expressions) {
         const expression = item.expression?.trim();
-        if (!expression || expression.startsWith("stream:") || existing.has(expression)) continue;
+        if (!expression) {
+          rejected.push({ expression: "", reason: "empty_expression" });
+          continue;
+        }
+        if (expression.startsWith("stream:")) {
+          streamExpressions.push(expression);
+          continue;
+        }
+        if (existing.has(expression)) {
+          alreadySubscribed.push(expression);
+          continue;
+        }
         existing.add(expression);
         added.push(expression);
         addWatchExpressionRef.current(expression, item.valueType, { plotVisible: true });
@@ -755,10 +770,30 @@ function App() {
             ? `PID 已自动加入 ${added.length} 个 Watch 变量`
             : `PID added ${added.length} watch variable${added.length === 1 ? "" : "s"}`,
         });
-        if (gdbStatusRef.current.connected_to_target && !watchRunningRef.current) {
-          setPidWatchAutoStartSignal((value) => value + 1);
-        }
       }
+      const connected = gdbStatusRef.current.connected_to_target;
+      const hasGdbSubscription = added.length > 0 || alreadySubscribed.length > 0;
+      const willPoll = watchRunningRef.current || (connected && hasGdbSubscription);
+      if (connected && hasGdbSubscription && !watchRunningRef.current) {
+        setPidWatchAutoStartSignal((value) => value + 1);
+      }
+      void emit("octolink-pid-watch-subscribe-result", {
+        requestId: event.payload?.requestId ?? null,
+        reason: event.payload?.reason ?? "pid_tuner",
+        accepted: [...added, ...alreadySubscribed, ...streamExpressions],
+        added,
+        alreadySubscribed,
+        streamExpressions,
+        rejected,
+        connected,
+        polling: willPoll,
+        status: rejected.length === expressions.length
+          ? "rejected"
+          : connected || streamExpressions.length > 0
+            ? "subscribed"
+            : "queued",
+        timestampMs: Date.now(),
+      });
     }).then((unlisten) => {
       if (disposed) unlisten();
       else cleanup = unlisten;

@@ -2,10 +2,12 @@ use serde_json::json;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::gdb::mi::send_gdb_mi_command_wait;
 use crate::state::{
     DebugInspectorState, GdbProcessState, InspectorBreakpointInfo, InspectorTargetSummary,
 };
@@ -332,21 +334,56 @@ pub fn start_gdb_process(
     let running_seq_for_thread = Arc::clone(&state.target_running_seq);
     let stopped_seq_for_thread = Arc::clone(&state.target_stopped_seq);
 
+    let (log_tx, log_rx) = mpsc::channel::<GdbLogEvent>();
+
+    // Batch-flush thread: collects log events from both stdout and stderr
+    // senders and emits them every BATCH_FLUSH_MS or when BATCH_MAX_LINES reached.
+    // Uses recv_timeout so quiet GDB output is still flushed promptly.
+    let batch_app = app.clone();
+    std::thread::spawn(move || {
+        let mut batch: Vec<GdbLogEvent> = Vec::new();
+        const BATCH_MAX_LINES: usize = 50;
+        const BATCH_FLUSH_MS: u64 = 50;
+
+        loop {
+            match log_rx.recv_timeout(Duration::from_millis(BATCH_FLUSH_MS)) {
+                Ok(event) => {
+                    batch.push(event);
+                    if batch.len() >= BATCH_MAX_LINES {
+                        let _ = batch_app.emit("gdb-log-batch", batch.as_slice());
+                        batch.clear();
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if !batch.is_empty() {
+                        let _ = batch_app.emit("gdb-log-batch", batch.as_slice());
+                        batch.clear();
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    if !batch.is_empty() {
+                        let _ = batch_app.emit("gdb-log-batch", batch.as_slice());
+                    }
+                    break;
+                }
+            }
+        }
+    });
+
     if let Some(stdout) = stdout {
+        let tx = log_tx.clone();
         let app_clone = app.clone();
         std::thread::spawn(move || {
             let reader = BufReader::new(stdout);
+
             for line in reader.lines() {
                 match line {
                     Ok(ref line_str) => {
-                        let _ = app_clone.emit(
-                            "gdb-log",
-                            &GdbLogEvent {
-                                stream: "stdout".to_string(),
-                                line: line_str.clone(),
-                                timestamp_ms: timestamp_ms(),
-                            },
-                        );
+                        let _ = tx.send(GdbLogEvent {
+                            stream: "stdout".to_string(),
+                            line: line_str.clone(),
+                            timestamp_ms: timestamp_ms(),
+                        });
 
                         if let Ok(mut accs) = accumulators_for_thread.lock() {
                             for acc in accs.values_mut() {
@@ -489,25 +526,47 @@ pub fn start_gdb_process(
     }
 
     if let Some(stderr) = stderr {
-        let app_clone = app.clone();
+        let tx_err = log_tx;
         std::thread::spawn(move || {
             let reader = BufReader::new(stderr);
+
             for line in reader.lines() {
                 match line {
-                    Ok(line) => {
-                        let _ = app_clone.emit(
-                            "gdb-log",
-                            &GdbLogEvent {
-                                stream: "stderr".to_string(),
-                                line,
-                                timestamp_ms: timestamp_ms(),
-                            },
-                        );
+                    Ok(line_str) => {
+                        let _ = tx_err.send(GdbLogEvent {
+                            stream: "stderr".to_string(),
+                            line: line_str,
+                            timestamp_ms: timestamp_ms(),
+                        });
                     }
                     Err(_) => break,
                 }
             }
         });
+    }
+
+    // Consume every initialization response before exposing the session. This
+    // prevents a late untracked ^done record from being captured as the first
+    // UI/MCP command's response.
+    let initialization = (|| -> Result<(), String> {
+        let _command_guard = state.command_lock.lock().map_err(|e| e.to_string())?;
+        for command in [
+            "-gdb-set mi-async on",
+            "-gdb-set pagination off",
+            "-gdb-set width 0",
+            "-gdb-set print elements 0",
+            "-gdb-set print repeats 0",
+            "-interpreter-exec console \"set print demangle on\"",
+            "-interpreter-exec console \"set print asm-demangle on\"",
+            "-enable-pretty-printing",
+        ] {
+            send_gdb_mi_command_wait(command, 1500, state, Some(app), false)?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = initialization {
+        let _ = stop_gdb_process(state);
+        return Err(format!("Failed to initialize GDB/MI session: {}", error));
     }
 
     Ok(GdbStatus {

@@ -145,6 +145,29 @@ export interface WriteGdbVariableResult {
   error?: string | null;
 }
 
+export interface PidWriteTransactionEntry {
+  expression: string;
+  requestedValue: string;
+  previousValue?: string | null;
+  readBackValue?: string | null;
+  success: boolean;
+  verified: boolean;
+  rolledBack: boolean;
+  rollbackReadBackValue?: string | null;
+  error?: string | null;
+}
+
+export interface PidWriteTransactionResult {
+  success: boolean;
+  rolledBack: boolean;
+  targetStateBefore: string;
+  targetStateAfter: string;
+  resumed: boolean;
+  elapsedMs: number;
+  writes: PidWriteTransactionEntry[];
+  error?: string | null;
+}
+
 export interface ReadMemoryBytesResult {
   address: string;
   length: number;

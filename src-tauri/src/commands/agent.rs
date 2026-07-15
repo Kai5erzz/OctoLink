@@ -1,7 +1,15 @@
 use reqwest::header::{ACCEPT, ACCEPT_ENCODING, USER_AGENT};
 use serde::Deserialize;
 use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::Mutex;
 use std::time::Duration;
+use tokio::sync::oneshot;
+
+#[derive(Default)]
+pub struct AgentRequestRegistry {
+    pending: Mutex<HashMap<String, oneshot::Sender<()>>>,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -10,10 +18,14 @@ pub struct AgentChatCompletionRequest {
     pub api_key: String,
     pub body: Value,
     pub timeout_ms: Option<u64>,
+    pub request_id: Option<String>,
 }
 
 #[tauri::command]
-pub async fn agent_chat_completion(request: AgentChatCompletionRequest) -> Result<Value, String> {
+pub async fn agent_chat_completion(
+    request: AgentChatCompletionRequest,
+    registry: tauri::State<'_, AgentRequestRegistry>,
+) -> Result<Value, String> {
     let endpoint = normalize_openai_chat_endpoint(request.endpoint.trim());
     if endpoint.is_empty() {
         return Err("API endpoint is required".to_string());
@@ -37,28 +49,47 @@ pub async fn agent_chat_completion(request: AgentChatCompletionRequest) -> Resul
         .build()
         .map_err(|e| format!("Failed to create API client: {}", e))?;
 
-    let response = client
-        .post(endpoint)
-        .header(ACCEPT, "application/json")
-        .header(ACCEPT_ENCODING, "identity")
-        .header(USER_AGENT, "OctoLink PID Agent")
-        .bearer_auth(request.api_key.trim())
-        .json(&request.body)
-        .send()
-        .await
-        .map_err(format_reqwest_error("API request failed", timeout_ms))?;
+    let request_id = request
+        .request_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let cancel_rx = if let Some(id) = request_id.as_ref() {
+        let (cancel_tx, cancel_rx) = oneshot::channel();
+        let previous = registry
+            .pending
+            .lock()
+            .map_err(|e| e.to_string())?
+            .insert(id.clone(), cancel_tx);
+        if let Some(previous) = previous {
+            let _ = previous.send(());
+        }
+        Some(cancel_rx)
+    } else {
+        None
+    };
 
-    let status = response.status();
-    let content_encoding = response
-        .headers()
-        .get(reqwest::header::CONTENT_ENCODING)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("identity")
-        .to_string();
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| {
+    let operation = async {
+        let response = client
+            .post(endpoint)
+            .header(ACCEPT, "application/json")
+            .header(ACCEPT_ENCODING, "identity")
+            .header(USER_AGENT, "OctoLink PID Agent")
+            .bearer_auth(request.api_key.trim())
+            .json(&request.body)
+            .send()
+            .await
+            .map_err(format_reqwest_error("API request failed", timeout_ms))?;
+
+        let status = response.status();
+        let content_encoding = response
+            .headers()
+            .get(reqwest::header::CONTENT_ENCODING)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("identity")
+            .to_string();
+        let bytes = response.bytes().await.map_err(|e| {
             if e.is_timeout() {
                 format!(
                     "API response timed out while reading the model output after {}s (status {}, content-encoding {}). Increase the Agent API timeout or use a faster model.",
@@ -75,28 +106,60 @@ pub async fn agent_chat_completion(request: AgentChatCompletionRequest) -> Resul
                 )
             }
         })?;
-    let text = String::from_utf8_lossy(&bytes).to_string();
-    if !status.is_success() {
-        let body = text.chars().take(1200).collect::<String>();
-        return Err(format!(
-            "API {} (content-encoding {}): {}",
-            status.as_u16(),
-            content_encoding,
-            if body.trim().is_empty() {
-                "<empty response body>".to_string()
-            } else {
-                body
-            },
-        ));
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        if !status.is_success() {
+            let body = text.chars().take(1200).collect::<String>();
+            return Err(format!(
+                "API {} (content-encoding {}): {}",
+                status.as_u16(),
+                content_encoding,
+                if body.trim().is_empty() {
+                    "<empty response body>".to_string()
+                } else {
+                    body
+                },
+            ));
+        }
+        serde_json::from_str::<Value>(&text).map_err(|e| {
+            format!(
+                "API returned non-JSON response: {} (content-encoding {}): {}",
+                e,
+                content_encoding,
+                text.chars().take(600).collect::<String>(),
+            )
+        })
+    };
+
+    let result = if let Some(cancel_rx) = cancel_rx {
+        tokio::select! {
+            result = operation => result,
+            _ = cancel_rx => Err("Agent request cancelled".to_string()),
+        }
+    } else {
+        operation.await
+    };
+
+    if let Some(id) = request_id {
+        if let Ok(mut pending) = registry.pending.lock() {
+            pending.remove(&id);
+        }
     }
-    serde_json::from_str::<Value>(&text).map_err(|e| {
-        format!(
-            "API returned non-JSON response: {} (content-encoding {}): {}",
-            e,
-            content_encoding,
-            text.chars().take(600).collect::<String>(),
-        )
-    })
+    result
+}
+
+#[tauri::command]
+pub fn cancel_agent_request(
+    request_id: String,
+    registry: tauri::State<'_, AgentRequestRegistry>,
+) -> Result<bool, String> {
+    let sender = registry
+        .pending
+        .lock()
+        .map_err(|e| e.to_string())?
+        .remove(request_id.trim());
+    Ok(sender
+        .map(|sender| sender.send(()).is_ok())
+        .unwrap_or(false))
 }
 
 fn effective_agent_timeout_ms(timeout_ms: Option<u64>) -> u64 {

@@ -8,6 +8,7 @@ OctoLink exposes an embedded MCP (Model Context Protocol) server so that AI agen
 
 - Binds to `127.0.0.1:<port>` (default **48731**).
 - Each message is a single line of JSON terminated by `\n`.
+- The TCP server accepts multiple concurrent localhost clients, capped at 8 active connections.
 - This is **not** HTTP / streamable-http yet. See [Future Plans](#future-plans) for the roadmap.
 
 ## Starting the Server
@@ -106,6 +107,8 @@ These high-level tools interact with the Agent Debug Inspector window. All are r
 | Tool | Description | Required params |
 |------|-------------|-----------------|
 | `debug_get_session_state` | Returns Inspector session snapshot: target status, breakpoints, recent variables, timeline summary (last 20 events), current source location | - |
+| `debug_list_variables` | Searches global/static candidates directly from the current ELF DWARF index. Supports name/type/source filtering and does not access target memory. | - (optional: `query`, `maxResults`, `includeStatic`, `includeSystemFiles`) |
+| `debug_inspect_variable` | Reads one expression through GDB/MI variable objects and returns its current value plus structured fields/array items. Handles typedefs, pointers, anonymous aggregates, C++ access groups, and pretty-printers. The target must already be stopped. | `expression` (optional: `maxChildren`, `includeRaw`) |
 | `debug_get_source_context` | Returns a source code snippet around a given file:line. If file/line omitted, uses the Inspector's current execution position. Supports `contextLines` (default 20, max 100) and `sourceRoot` for path resolution. | - (optional: `file`, `line`, `sourceRoot`, `contextLines`) |
 | `debug_open_source_location` | Sets the Inspector's current source location. The Inspector window will jump to this position on next refresh and record a timeline event. | `file`, `line` |
 | `debug_clear_session_timeline` | Clears the Inspector timeline log. Does not affect breakpoints or variable cache. | - |
@@ -114,6 +117,28 @@ These high-level tools interact with the Agent Debug Inspector window. All are r
 | `debug_get_breakpoint_hits` | Returns breakpoint-hit timeline events plus current breakpoint hit counts. | - |
 | `debug_get_variable_history` | Returns recent Inspector variable samples for trend review. Supports optional `expression` filter and `limit`. | - |
 | `debug_diagnose_session` | Agent-oriented diagnostic bundle: target summary, recommendations, recent errors, timeline, breakpoint hits, and variable-change summary. Recommended as the first MCP call in an active debug session. | - |
+
+#### ELF variable discovery and inspection
+
+Use the high-level Inspector tools instead of parsing `info variables` or `ptype` text in the client:
+
+1. Call `debug_get_session_state` to check the ELF, GDB connection, and target state.
+2. Call `debug_list_variables({ "query": "motor" })` to select an exact expression from DWARF data.
+3. If the target is running, use telemetry for uninterrupted live data, or call `target_interrupt` once.
+4. Call `debug_inspect_variable({ "expression": "controller::state" })` after the target is stopped.
+5. Reuse an expandable child's returned `expression` to inspect the next level.
+
+`debug_list_variables` never reads target memory. `debug_inspect_variable` never halts, resumes, or writes the target; it returns a structured next action when the target is running or the GDB command lane is busy. Set `includeRaw:true` only when diagnosing GDB/MI compatibility.
+
+Example:
+
+```json
+{ "query": "controller state", "maxResults": 50 }
+```
+
+```json
+{ "expression": "controller::state", "maxChildren": 64 }
+```
 
 ### Advanced debug workflow tools
 
@@ -427,8 +452,8 @@ Avoid issuing many parallel GDB requests from a client; OctoLink serializes GDB 
 
 ## Known Limitations
 
-- **Single connection:** The server handles one TCP connection at a time. Subsequent connections block until the current one disconnects.
-- **Synchronous:** Requests are processed sequentially; there is no parallel dispatch.
+- **Per-connection request order:** Each TCP connection processes requests sequentially. Different clients may connect concurrently, up to the active connection cap.
+- **Connection cap:** The TCP server caps active client connections at 8 and closes idle connections after roughly 30 minutes.
 - **No auth:** Any process on localhost can connect. There is no authentication or access control.
 - **No streaming:** Results are returned as single JSON responses; there is no SSE or streaming transport.
 - **Target must be halted:** Memory read/write tools require the target to be stopped. Calling them while the target is running produces an error.
@@ -492,12 +517,12 @@ pwsh scripts/mcp-proxy-smoke.ps1 -Build
 ### Limitations
 
 - **GUI must be running:** The OctoLink GUI must be open with the MCP server started before the proxy can connect. The proxy exits with code 2 if the connection fails.
-- **Single session:** The underlying TCP server handles one connection at a time. Running multiple proxy instances simultaneously will fail.
+- **Concurrent clients:** The underlying TCP server accepts multiple proxy/client connections, capped at 8 active connections. Tool calls still share the same OctoLink debug backend, so avoid issuing conflicting target-control requests from several clients at once.
 - **Notifications:** JSON-RPC notifications (messages without an `id` field) are forwarded but have no response. The proxy skips waiting for a response after sending a notification.
 - **Read timeout:** The proxy skips response reads for notifications, and waits up to 30 seconds for request responses. Very long-running tool calls may still time out.
 
 ## Future Plans
 
 - **True MCP transport:** Implement the official MCP streamable-HTTP transport so standard MCP clients (Claude Desktop, etc.) can connect without a custom bridge.
-- **Multi-client:** Support multiple simultaneous connections with per-session state.
+- **Per-client sessions:** Add richer per-client session metadata on top of the current concurrent TCP connections.
 - **Authentication:** Add a shared-secret or token-based auth layer for the TCP listener.

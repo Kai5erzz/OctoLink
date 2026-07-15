@@ -74,12 +74,12 @@ pub fn send_gdb_mi_command_no_wait(
         if let Some(app_handle) = app {
             let debug_line = format!("[octolink -> gdb no-wait] {}", command_body);
             let _ = app_handle.emit(
-                "gdb-log",
-                &GdbLogEvent {
+                "gdb-log-batch",
+                &[GdbLogEvent {
                     stream: "octolink".to_string(),
                     line: debug_line,
                     timestamp_ms: timestamp_ms(),
-                },
+                }],
             );
         }
     }
@@ -189,12 +189,12 @@ fn send_gdb_mi_command_wait_inner(
         if let Some(app_handle) = app {
             let debug_line = format!("[octolink -> gdb] {}{}", token, command_body);
             let _ = app_handle.emit(
-                "gdb-log",
-                &GdbLogEvent {
+                "gdb-log-batch",
+                &[GdbLogEvent {
                     stream: "octolink".to_string(),
                     line: debug_line,
                     timestamp_ms: timestamp_ms(),
-                },
+                }],
             );
         }
     }

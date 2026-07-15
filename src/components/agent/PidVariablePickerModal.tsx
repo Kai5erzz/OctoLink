@@ -21,6 +21,9 @@ const ROLE_TEXT = {
     source: "来源",
     latest: "当前值",
     samples: "样本",
+    type: "类型",
+    updated: "最近更新",
+    match: "匹配依据",
     choose: "选择此变量",
     cancel: "取消",
     empty: "没有匹配的变量。请检查 ELF、GDB 监视或串口数据流。",
@@ -43,6 +46,9 @@ const ROLE_TEXT = {
     source: "Source",
     latest: "Latest",
     samples: "Samples",
+    type: "Type",
+    updated: "Updated",
+    match: "Match reason",
     choose: "Choose variable",
     cancel: "Cancel",
     empty: "No matching variables. Check ELF, GDB watch, or serial streams.",
@@ -85,8 +91,9 @@ export function PidVariablePickerModal({
         if (!q) return true;
         return `${item.expression} ${item.label} ${item.source}`.toLowerCase().includes(q);
       })
+      .sort((a, b) => roleScore(b, role) - roleScore(a, role) || sourceRank(a.source) - sourceRank(b.source) || a.label.localeCompare(b.label))
       .slice(0, 600);
-  }, [options, query, source]);
+  }, [options, query, role, source]);
 
   const selectedOption = options.find((item) => item.expression === selected) ?? options.find((item) => item.expression === value);
 
@@ -161,6 +168,9 @@ export function PidVariablePickerModal({
                 <div><span>{t.source}</span><strong>{selectedOption.source.toUpperCase()}</strong></div>
                 <div><span>{t.latest}</span><code>{selectedOption.latest != null ? String(selectedOption.latest) : selectedOption.latestRaw || "-"}</code></div>
                 <div><span>{t.samples}</span><strong>{selectedOption.sampleCount}</strong></div>
+                <div><span>{t.type}</span><strong>{selectedOption.valueType}</strong></div>
+                <div><span>{t.updated}</span><strong>{formatAge(selectedOption.updatedAtMs, language)}</strong></div>
+                <div><span>{t.match}</span><strong>{matchReason(selectedOption, role, language)}</strong></div>
                 <div className="pid-picker-expression"><span>Expression</span><code>{selectedOption.expression}</code></div>
               </>
             ) : (
@@ -175,6 +185,45 @@ export function PidVariablePickerModal({
       </div>
     </div>
   );
+}
+
+function sourceRank(source: PidSourceKind): number {
+  return source === "gdb" ? 0 : source === "stream" ? 1 : 2;
+}
+
+function roleScore(option: PidRuntimeOption, role: PidPickRole): number {
+  const text = `${option.expression} ${option.label}`.toLowerCase();
+  const patterns: Record<PidPickRole, RegExp[]> = {
+    kp: [/(^|[_\W])kp([_\W]|$)/, /p_gain/, /gain_p/],
+    ki: [/(^|[_\W])ki([_\W]|$)/, /i_gain/, /gain_i/],
+    kd: [/(^|[_\W])kd([_\W]|$)/, /d_gain/, /gain_d/],
+    setpoint: [/set_?point/, /target/, /reference/, /goal/, /目标/],
+    processVariable: [/feedback/, /actual/, /measured/, /process/, /sensor/, /speed/, /angle/, /反馈/, /速度/, /角度/],
+    output: [/output/, /command/, /pwm/, /duty/, /current/, /输出/, /电流/],
+    error: [/(^|[_\W])err(or)?([_\W]|$)/, /deviation/, /误差/],
+  };
+  let score = patterns[role].reduce((total, pattern) => total + (pattern.test(text) ? 20 : 0), 0);
+  if (option.source === "gdb") score += 5;
+  if (option.sampleCount > 0) score += 5;
+  if (option.latest != null) score += 3;
+  return score;
+}
+
+function matchReason(option: PidRuntimeOption, role: PidPickRole, language: "zh" | "en"): string {
+  if (option.matchReason) return option.matchReason;
+  const score = roleScore(option, role);
+  if (score >= 28) return language === "zh" ? "名称、来源和实时数据高度匹配" : "Strong name, source, and live-data match";
+  if (score >= 20) return language === "zh" ? "变量名称与当前角色匹配" : "Variable name matches this role";
+  if (option.sampleCount > 0) return language === "zh" ? "已有实时样本，可人工确认" : "Live samples available for manual review";
+  return language === "zh" ? "真实候选变量，需人工确认" : "Real candidate; manual review required";
+}
+
+function formatAge(timestampMs: number | null, language: "zh" | "en"): string {
+  if (timestampMs == null || timestampMs <= 0) return language === "zh" ? "无实时样本" : "No live sample";
+  const ageMs = Math.max(0, Date.now() - timestampMs);
+  if (ageMs < 1000) return language === "zh" ? "刚刚" : "Just now";
+  if (ageMs < 60_000) return `${Math.round(ageMs / 1000)}s`;
+  return `${Math.round(ageMs / 60_000)}min`;
 }
 
 export type { PidPickRole };

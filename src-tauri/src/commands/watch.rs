@@ -51,8 +51,8 @@ pub fn watch_poll(
 
     {
         let _ = app.emit(
-            "gdb-log",
-            &GdbLogEvent {
+            "gdb-log-batch",
+            &[GdbLogEvent {
                 stream: "octolink".to_string(),
                 line: format!(
                     "[watch] poll mode={} exprs={} run_delay={}ms",
@@ -61,7 +61,7 @@ pub fn watch_poll(
                     run_delay
                 ),
                 timestamp_ms: timestamp_ms(),
-            },
+            }],
         );
     }
 

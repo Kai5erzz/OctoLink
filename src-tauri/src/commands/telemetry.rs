@@ -10,6 +10,7 @@ pub struct TelemetryHistorySnapshotRequest {
     pub source: Option<String>,
     pub key: Option<String>,
     pub time_window_ms: Option<u64>,
+    pub since_ms: Option<u128>,
     pub limit_per_series: Option<usize>,
     pub max_series: Option<usize>,
 }
@@ -61,9 +62,11 @@ pub fn get_telemetry_history_snapshot(
     state: State<'_, TelemetryHistoryState>,
 ) -> Result<TelemetryHistorySnapshotResult, String> {
     let generated_at_ms = timestamp_ms();
-    let since_ms = request
-        .time_window_ms
-        .map(|window| generated_at_ms.saturating_sub(window as u128));
+    let since_ms = request.since_ms.or_else(|| {
+        request
+            .time_window_ms
+            .map(|window| generated_at_ms.saturating_sub(window as u128))
+    });
     let limit_per_series = request.limit_per_series.unwrap_or(600).clamp(1, 5000);
     let max_series = request.max_series.unwrap_or(160).clamp(1, 512);
     let mut series = state.get_history(

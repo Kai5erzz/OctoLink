@@ -322,7 +322,7 @@ export interface SymbolCacheFile {
   expandedByExpression?: Record<string, GdbExpandExpressionResult>;
 }
 
-export const SYMBOL_CACHE_PARSER_VERSION = 4;
+export const SYMBOL_CACHE_PARSER_VERSION = 5;
 
 export function getSymbolCachePath(elf: string): string {
   return elf + ".octolink.symbol-cache.json";

@@ -1,15 +1,13 @@
-import React from "react";
+import React, { lazy, Suspense } from "react";
 import ReactDOM from "react-dom/client";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import App from "./App";
 import { AppErrorBoundary } from "./app/AppErrorBoundary";
-import { InspectorApp } from "./inspector/InspectorApp";
-import { OctoPetApp } from "./pet/OctoPetApp";
-import { PidTunerWindowApp } from "./pid/PidTunerWindowApp";
 import "./App.css";
-import "./inspector/inspector.css";
-import "./pet/octopet.css";
-import "./pid/pidTunerWindow.css";
+
+const App = lazy(() => import("./App"));
+const InspectorApp = lazy(() => import("./inspector/InspectorApp").then((module) => ({ default: module.InspectorApp })));
+const OctoPetApp = lazy(() => import("./pet/OctoPetApp").then((module) => ({ default: module.OctoPetApp })));
+const PidTunerWindowApp = lazy(() => import("./pid/PidTunerWindowApp").then((module) => ({ default: module.PidTunerWindowApp })));
 
 function detectInspectorWindow() {
   if (new URLSearchParams(window.location.search).get("window") === "inspector") return true;
@@ -50,7 +48,9 @@ if (isPetWindow) {
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <AppErrorBoundary>
-      {isPetWindow ? <OctoPetApp /> : isPidTunerWindow ? <PidTunerWindowApp /> : isInspectorWindow ? <InspectorApp /> : <App />}
+      <Suspense fallback={<div aria-hidden="true" style={{ width: "100vw", height: "100vh", background: "var(--bg)" }} />}>
+        {isPetWindow ? <OctoPetApp /> : isPidTunerWindow ? <PidTunerWindowApp /> : isInspectorWindow ? <InspectorApp /> : <App />}
+      </Suspense>
     </AppErrorBoundary>
   </React.StrictMode>,
 );

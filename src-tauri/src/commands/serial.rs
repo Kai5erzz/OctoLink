@@ -61,6 +61,8 @@ pub fn list_serial_ports() -> Result<Vec<SerialPortInfoDto>, String> {
 }
 
 /// Inner open logic shared by the Tauri command and MCP tool.
+/// This function is sync — it blocks to wait for the reader thread to exit.
+/// Callers can wrap it in `tauri::async_runtime::spawn_blocking` if needed.
 pub fn open_serial_inner(
     request: SerialOpenRequest,
     app: &AppHandle,

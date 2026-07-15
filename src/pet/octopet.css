@@ -33,6 +33,15 @@ body.octopet-document #root {
   --label-fg: #6c655a;
   --drag-x: 0;
   --drag-y: 0;
+  --drag-rotate: 0;
+  --drag-stretch: 0;
+  --drag-tail-y: 0;
+  --drag-swing: 0;
+  --drag-tip-swing: 0;
+  --drag-look-x: 0;
+  --drag-look-y: 0;
+  --drag-origin-x: 50%;
+  --drag-origin-y: 78%;
   --look-x: 0;
   --look-y: 0;
   position: relative;
@@ -44,6 +53,11 @@ body.octopet-document #root {
   background: transparent !important;
   border: 0;
   transform-origin: 50% 78%;
+}
+
+.octopet:focus-visible .octopet-label {
+  border-color: rgba(204, 107, 63, .72);
+  box-shadow: 0 0 0 2px rgba(204, 107, 63, .14);
 }
 
 .octopet.is-entering {
@@ -77,6 +91,7 @@ body.octopet-document #root {
   transform: translateX(-50%);
   transform-origin: bottom center;
   animation: op_bob 3.4s ease-in-out infinite;
+  will-change: transform;
 }
 
 .octopet-head {
@@ -92,6 +107,8 @@ body.octopet-document #root {
     inset 0 -6px 10px rgba(120, 50, 20, .25);
   transform: translateX(-50%);
   z-index: 5;
+  transition: transform 160ms ease;
+  will-change: transform;
 }
 
 .octopet-head::after {
@@ -106,7 +123,7 @@ body.octopet-document #root {
 }
 
 .octopet.is-hovered .octopet-head {
-  transform: translateX(-50%) translateY(-2px);
+  transform: translateX(-50%) translateY(-2px) rotate(calc(var(--look-x) * 2deg));
 }
 
 .octopet-eye {
@@ -120,7 +137,6 @@ body.octopet-document #root {
   height: 16px;
   border-radius: 50%;
   background: #fdfbf5;
-  animation: op_blink 4.2s infinite;
 }
 
 .eye-round.left { left: 18px; }
@@ -135,6 +151,7 @@ body.octopet-document #root {
   border-radius: 50%;
   background: var(--ink);
   transform: translate(calc(var(--look-x) * 1.5px), calc(var(--look-y) * 1px));
+  transition: transform 90ms ease-out;
 }
 
 .octopet.is-blinking .eye-round {
@@ -683,6 +700,8 @@ body.octopet-document #root {
   text-overflow: ellipsis;
   box-shadow: 0 1px 2px rgba(60, 45, 25, .06);
   transform: translateX(-50%);
+  pointer-events: none;
+  transition: opacity 180ms ease, transform 180ms ease;
 }
 
 .octopet.mood-debugging .octopet-body { animation: op_nod 2.6s ease-in-out infinite; }
@@ -702,6 +721,14 @@ body.octopet-document #root {
 .octopet.mood-resetting .octopet-body { animation: op_spin_body 2s ease-in-out infinite; }
 .octopet.mood-reading .octopet-body { animation: op_bob 4s ease-in-out infinite; }
 .octopet.mood-dragging .octopet-body { animation: op_stretch 1.6s ease-in-out infinite; }
+.octopet.mood-celebrating {
+  --pet: #d97643;
+  --pet-mid: #d2703f;
+  --pet-dark: #b95331;
+  --pet-grad: linear-gradient(160deg, #ec8a52, #d2703f);
+}
+.octopet.mood-celebrating .octopet-body { animation: op_cheer 1s ease-in-out infinite; }
+.octopet.mood-sleeping .octopet-body { animation: op_sleep 5s ease-in-out infinite; }
 
 .octopet.mood-debugging .eye-round,
 .octopet.mood-writing .eye-round,
@@ -721,6 +748,28 @@ body.octopet-document #root {
 }
 
 .octopet.mood-error .eye-x {
+  display: block;
+}
+
+.octopet.mood-celebrating .eye-round,
+.octopet.mood-sleeping .eye-round,
+.octopet.mood-wandering.action-pet .eye-round,
+.octopet.mood-wandering.action-wave .eye-round,
+.octopet.mood-wandering.action-bounce .eye-round,
+.octopet.mood-wandering.action-stretch .eye-round,
+.octopet.mood-wandering.action-sleepy .eye-round,
+.octopet.mood-wandering.action-celebrate .eye-round {
+  display: none;
+}
+
+.octopet.mood-celebrating .eye-happy,
+.octopet.mood-sleeping .eye-happy,
+.octopet.mood-wandering.action-pet .eye-happy,
+.octopet.mood-wandering.action-wave .eye-happy,
+.octopet.mood-wandering.action-bounce .eye-happy,
+.octopet.mood-wandering.action-stretch .eye-happy,
+.octopet.mood-wandering.action-sleepy .eye-happy,
+.octopet.mood-wandering.action-celebrate .eye-happy {
   display: block;
 }
 
@@ -746,9 +795,178 @@ body.octopet-document #root {
   display: block;
 }
 
+.octopet.mood-celebrating .prop-party,
+.octopet.mood-celebrating .prop-confetti,
+.octopet.mood-celebrating .prop-sparkle,
+.octopet.mood-sleeping .prop-zzz,
+.octopet.mood-sleeping .prop-scarf,
+.octopet.action-wave .prop-sparkle,
+.octopet.action-curious .prop-magnifier,
+.octopet.action-bounce .prop-sparkle,
+.octopet.action-sleepy .prop-zzz,
+.octopet.action-sleepy .prop-scarf,
+.octopet.action-celebrate .prop-party,
+.octopet.action-celebrate .prop-confetti,
+.octopet.action-celebrate .prop-sparkle,
+.octopet.action-pet .prop-sparkle {
+  display: block;
+}
+
 .octopet.mood-receiving .prop-headphones,
 .octopet.mood-serial .prop-headphones {
   animation: op_nod 1.1s ease-in-out infinite;
+}
+
+.octopet.action-pet .octopet-head {
+  animation: op_head_pet 680ms cubic-bezier(.2, .85, .25, 1) both;
+}
+
+.octopet.mood-wandering.action-wave .octopet-body {
+  animation: op_wave_body 1.6s ease-in-out both;
+}
+
+.octopet.mood-wandering.action-wave .tentacle-5 > span {
+  animation: op_wave_tentacle 320ms ease-in-out 4;
+}
+
+.octopet.mood-wandering.action-curious .octopet-body {
+  animation: op_curious 1.7s ease-in-out both;
+}
+
+.octopet.mood-wandering.action-curious .eye-round span {
+  animation: op_scan 1.7s ease-in-out both;
+}
+
+.octopet.mood-wandering.action-bounce .octopet-body {
+  animation: op_bounce_play 1.15s cubic-bezier(.2, .8, .25, 1) both;
+}
+
+.octopet.mood-wandering.action-bounce .octopet-shadow {
+  animation: op_shadow_hop 1.15s cubic-bezier(.2, .8, .25, 1) both;
+}
+
+.octopet.mood-wandering.action-stretch .octopet-body {
+  animation: op_stretch_play 1.7s ease-in-out both;
+}
+
+.octopet.mood-wandering.action-stretch .tentacle-1 > span,
+.octopet.mood-wandering.action-stretch .tentacle-5 > span {
+  animation: op_stretch_tentacle 1.7s ease-in-out both;
+}
+
+.octopet.mood-wandering.action-sleepy .octopet-body {
+  animation: op_sleep 4.2s ease-in-out infinite;
+}
+
+.octopet.mood-wandering.action-celebrate {
+  --pet: #d97643;
+  --pet-mid: #d2703f;
+  --pet-dark: #b95331;
+  --pet-grad: linear-gradient(160deg, #ec8a52, #d2703f);
+}
+
+.octopet.mood-wandering.action-celebrate .octopet-body {
+  animation: op_cheer .9s ease-in-out infinite;
+}
+
+.octopet[class*="action-"] .octopet-label {
+  animation: op_label_pop 260ms ease-out both;
+}
+
+.octopet.is-physics-active .octopet-body {
+  animation: none;
+  transform-origin: var(--drag-origin-x) var(--drag-origin-y);
+  transform:
+    translateX(calc(-50% + var(--drag-x) * 1px))
+    translateY(calc(var(--drag-y) * 1px))
+    rotate(calc(var(--drag-rotate) * 1deg))
+    scaleX(calc(1 - var(--drag-stretch) * .28))
+    scaleY(calc(1 + var(--drag-stretch) * .82));
+}
+
+.octopet.is-physics-active .octopet-head {
+  transform:
+    translateX(calc(-50% + var(--drag-x) * -.24px))
+    translateY(calc(var(--drag-y) * -.16px))
+    rotate(calc(var(--drag-rotate) * -.18deg));
+  transition: none;
+}
+
+.octopet.mood-dragging .eye-round span {
+  transform: translate(
+    calc(var(--drag-look-x) * 2px),
+    calc(var(--drag-look-y) * 1.5px)
+  );
+  transition: none;
+}
+
+.octopet.is-physics-active .octopet-tentacle > span {
+  animation: none;
+  transition: none;
+  will-change: transform;
+}
+
+.octopet.is-physics-active .tentacle-1 > span {
+  transform:
+    translateX(calc(var(--drag-x) * .12px))
+    translateY(calc(var(--drag-y) * .04px))
+    rotate(calc(var(--drag-swing) * .58deg + var(--drag-tip-swing) * .34deg))
+    skewX(calc(var(--drag-swing) * -.05deg))
+    scaleY(calc(1 + var(--drag-stretch) * .48 + var(--drag-tail-y)));
+}
+
+.octopet.is-physics-active .tentacle-2 > span {
+  transform:
+    translateX(calc(var(--drag-x) * .1px))
+    translateY(calc(var(--drag-y) * .035px))
+    rotate(calc(var(--drag-swing) * .51deg + var(--drag-tip-swing) * .27deg))
+    skewX(calc(var(--drag-swing) * -.045deg))
+    scaleY(calc(1 + var(--drag-stretch) * .44 + var(--drag-tail-y) * .9));
+}
+
+.octopet.is-physics-active .tentacle-3 > span {
+  transform:
+    translateX(calc(var(--drag-x) * .08px))
+    translateY(calc(var(--drag-y) * .03px))
+    rotate(calc(var(--drag-swing) * .44deg + var(--drag-tip-swing) * .22deg))
+    skewX(calc(var(--drag-swing) * -.04deg))
+    scaleY(calc(1 + var(--drag-stretch) * .4 + var(--drag-tail-y) * .82));
+}
+
+.octopet.is-physics-active .tentacle-4 > span {
+  transform:
+    translateX(calc(var(--drag-x) * .1px))
+    translateY(calc(var(--drag-y) * .035px))
+    rotate(calc(var(--drag-swing) * .51deg + var(--drag-tip-swing) * .27deg))
+    skewX(calc(var(--drag-swing) * -.045deg))
+    scaleY(calc(1 + var(--drag-stretch) * .44 + var(--drag-tail-y) * .9));
+}
+
+.octopet.is-physics-active .tentacle-5 > span {
+  transform:
+    translateX(calc(var(--drag-x) * .12px))
+    translateY(calc(var(--drag-y) * .04px))
+    rotate(calc(var(--drag-swing) * .58deg + var(--drag-tip-swing) * .34deg))
+    skewX(calc(var(--drag-swing) * -.05deg))
+    scaleY(calc(1 + var(--drag-stretch) * .48 + var(--drag-tail-y)));
+}
+
+.octopet.is-physics-active .octopet-shadow {
+  animation: none;
+  opacity: calc(.82 - var(--drag-stretch) * 1.8);
+  transform:
+    translateX(calc(-50% + var(--drag-x) * .08px))
+    scaleX(calc(1 + var(--drag-stretch) * 1.8));
+}
+
+.octopet.is-settling .octopet-label {
+  opacity: .76;
+  transform: translateX(-50%) translateY(2px) scale(.98);
+}
+
+.octopet.is-dragging .octopet-label {
+  opacity: 0;
+  transform: translateX(-50%) translateY(5px) scale(.94);
 }
 
 @keyframes op_enter {
@@ -759,6 +977,76 @@ body.octopet-document #root {
 @keyframes op_bob {
   0%, 100% { transform: translateX(-50%) translateY(0) rotate(-1deg); }
   50% { transform: translateX(-50%) translateY(-7px) rotate(1deg); }
+}
+
+@keyframes op_cheer {
+  0%, 100% { transform: translateX(-50%) translateY(0) rotate(-2deg); }
+  50% { transform: translateX(-50%) translateY(-12px) rotate(2deg); }
+}
+
+@keyframes op_sleep {
+  0%, 100% { transform: translateX(-50%) translateY(1px) rotate(-1deg) scaleY(.98); }
+  50% { transform: translateX(-50%) translateY(-3px) rotate(1deg) scaleY(1.02); }
+}
+
+@keyframes op_head_pet {
+  0%, 100% { transform: translateX(-50%) translateY(0) scale(1); }
+  35% { transform: translateX(-50%) translateY(3px) scaleX(1.08) scaleY(.9); }
+  65% { transform: translateX(-50%) translateY(-2px) scaleX(.96) scaleY(1.05); }
+}
+
+@keyframes op_wave_body {
+  0%, 100% { transform: translateX(-50%) rotate(0); }
+  25% { transform: translateX(-53%) translateY(-3px) rotate(-4deg); }
+  70% { transform: translateX(-52%) translateY(-1px) rotate(-3deg); }
+}
+
+@keyframes op_wave_tentacle {
+  0%, 100% { transform: rotate(10deg); }
+  50% { transform: rotate(58deg) translateY(-4px); }
+}
+
+@keyframes op_curious {
+  0%, 100% { transform: translateX(-50%) translateY(0) rotate(0); }
+  30%, 72% { transform: translateX(-50%) translateY(-3px) rotate(6deg); }
+  48% { transform: translateX(-50%) translateY(-5px) rotate(-3deg); }
+}
+
+@keyframes op_scan {
+  0%, 100% { transform: translate(-1px, 0); }
+  34% { transform: translate(2px, -1px); }
+  68% { transform: translate(-2px, 1px); }
+}
+
+@keyframes op_bounce_play {
+  0%, 100% { transform: translateX(-50%) translateY(0) scaleX(1) scaleY(1); }
+  18% { transform: translateX(-50%) translateY(3px) scaleX(1.06) scaleY(.92); }
+  42% { transform: translateX(-50%) translateY(-16px) scaleX(.96) scaleY(1.05); }
+  64% { transform: translateX(-50%) translateY(0) scaleX(1.04) scaleY(.95); }
+  82% { transform: translateX(-50%) translateY(-6px) scale(1); }
+}
+
+@keyframes op_shadow_hop {
+  0%, 100% { transform: translateX(-50%) scaleX(1); opacity: .9; }
+  42% { transform: translateX(-50%) scaleX(.68); opacity: .4; }
+  64% { transform: translateX(-50%) scaleX(1.08); opacity: .8; }
+}
+
+@keyframes op_stretch_play {
+  0%, 100% { transform: translateX(-50%) translateY(0) scale(1); }
+  25% { transform: translateX(-50%) translateY(4px) scaleX(1.08) scaleY(.9); }
+  55% { transform: translateX(-50%) translateY(-8px) scaleX(.92) scaleY(1.12); }
+  76% { transform: translateX(-50%) translateY(-2px) scaleX(1.03) scaleY(.98); }
+}
+
+@keyframes op_stretch_tentacle {
+  0%, 100% { transform: rotate(0); }
+  45%, 70% { transform: rotate(34deg) translateY(2px); }
+}
+
+@keyframes op_label_pop {
+  from { opacity: .45; transform: translateX(-50%) translateY(3px) scale(.96); }
+  to { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
 }
 
 @keyframes op_shadow {
@@ -845,4 +1133,23 @@ body.octopet-document #root {
   0% { opacity: 0; transform: translateY(0) scale(.6); }
   40% { opacity: 1; }
   100% { opacity: 0; transform: translateY(-16px) scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .octopet,
+  .octopet *,
+  .octopet *::before,
+  .octopet *::after {
+    animation-duration: .001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .001ms !important;
+  }
+
+  .octopet.is-physics-active .octopet-body {
+    transform: translateX(-50%) !important;
+  }
+
+  .octopet.is-physics-active .octopet-tentacle > span {
+    transform: none !important;
+  }
 }

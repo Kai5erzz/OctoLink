@@ -25,6 +25,7 @@ pub fn run() {
         .manage(state::init_serial_port_state())
         .manage(state::init_debug_inspector_state())
         .manage(state::init_telemetry_history_state())
+        .manage(commands::agent::AgentRequestRegistry::default())
         .on_window_event(|window, event| {
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { .. } = event {
@@ -34,6 +35,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::agent::agent_chat_completion,
+            commands::agent::cancel_agent_request,
             commands::backend::get_backend_status,
             commands::toolchain::check_toolchain,
             commands::toolchain::check_workspace_health,
@@ -53,6 +55,7 @@ pub fn run() {
             commands::gdb::connect_gdb_to_openocd,
             commands::gdb::evaluate_expression,
             commands::gdb::write_gdb_variable,
+            commands::pid::pid_write_transaction,
             commands::gdb::batch_evaluate_expressions,
             commands::gdb::continue_target,
             commands::gdb::interrupt_target,

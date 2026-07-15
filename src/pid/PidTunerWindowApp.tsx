@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import "../styles/modals.css";
+import "../styles/variables.css";
+import "./pidTunerWindow.css";
+import "./pidWorkbench.css";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { PidTuningAgentPanel } from "../components/agent/PidTuningAgentPanel";
+import { PidWorkbench } from "./PidWorkbench";
 import { defaultPidApiSettings, normalizeOpenAiChatEndpoint, type PidAgentApiSettings, type PidRuntimeOption, parseNumericValue } from "../app/pidAgent";
 import {
   getGdbStatus,
@@ -100,10 +104,10 @@ const PID_WINDOW_TEXT = {
     // Timeline node labels
     timelineUser: "你",
     timelineAgent: "Agent",
-    timelineThinking: "Thinking",
-    timelineThinkingDone: "Thought",
-    timelineRead: "Read",
-    timelineWrite: "Write",
+    timelineThinking: "分析中",
+    timelineThinkingDone: "分析完成",
+    timelineRead: "读取",
+    timelineWrite: "写入",
     timelineSystem: "系统",
     timelineError: "错误",
   },
@@ -184,6 +188,8 @@ export function PidTunerWindowApp() {
   const watchHistoryRef = useRef<WatchHistoryMap>({});
   const streamHistoryRef = useRef<Record<string, StreamSamplePoint[]>>({});
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const snapshotRef = useRef<TelemetryHistorySnapshotResult | null>(null);
+  const refreshInFlightRef = useRef(false);
 
   const appendLog = useCallback((
     level: PidWindowLogLevel,
@@ -259,13 +265,15 @@ export function PidTunerWindowApp() {
     pushLog({
       role: "thinking",
       level: "info",
-      message: "Thinking",
-      body: "Reading current ELF/GDB/stream candidates, telemetry window and your instruction to build a recommendation…",
+      message: language === "zh" ? "分析中" : "Thinking",
+      body: language === "zh"
+        ? "正在读取当前 ELF、GDB、数据流候选、遥测窗口和本轮指令，并生成可审查的建议。"
+        : "Reading current ELF/GDB/stream candidates, telemetry window and your instruction to build a recommendation...",
       expanded: true,
     });
     window.dispatchEvent(new CustomEvent("octolink-pid-agent-request", { detail: { message } }));
     setChatDraft("");
-  }, [chatDraft, pushLog]);
+  }, [chatDraft, language, pushLog]);
 
   useEffect(() => {
     const el = chatScrollRef.current;
@@ -282,30 +290,49 @@ export function PidTunerWindowApp() {
   }, []);
 
   const refresh = useCallback(async () => {
+    if (refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
     if (!("__TAURI_INTERNALS__" in window)) {
       setSnapshot({ generatedAtMs: Date.now(), series: [] });
       setGdbStatus(disconnectedGdb);
       setStatus(PID_WINDOW_TEXT[loadLanguage()].browserPreview);
+      refreshInFlightRef.current = false;
       return;
     }
     try {
+      const previous = snapshotRef.current;
       const [nextSnapshot, nextGdb] = await Promise.all([
-        getTelemetryHistorySnapshot({ timeWindowMs: 120000, limitPerSeries: 1200, maxSeries: 180 }),
+        previous
+          ? getTelemetryHistorySnapshot({ sinceMs: Math.max(0, previous.generatedAtMs - 250), limitPerSeries: 80, maxSeries: 60 })
+          : getTelemetryHistorySnapshot({ timeWindowMs: 120000, limitPerSeries: 300, maxSeries: 60 }),
         getGdbStatus().catch(() => disconnectedGdb),
       ]);
-      setSnapshot(nextSnapshot);
+      const merged = previous ? mergeTelemetrySnapshots(previous, nextSnapshot, 120000, 300) : nextSnapshot;
+      snapshotRef.current = merged;
+      setSnapshot(merged);
       setGdbStatus(nextGdb);
       const lang = loadLanguage();
-      setStatus(`${nextSnapshot.series.length} ${PID_WINDOW_TEXT[lang].signals} / ${nextGdb.running ? nextGdb.target_state : PID_WINDOW_TEXT[lang].gdbStopped}`);
+      setStatus(`${merged.series.length} ${PID_WINDOW_TEXT[lang].signals} / ${nextGdb.running ? nextGdb.target_state : PID_WINDOW_TEXT[lang].gdbStopped}`);
     } catch (err) {
       setStatus(String(err));
+    } finally {
+      refreshInFlightRef.current = false;
     }
   }, []);
 
   useEffect(() => {
-    void refresh();
-    const id = window.setInterval(refresh, 1000);
-    return () => window.clearInterval(id);
+    let disposed = false;
+    let timer = 0;
+    const tick = async () => {
+      await refresh();
+      if (disposed) return;
+      timer = window.setTimeout(tick, document.visibilityState === "visible" ? 750 : 2500);
+    };
+    void tick();
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+    };
   }, [refresh]);
 
   useEffect(() => {
@@ -316,7 +343,7 @@ export function PidTunerWindowApp() {
       syncTheme();
     };
     refreshSettings();
-    const id = window.setInterval(refreshSettings, 1000);
+    const id = window.setInterval(refreshSettings, 2000);
     window.addEventListener("storage", refreshSettings);
     return () => {
       window.clearInterval(id);
@@ -514,7 +541,7 @@ export function PidTunerWindowApp() {
         </aside>
 
         <div className="pid-window-workspace">
-          <PidTuningAgentPanel
+          <PidWorkbench
             watchVars={runtime.watchVars}
             watchHistoryRef={watchHistoryRef}
             streamVariables={runtime.streamVariables}
@@ -522,7 +549,8 @@ export function PidTunerWindowApp() {
             gdbStatus={gdbStatus}
             apiSettings={apiSettings}
             symbolOptions={symbolOptions}
-            variant="window"
+            elfPath={elfPath}
+            workspacePath={localStorage.getItem("octolink.currentWorkspacePath") || ""}
             language={language}
             conversationHistory={conversationHistory}
             onLogInfo={(message, detail, overrides) => appendLog("info", message, detail, overrides)}
@@ -701,6 +729,43 @@ function TimelineNode({ entry, onToggle }: TimelineNodeProps) {
       </div>
     </li>
   );
+}
+
+function mergeTelemetrySnapshots(
+  previous: TelemetryHistorySnapshotResult,
+  incremental: TelemetryHistorySnapshotResult,
+  timeWindowMs: number,
+  limitPerSeries: number,
+): TelemetryHistorySnapshotResult {
+  const cutoff = incremental.generatedAtMs - timeWindowMs;
+  const seriesMap = new Map<string, TelemetrySeriesSnapshot>();
+  for (const item of previous.series) {
+    seriesMap.set(`${item.source}\u0000${item.key}`, item);
+  }
+  for (const item of incremental.series) {
+    const mapKey = `${item.source}\u0000${item.key}`;
+    const current = seriesMap.get(mapKey);
+    const sampleMap = new Map<number, (typeof item.samples)[number]>();
+    for (const sample of current?.samples ?? []) sampleMap.set(Number(sample.timestampMs), sample);
+    for (const sample of item.samples) sampleMap.set(Number(sample.timestampMs), sample);
+    const samples = [...sampleMap.values()]
+      .filter((sample) => Number(sample.timestampMs) >= cutoff)
+      .sort((a, b) => Number(a.timestampMs) - Number(b.timestampMs))
+      .slice(-limitPerSeries);
+    if (samples.length > 0) {
+      seriesMap.set(mapKey, { ...item, count: samples.length, samples });
+    }
+  }
+  const series = [...seriesMap.values()]
+    .map((item) => {
+      const samples = item.samples
+        .filter((sample) => Number(sample.timestampMs) >= cutoff)
+        .slice(-limitPerSeries);
+      return { ...item, count: samples.length, samples };
+    })
+    .filter((item) => item.samples.length > 0)
+    .sort((a, b) => Number(b.samples[b.samples.length - 1]?.timestampMs ?? 0) - Number(a.samples[a.samples.length - 1]?.timestampMs ?? 0));
+  return { generatedAtMs: incremental.generatedAtMs, series };
 }
 
 function convertTelemetrySnapshot(series: TelemetrySeriesSnapshot[]) {

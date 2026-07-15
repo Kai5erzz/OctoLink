@@ -368,8 +368,14 @@ fn telemetry_condition_matches(sample: &TelemetrySample, condition: &str) -> boo
             return match op {
                 ">=" => value >= target,
                 "<=" => value <= target,
-                "==" => (value - target).abs() < f64::EPSILON,
-                "!=" => (value - target).abs() >= f64::EPSILON,
+                "==" => {
+                    let diff = (value - target).abs();
+                    diff < 1e-6 || diff < 1e-4 * target.abs()
+                }
+                "!=" => {
+                    let diff = (value - target).abs();
+                    !(diff < 1e-6 || diff < 1e-4 * target.abs())
+                }
                 ">" => value > target,
                 "<" => value < target,
                 _ => false,
@@ -635,15 +641,15 @@ pub struct GdbProcessState {
 }
 
 pub struct OfflineSymbolIndexerState {
-    pub child: Mutex<Option<Child>>,
-    pub stdin: Mutex<Option<ChildStdin>>,
-    pub elf_path: Mutex<Option<String>>,
-    pub status: Mutex<OfflineSymbolIndexerStatus>,
-    pub pending: Mutex<HashMap<u64, String>>,
-    pub next_token: Mutex<u64>,
-    pub command_lock: Mutex<()>,
-    pub source_count: Mutex<usize>,
-    pub variable_count: Mutex<usize>,
+    pub child: Arc<Mutex<Option<Child>>>,
+    pub stdin: Arc<Mutex<Option<ChildStdin>>>,
+    pub elf_path: Arc<Mutex<Option<String>>>,
+    pub status: Arc<Mutex<OfflineSymbolIndexerStatus>>,
+    pub pending: Arc<Mutex<HashMap<u64, String>>>,
+    pub next_token: Arc<Mutex<u64>>,
+    pub command_lock: Arc<Mutex<()>>,
+    pub source_count: Arc<Mutex<usize>>,
+    pub variable_count: Arc<Mutex<usize>>,
 }
 
 pub struct SerialPortState {
@@ -693,10 +699,10 @@ pub fn init_gdb_state() -> GdbProcessState {
 
 pub fn init_offline_symbol_indexer_state() -> OfflineSymbolIndexerState {
     OfflineSymbolIndexerState {
-        child: Mutex::new(None),
-        stdin: Mutex::new(None),
-        elf_path: Mutex::new(None),
-        status: Mutex::new(OfflineSymbolIndexerStatus {
+        child: Arc::new(Mutex::new(None)),
+        stdin: Arc::new(Mutex::new(None)),
+        elf_path: Arc::new(Mutex::new(None)),
+        status: Arc::new(Mutex::new(OfflineSymbolIndexerStatus {
             running: false,
             ready: false,
             elf_path: None,
@@ -704,12 +710,12 @@ pub fn init_offline_symbol_indexer_state() -> OfflineSymbolIndexerState {
             variable_count: 0,
             last_error: None,
             message: "Not started".to_string(),
-        }),
-        pending: Mutex::new(HashMap::new()),
-        next_token: Mutex::new(1),
-        command_lock: Mutex::new(()),
-        source_count: Mutex::new(0),
-        variable_count: Mutex::new(0),
+        })),
+        pending: Arc::new(Mutex::new(HashMap::new())),
+        next_token: Arc::new(Mutex::new(1)),
+        command_lock: Arc::new(Mutex::new(())),
+        source_count: Arc::new(Mutex::new(0)),
+        variable_count: Arc::new(Mutex::new(0)),
     }
 }
 

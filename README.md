@@ -19,6 +19,7 @@ It combines OpenOCD, GDB, serial communication, variable watching, live plots, d
 - **数据流解析 / Stream parsing**: 支持 `raw`、`line_kv`、`json_lines`、`octolink_binary` 等串口数据格式。
 - **符号浏览 / Symbol browser**: 从 ELF 加载变量和函数符号，按源文件分组浏览。
 - **Agent Bridge / MCP**: 内置 MCP server，让 Claude Code、Claude Desktop 或其他 MCP 客户端调用 OctoLink 调试工具。
+- **PID Agent 调参 / PID Agent tuning**: 独立 IDE 式工作台，可从 ELF/GDB/数据流选择变量，采集基线，分析阶跃与采样质量，事务写入增益并读回，自动观测、比较和回滚。
 - **Claude 项目一键配置 / One-click Claude setup**: 在 GUI 中给任意项目生成 Claude MCP 配置和 OctoLink skill。
 
 ## 快速开始 / Quick Start
@@ -415,6 +416,8 @@ powershell scripts/mcp-proxy-smoke.ps1 -Build
 
 ## 更多文档 / More Documentation
 
+- [0.1.7 更新说明 / Release notes](docs/RELEASE_NOTES_0.1.7.md)
+- [ELF / GDB 变量解析与 MCP 检查](docs/GDB_VARIABLES.md)
 - [MCP Server 详细文档 / MCP Server documentation](docs/MCP.md)
 - [MCP 客户端配置 / MCP client setup](docs/MCP_CLIENTS.md)
 - [OctoLink MCP Skill](docs/skills/octolink-mcp/SKILL.md)

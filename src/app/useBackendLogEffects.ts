@@ -44,9 +44,10 @@ export function useBackendLogEffects(opts: {
   }, [setOcdStatus]);
 
   useEffect(() => {
-    const unlisten = safeListen<GdbLogEvent>("gdb-log", (event) => {
-      const { stream, line } = event.payload;
-      setGdbLogs((prev) => [...prev, `[${stream}] ${line}`].slice(-MAX_LOG_LINES));
+    const unlisten = safeListen<GdbLogEvent[]>("gdb-log-batch", (event) => {
+      const batch = event.payload;
+      const entries = batch.map(({ stream, line }) => `[${stream}] ${line}`);
+      setGdbLogs((prev) => [...prev, ...entries].slice(-MAX_LOG_LINES));
     });
     return () => { unlisten.then((fn) => fn()); };
   }, [setGdbLogs]);

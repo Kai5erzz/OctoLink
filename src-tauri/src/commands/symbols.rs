@@ -8,7 +8,10 @@ use crate::symbols::elf::classify_nm_type;
 use crate::symbols::nm::{resolve_nm_exe_path, resolve_nm_path};
 use crate::symbols::offline_gdb::{head_str, run_offline_gdb_batch, run_offline_gdb_batch_out};
 use crate::types::*;
-use crate::utils::mi::{escape_mi_string, extract_mi_string_field};
+use crate::utils::mi::{
+    escape_mi_string, extract_mi_string_field, mi_result_get, parse_mi_result_record, MiListItem,
+    MiResultRecord, MiValue,
+};
 use crate::utils::path::{basename_path, is_c_keyword, is_system_source_path};
 use crate::utils::process::check_child_alive;
 use crate::utils::time::timestamp_ms;
@@ -699,13 +702,79 @@ fn looks_like_variable_declaration(decl: &str) -> bool {
     s.split_whitespace().count() >= 2
 }
 
+fn variable_identity(variable: &GdbVariableSymbol) -> String {
+    if !variable.is_static {
+        return format!("global\u{0}{}", variable.expression);
+    }
+    let source = variable
+        .source_path
+        .as_deref()
+        .unwrap_or(&variable.source_file)
+        .replace('\\', "/")
+        .to_lowercase();
+    format!("static\u{0}{}\u{0}{}", source, variable.expression)
+}
+
+pub(crate) fn merge_dwarf_variable_index(
+    variables: &mut Vec<GdbVariableSymbol>,
+    source_files: &mut std::collections::HashSet<String>,
+    index: crate::symbols::dwarf::DwarfVariableIndex,
+    max_variables: usize,
+) {
+    let mut identities: std::collections::HashMap<String, usize> = variables
+        .iter()
+        .enumerate()
+        .map(|(index, variable)| (variable_identity(variable), index))
+        .collect();
+
+    for variable in index.variables {
+        let source_file = variable
+            .source_path
+            .as_deref()
+            .map(basename_path)
+            .unwrap_or_else(|| "unknown".to_string());
+        let declaration = variable
+            .type_name
+            .as_deref()
+            .map(|type_name| format!("{} {};", type_name, variable.name))
+            .unwrap_or_else(|| format!("{};", variable.name));
+        let candidate = GdbVariableSymbol {
+            name: variable.name,
+            source_file: source_file.clone(),
+            source_path: variable.source_path,
+            declaration,
+            type_text: variable.type_name,
+            expression: variable.expression,
+            is_static: variable.is_static,
+            is_function: false,
+        };
+        let identity = variable_identity(&candidate);
+        if let Some(existing_index) = identities.get(&identity).copied() {
+            let existing = &mut variables[existing_index];
+            if existing.type_text.is_none() {
+                existing.type_text = candidate.type_text;
+            }
+            if existing.source_path.is_none() {
+                existing.source_path = candidate.source_path;
+            }
+            continue;
+        }
+        if variables.len() >= max_variables {
+            break;
+        }
+        source_files.insert(source_file);
+        identities.insert(identity, variables.len());
+        variables.push(candidate);
+    }
+}
+
 #[tauri::command]
 pub fn gdb_list_global_variables(
     request: GdbListVariablesRequest,
     app: AppHandle,
     state: tauri::State<'_, GdbProcessState>,
 ) -> Result<GdbListVariablesResult, String> {
-    let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
+    let command_lock = state.command_lock.lock().map_err(|e| e.to_string())?;
     let start = std::time::Instant::now();
     let include_static = request.include_static.unwrap_or(true);
     let include_functions = request.include_functions.unwrap_or(false);
@@ -719,21 +788,12 @@ pub fn gdb_list_global_variables(
         "-interpreter-exec console \"info variables\"".to_string()
     };
 
-    let result = send_gdb_mi_command_wait(&cmd, 8000, &state, Some(&app), false);
-    let raw_response = match result {
-        Ok((_token, raw)) => raw,
-        Err(e) => {
-            return Ok(GdbListVariablesResult {
-                success: false,
-                variables: vec![],
-                source_files: vec![],
-                raw_response: String::new(),
-                elapsed_ms: start.elapsed().as_millis(),
-                error: Some(e),
-                diagnostics: None,
-            });
-        }
-    };
+    let (raw_response, gdb_error) =
+        match send_gdb_mi_command_wait(&cmd, 8000, &state, Some(&app), false) {
+            Ok((_token, raw)) => (raw, None),
+            Err(error) => (String::new(), Some(error)),
+        };
+    drop(command_lock);
 
     let decoded = decode_gdb_console_text(&raw_response);
     let mut variables = Vec::new();
@@ -850,16 +910,77 @@ pub fn gdb_list_global_variables(
         }
     }
 
+    let mut dwarf_succeeded = false;
+    let mut dwarf_error = None;
+    if let Some(elf_path) = state
+        .elf_path
+        .lock()
+        .map(|path| path.clone())
+        .unwrap_or(None)
+    {
+        match crate::symbols::dwarf::index_dwarf_variables(
+            &elf_path,
+            include_static,
+            include_system_files,
+            max_variables,
+        ) {
+            Ok(mut index) => {
+                dwarf_succeeded = true;
+                if let Some(filter) = request
+                    .filter
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                {
+                    let filter = filter.to_lowercase();
+                    index.variables.retain(|variable| {
+                        variable.expression.to_lowercase().contains(&filter)
+                            || variable
+                                .type_name
+                                .as_deref()
+                                .map(|value| value.to_lowercase().contains(&filter))
+                                .unwrap_or(false)
+                            || variable
+                                .source_path
+                                .as_deref()
+                                .map(|value| value.to_lowercase().contains(&filter))
+                                .unwrap_or(false)
+                    });
+                }
+                merge_dwarf_variable_index(
+                    &mut variables,
+                    &mut source_files_set,
+                    index,
+                    max_variables,
+                );
+            }
+            Err(error) => dwarf_error = Some(error),
+        }
+    }
+
     let mut source_files: Vec<String> = source_files_set.into_iter().collect();
     source_files.sort();
 
+    let success = gdb_error.is_none() || dwarf_succeeded;
+    let error = if success {
+        None
+    } else {
+        Some(
+            [gdb_error, dwarf_error]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join("; "),
+        )
+    };
+
     Ok(GdbListVariablesResult {
-        success: true,
+        success,
         variables,
         source_files,
         raw_response,
         elapsed_ms: start.elapsed().as_millis(),
-        error: None,
+        error,
         diagnostics: None,
     })
 }
@@ -1151,6 +1272,312 @@ fn is_pointer_type_name(type_name: Option<&str>) -> bool {
         .unwrap_or(false)
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GdbVariableObjectChild {
+    pub name: String,
+    pub expression: String,
+    pub type_name: Option<String>,
+    pub value: Option<String>,
+    pub value_type_hint: Option<String>,
+    pub drawable: bool,
+    pub expandable: bool,
+    pub child_kind: String,
+    pub num_children: usize,
+    pub dynamic: bool,
+    pub has_more: bool,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GdbVariableObjectExpansion {
+    pub expression: String,
+    pub type_name: Option<String>,
+    pub value: Option<String>,
+    pub num_children: usize,
+    pub dynamic: bool,
+    pub has_more: bool,
+    pub children: Vec<GdbVariableObjectChild>,
+    pub raw_response: String,
+}
+
+#[derive(Clone, Debug)]
+struct ParsedVariableObjectChild {
+    varobj_name: String,
+    exp: String,
+    type_name: Option<String>,
+    value: Option<String>,
+    num_children: usize,
+    dynamic: bool,
+    has_more: bool,
+}
+
+fn mi_field<'a>(record: &'a MiResultRecord, name: &str) -> Option<&'a str> {
+    record.get(name).and_then(MiValue::as_str)
+}
+
+fn mi_usize(value: Option<&str>) -> usize {
+    value
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(0)
+}
+
+fn mi_bool(value: Option<&str>) -> bool {
+    matches!(value, Some("1" | "true" | "y" | "yes"))
+}
+
+fn require_mi_done(raw: &str, operation: &str) -> Result<MiResultRecord, String> {
+    let record = parse_mi_result_record(raw)
+        .map_err(|error| format!("{} returned invalid GDB/MI: {}", operation, error))?;
+    if record.result_class == "done" || record.result_class == "connected" {
+        return Ok(record);
+    }
+    let message = record
+        .get("msg")
+        .and_then(MiValue::as_str)
+        .unwrap_or("GDB rejected the command");
+    Err(format!("{} failed: {}", operation, message))
+}
+
+fn parse_varobj_children(record: &MiResultRecord) -> Vec<ParsedVariableObjectChild> {
+    let Some(MiValue::List(items)) = record.get("children") else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| match item {
+            MiListItem::Result(_, MiValue::Tuple(results))
+            | MiListItem::Value(MiValue::Tuple(results)) => Some(results.as_slice()),
+            _ => None,
+        })
+        .filter_map(|results| {
+            let varobj_name = mi_result_get(results, "name")?.as_str()?.to_string();
+            let exp = mi_result_get(results, "exp")
+                .and_then(MiValue::as_str)
+                .unwrap_or("")
+                .to_string();
+            Some(ParsedVariableObjectChild {
+                varobj_name,
+                exp,
+                type_name: mi_result_get(results, "type")
+                    .and_then(MiValue::as_str)
+                    .map(ToString::to_string),
+                value: mi_result_get(results, "value")
+                    .and_then(MiValue::as_str)
+                    .map(ToString::to_string),
+                num_children: mi_usize(
+                    mi_result_get(results, "numchild").and_then(MiValue::as_str),
+                ),
+                dynamic: mi_bool(mi_result_get(results, "dynamic").and_then(MiValue::as_str)),
+                has_more: mi_bool(mi_result_get(results, "has_more").and_then(MiValue::as_str)),
+            })
+        })
+        .collect()
+}
+
+fn is_access_group(exp: &str) -> bool {
+    matches!(exp.trim(), "public" | "protected" | "private")
+}
+
+fn is_anonymous_group(exp: &str) -> bool {
+    exp.trim().starts_with("<anonymous ")
+}
+
+fn is_transparent_varobj_group(exp: &str) -> bool {
+    is_access_group(exp) || is_anonymous_group(exp)
+}
+
+fn fallback_child_expression(parent: &str, exp: &str, pointer_parent: bool) -> String {
+    let exp = exp.trim();
+    if exp.starts_with('[') {
+        return format!("{}{}", parent, exp);
+    }
+    if exp.chars().all(|ch| ch.is_ascii_digit()) && !exp.is_empty() {
+        return format!("{}[{}]", parent, exp);
+    }
+    if exp.starts_with('.') || exp.starts_with("->") {
+        return format!("{}{}", parent, exp);
+    }
+    if pointer_parent {
+        format!("({})->{}", parent, exp)
+    } else {
+        format!("({}).{}", parent, exp)
+    }
+}
+
+fn varobj_path_expression(
+    varobj_name: &str,
+    state: &GdbProcessState,
+    app: &AppHandle,
+) -> Option<String> {
+    let command = format!(
+        "-var-info-path-expression \"{}\"",
+        escape_mi_string(varobj_name)
+    );
+    let (_, raw) = send_gdb_mi_command_wait(&command, 1500, state, Some(app), false).ok()?;
+    let record = require_mi_done(&raw, "-var-info-path-expression").ok()?;
+    mi_field(&record, "path_expr")
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToString::to_string)
+}
+
+struct VarobjExpansionContext<'a> {
+    state: &'a GdbProcessState,
+    app: &'a AppHandle,
+    raw_responses: &'a mut Vec<String>,
+}
+
+fn collect_varobj_children(
+    varobj_name: &str,
+    parent_expression: &str,
+    pointer_parent: bool,
+    max_children: usize,
+    depth: usize,
+    context: &mut VarobjExpansionContext<'_>,
+) -> Result<Vec<GdbVariableObjectChild>, String> {
+    if max_children == 0 {
+        return Ok(Vec::new());
+    }
+    let command = format!(
+        "-var-list-children --all-values \"{}\" 0 {}",
+        escape_mi_string(varobj_name),
+        max_children.saturating_sub(1)
+    );
+    let (_, raw) =
+        send_gdb_mi_command_wait(&command, 3500, context.state, Some(context.app), false)?;
+    context.raw_responses.push(raw.clone());
+    let record = require_mi_done(&raw, "-var-list-children")?;
+    let parsed_children = parse_varobj_children(&record);
+    let mut children = Vec::new();
+
+    for parsed in parsed_children {
+        if children.len() >= max_children {
+            break;
+        }
+        if is_transparent_varobj_group(&parsed.exp) && parsed.num_children > 0 && depth < 8 {
+            let remaining = max_children - children.len();
+            let nested = collect_varobj_children(
+                &parsed.varobj_name,
+                parent_expression,
+                pointer_parent,
+                remaining,
+                depth + 1,
+                context,
+            )?;
+            children.extend(nested);
+            continue;
+        }
+
+        let array_item = parsed.exp.starts_with('[')
+            || (!parsed.exp.is_empty() && parsed.exp.chars().all(|ch| ch.is_ascii_digit()));
+        let display_name = if array_item && !parsed.exp.starts_with('[') {
+            format!("[{}]", parsed.exp)
+        } else if parsed.exp.is_empty() {
+            parsed.varobj_name.clone()
+        } else {
+            parsed.exp.clone()
+        };
+        let expression = varobj_path_expression(&parsed.varobj_name, context.state, context.app)
+            .unwrap_or_else(|| {
+                fallback_child_expression(parent_expression, &parsed.exp, pointer_parent)
+            });
+        let (value_type_hint, drawable, type_expandable) = parsed
+            .type_name
+            .as_deref()
+            .map(classify_gdb_type)
+            .unwrap_or((None, false, false));
+        let expandable =
+            parsed.num_children > 0 || parsed.dynamic || parsed.has_more || type_expandable;
+
+        children.push(GdbVariableObjectChild {
+            name: display_name,
+            expression,
+            type_name: parsed.type_name,
+            value: parsed.value,
+            value_type_hint,
+            drawable,
+            expandable,
+            child_kind: if array_item { "array_item" } else { "field" }.to_string(),
+            num_children: parsed.num_children,
+            dynamic: parsed.dynamic,
+            has_more: parsed.has_more,
+        });
+    }
+
+    Ok(children)
+}
+
+/// Expand an expression through GDB/MI variable objects.
+///
+/// The caller must hold `state.command_lock`; MI commands are still serialized
+/// by the lower-level MI queue lock. A temporary variable object is always
+/// deleted before this function returns.
+pub(crate) fn expand_gdb_variable_object(
+    expression: &str,
+    max_children: usize,
+    state: &GdbProcessState,
+    app: &AppHandle,
+) -> Result<GdbVariableObjectExpansion, String> {
+    let expression = expression.trim();
+    if expression.is_empty() {
+        return Err("Expression is empty".to_string());
+    }
+    let max_children = max_children.clamp(1, 256);
+
+    // This is idempotent and mirrors cortex-debug's GDB initialization. Some
+    // C++ containers expose useful children only after pretty printing is enabled.
+    let _ = send_gdb_mi_command_wait("-enable-pretty-printing", 1200, state, Some(app), false);
+
+    let create_command = format!("-var-create - @ \"{}\"", escape_mi_string(expression));
+    let (_, create_raw) = send_gdb_mi_command_wait(&create_command, 3000, state, Some(app), false)?;
+    let create_record = require_mi_done(&create_raw, "-var-create")?;
+    let varobj_name = mi_field(&create_record, "name")
+        .ok_or_else(|| "-var-create response did not contain a variable-object name".to_string())?
+        .to_string();
+
+    let result = (|| {
+        let type_name = mi_field(&create_record, "type").map(ToString::to_string);
+        let value = mi_field(&create_record, "value").map(ToString::to_string);
+        let num_children = mi_usize(mi_field(&create_record, "numchild"));
+        let dynamic = mi_bool(mi_field(&create_record, "dynamic"));
+        let has_more = mi_bool(mi_field(&create_record, "has_more"));
+        let pointer_parent = is_pointer_type_name(type_name.as_deref());
+        let mut raw_responses = vec![create_raw.clone()];
+        let children = if num_children > 0 || dynamic || has_more {
+            let mut context = VarobjExpansionContext {
+                state,
+                app,
+                raw_responses: &mut raw_responses,
+            };
+            collect_varobj_children(
+                &varobj_name,
+                expression,
+                pointer_parent,
+                max_children,
+                0,
+                &mut context,
+            )?
+        } else {
+            Vec::new()
+        };
+        Ok(GdbVariableObjectExpansion {
+            expression: expression.to_string(),
+            type_name,
+            value,
+            num_children,
+            dynamic,
+            has_more,
+            children,
+            raw_response: raw_responses.join("\n"),
+        })
+    })();
+
+    let delete_command = format!("-var-delete \"{}\"", escape_mi_string(&varobj_name));
+    let _ = send_gdb_mi_command_wait(&delete_command, 1500, state, Some(app), false);
+    result
+}
+
 #[tauri::command]
 pub fn gdb_expand_expression(
     request: GdbExpandExpressionRequest,
@@ -1169,7 +1596,41 @@ pub fn gdb_expand_expression(
             error: Some("Expression is empty".to_string()),
         });
     }
-    let max_array = request.max_array_items.unwrap_or(16);
+    let max_array = request.max_array_items.unwrap_or(16).clamp(1, 256);
+
+    let varobj_error = match expand_gdb_variable_object(expr, max_array, &state, &app) {
+        Ok(expansion) => {
+            let type_expandable = expansion
+                .type_name
+                .as_deref()
+                .map(|type_name| classify_gdb_type(type_name).2)
+                .unwrap_or(false);
+            if !expansion.children.is_empty() || !type_expandable {
+                return Ok(GdbExpandExpressionResult {
+                    success: true,
+                    expression: expr.to_string(),
+                    type_name: expansion.type_name,
+                    children: expansion
+                        .children
+                        .into_iter()
+                        .map(|child| GdbExpressionChild {
+                            name: child.name,
+                            expression: child.expression,
+                            type_name: child.type_name,
+                            value_type_hint: child.value_type_hint,
+                            drawable: child.drawable,
+                            expandable: child.expandable,
+                            child_kind: child.child_kind,
+                        })
+                        .collect(),
+                    raw_ptype: expansion.raw_response,
+                    error: None,
+                });
+            }
+            "GDB/MI variable object reported an expandable type without children".to_string()
+        }
+        Err(error) => error,
+    };
 
     let escaped_whatis = escape_mi_string(&format!("whatis {}", expr));
     let cmd_whatis = format!("-interpreter-exec console \"{}\"", escaped_whatis);
@@ -1189,7 +1650,10 @@ pub fn gdb_expand_expression(
                 type_name,
                 children: vec![],
                 raw_ptype: String::new(),
-                error: Some(format!("ptype failed: {}", e)),
+                error: Some(format!(
+                    "GDB/MI expansion failed: {}; ptype failed: {}",
+                    varobj_error, e
+                )),
             });
         }
     };
@@ -1327,7 +1791,7 @@ pub fn offline_gdb_list_variables(
         .unwrap_or("arm-none-eabi-gdb")
         .to_string();
     let start = std::time::Instant::now();
-    let out = run_offline_gdb_batch_out(
+    let gdb_result = run_offline_gdb_batch_out(
         &gdb_exe,
         &req.elf_path,
         &[
@@ -1336,21 +1800,58 @@ pub fn offline_gdb_list_variables(
             "info variables",
         ],
         25,
-    )?;
-    let raw = out.combined.clone();
-    let (variables, source_files) = parse_batch_info_variables(&raw);
-    let has_vars = !variables.is_empty();
-    let diag = OfflineGdbDiagnostics {
-        command_display: out.command_display,
-        gdb_path: gdb_exe,
-        elf_path: req.elf_path.clone(),
-        exit_code: out.exit_code,
-        timed_out: out.timed_out,
-        stdout_head: head_str(&out.stdout, 2000),
-        stderr_head: head_str(&out.stderr, 2000),
-        stdout_len: out.stdout.len(),
-        stderr_len: out.stderr.len(),
+    );
+    let (mut variables, source_files, raw, diagnostics, gdb_error) = match gdb_result {
+        Ok(out) => {
+            let raw = out.combined.clone();
+            let (variables, source_files) = parse_batch_info_variables(&raw);
+            let diagnostics = OfflineGdbDiagnostics {
+                command_display: out.command_display,
+                gdb_path: gdb_exe.clone(),
+                elf_path: req.elf_path.clone(),
+                exit_code: out.exit_code,
+                timed_out: out.timed_out,
+                stdout_head: head_str(&out.stdout, 2000),
+                stderr_head: head_str(&out.stderr, 2000),
+                stdout_len: out.stdout.len(),
+                stderr_len: out.stderr.len(),
+            };
+            (variables, source_files, raw, Some(diagnostics), None)
+        }
+        Err(error) => {
+            let diagnostics = OfflineGdbDiagnostics {
+                command_display: format!("{} -q -nx --batch {}", gdb_exe, req.elf_path),
+                gdb_path: gdb_exe.clone(),
+                elf_path: req.elf_path.clone(),
+                exit_code: None,
+                timed_out: error.to_ascii_lowercase().contains("timed out"),
+                stdout_head: String::new(),
+                stderr_head: head_str(&error, 2000),
+                stdout_len: 0,
+                stderr_len: error.len(),
+            };
+            (
+                Vec::new(),
+                Vec::new(),
+                format!("Offline GDB unavailable: {}", error),
+                Some(diagnostics),
+                Some(error),
+            )
+        }
     };
+    let mut source_files_set: std::collections::HashSet<String> =
+        source_files.into_iter().collect();
+    let dwarf_error =
+        match crate::symbols::dwarf::index_dwarf_variables(&req.elf_path, true, false, 100_000) {
+            Ok(index) => {
+                merge_dwarf_variable_index(&mut variables, &mut source_files_set, index, 100_000);
+                None
+            }
+            Err(error) => Some(error),
+        };
+    let mut source_files: Vec<String> = source_files_set.into_iter().collect();
+    source_files.sort();
+    let has_vars = !variables.is_empty();
     Ok(GdbListVariablesResult {
         success: has_vars,
         variables,
@@ -1360,9 +1861,23 @@ pub fn offline_gdb_list_variables(
         error: if has_vars {
             None
         } else {
-            Some("Offline GDB produced no variables".into())
+            Some(match (gdb_error, dwarf_error) {
+                (Some(gdb_error), Some(dwarf_error)) => format!(
+                    "Offline GDB failed: {}; DWARF indexing failed: {}",
+                    gdb_error, dwarf_error
+                ),
+                (Some(gdb_error), None) => format!(
+                    "DWARF contained no variables; offline GDB failed: {}",
+                    gdb_error
+                ),
+                (None, Some(dwarf_error)) => format!(
+                    "Offline GDB produced no variables; DWARF indexing failed: {}",
+                    dwarf_error
+                ),
+                (None, None) => "Offline GDB and DWARF indexing produced no variables".to_string(),
+            })
         },
-        diagnostics: Some(diag),
+        diagnostics,
     })
 }
 
@@ -1794,5 +2309,55 @@ type = struct DjiMotor {
         assert_eq!(children.len(), 2);
         assert_eq!(children[0].expression, "shoot_motor[2]->speed");
         assert_eq!(children[1].expression, "shoot_motor[2]->current");
+    }
+
+    #[test]
+    fn parses_structured_mi_variable_children() {
+        let raw = r#"^done,numchild="3",children=[child={name="root.public.tick",exp="tick",numchild="0",value="7",type="uint32_t"},child={name="root.public.axes",exp="axes",numchild="2",value="[2]",type="AxisState [2]"},child={name="root.public.2_anonymous",exp="<anonymous union>",numchild="1",value="{...}",type="union {...}"}],has_more="0""#;
+        let record = parse_mi_result_record(raw).expect("valid GDB/MI result");
+        let children = parse_varobj_children(&record);
+        assert_eq!(children.len(), 3);
+        assert_eq!(children[0].exp, "tick");
+        assert_eq!(children[0].value.as_deref(), Some("7"));
+        assert_eq!(children[1].num_children, 2);
+        assert!(is_transparent_varobj_group(&children[2].exp));
+    }
+
+    #[test]
+    fn flattens_access_and_anonymous_mi_groups() {
+        assert!(is_transparent_varobj_group("public"));
+        assert!(is_transparent_varobj_group("<anonymous union>"));
+        assert!(is_transparent_varobj_group("<anonymous struct>"));
+        assert!(!is_transparent_varobj_group("named_union"));
+    }
+
+    #[test]
+    fn builds_valid_fallback_child_expressions() {
+        assert_eq!(
+            fallback_child_expression("state", "axes", false),
+            "(state).axes"
+        );
+        assert_eq!(
+            fallback_child_expression("motor", "speed", true),
+            "(motor)->speed"
+        );
+        assert_eq!(fallback_child_expression("axes", "0", false), "axes[0]");
+    }
+
+    #[test]
+    #[ignore = "set OCTOLINK_DWARF_FIXTURE to a compiler-generated ELF"]
+    fn offline_variable_listing_survives_missing_gdb() {
+        let elf_path = std::env::var("OCTOLINK_DWARF_FIXTURE")
+            .expect("OCTOLINK_DWARF_FIXTURE must point to an ELF");
+        let result = offline_gdb_list_variables(OfflineListRequest {
+            elf_path,
+            gdb_path: Some("octolink-gdb-that-does-not-exist".to_string()),
+        })
+        .expect("direct DWARF indexing should provide a fallback");
+        assert!(result.success);
+        assert!(result
+            .variables
+            .iter()
+            .any(|variable| variable.expression == "controller::state"));
     }
 }

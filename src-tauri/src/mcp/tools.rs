@@ -1168,6 +1168,8 @@ pub fn mcp_permission_policy_value() -> Value {
         "read_memory_bytes",
         "gdb_list_breakpoints",
         "debug_get_session_state",
+        "debug_list_variables",
+        "debug_inspect_variable",
         "debug_diagnose_session",
         "get_mcp_session_health",
         "get_mcp_permission_policy",
@@ -2536,6 +2538,56 @@ pub fn tool_definitions() -> Vec<Tool> {
                 "type": "object",
                 "properties": {},
                 "required": []
+            }),
+        },
+        Tool {
+            name: "debug_list_variables".to_string(),
+            description: "Lists global/static variable candidates directly from the current ELF DWARF data. Use this before reading or inspecting variables when the exact expression is unknown. Supports fuzzy filtering by name, type, or source file. Read-only and does not touch the target."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Optional case-insensitive substring matched against expression, type, and source path."
+                    },
+                    "maxResults": {
+                        "type": "integer",
+                        "description": "Maximum candidates returned. Default 100, max 500."
+                    },
+                    "includeStatic": {
+                        "type": "boolean",
+                        "description": "Include file-static and function-static variables. Default true."
+                    },
+                    "includeSystemFiles": {
+                        "type": "boolean",
+                        "description": "Include variables from toolchain/system sources. Default false."
+                    }
+                },
+                "required": []
+            }),
+        },
+        Tool {
+            name: "debug_inspect_variable".to_string(),
+            description: "Reads one halted-target expression through GDB/MI variable objects and returns its current value, canonical type, and structured child fields/array items. Handles typedefs, pointers, anonymous fields, C++ access groups, and pretty-printers. Read-only; it never halts or resumes the target."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "expression": {
+                        "type": "string",
+                        "description": "GDB expression returned by debug_list_variables or a child expression from a previous inspection."
+                    },
+                    "maxChildren": {
+                        "type": "integer",
+                        "description": "Maximum immediate children returned. Default 32, max 256."
+                    },
+                    "includeRaw": {
+                        "type": "boolean",
+                        "description": "Include raw GDB/MI responses for diagnostics. Default false."
+                    }
+                },
+                "required": ["expression"]
             }),
         },
         Tool {
@@ -5538,6 +5590,197 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }
         }
 
+        "debug_list_variables" => {
+            let state = app.state::<GdbProcessState>();
+            let elf_path = state
+                .elf_path
+                .lock()
+                .map(|path| path.clone())
+                .unwrap_or(None);
+            let Some(elf_path) = elf_path else {
+                return json_text(json!({
+                    "success": false,
+                    "error": "No ELF is loaded in the current GDB session.",
+                    "nextSuggestion": "Start GDB with the project ELF in OctoLink, then call debug_list_variables again."
+                }));
+            };
+            let query = args
+                .get("query")
+                .and_then(|value| value.as_str())
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(|value| value.to_lowercase());
+            let max_results = extract_opt_usize(args, "maxResults")
+                .unwrap_or(100)
+                .clamp(1, 500);
+            let include_static = extract_opt_bool(args, "includeStatic").unwrap_or(true);
+            let include_system_files =
+                extract_opt_bool(args, "includeSystemFiles").unwrap_or(false);
+            let started_at = timestamp_ms();
+            let index = match crate::symbols::dwarf::index_dwarf_variables(
+                &elf_path,
+                include_static,
+                include_system_files,
+                100_000,
+            ) {
+                Ok(index) => index,
+                Err(error) => {
+                    return json_text(json!({
+                        "success": false,
+                        "elfPath": elf_path,
+                        "error": error,
+                        "nextSuggestion": "Confirm the ELF contains DWARF debug information and was built with -g."
+                    }));
+                }
+            };
+            let indexed_count = index.variables.len();
+            let unit_count = index.unit_count;
+            let skipped_units = index.skipped_units;
+            let mut candidates: Vec<_> = index
+                .variables
+                .into_iter()
+                .filter(|variable| {
+                    let Some(query) = query.as_deref() else {
+                        return true;
+                    };
+                    variable.expression.to_lowercase().contains(query)
+                        || variable
+                            .type_name
+                            .as_deref()
+                            .map(|value| value.to_lowercase().contains(query))
+                            .unwrap_or(false)
+                        || variable
+                            .source_path
+                            .as_deref()
+                            .map(|value| value.to_lowercase().contains(query))
+                            .unwrap_or(false)
+                })
+                .collect();
+            candidates.sort_by(|left, right| {
+                left.expression
+                    .cmp(&right.expression)
+                    .then(left.source_path.cmp(&right.source_path))
+            });
+            let matched_count = candidates.len();
+            candidates.truncate(max_results);
+            let first_expression = candidates
+                .first()
+                .map(|variable| variable.expression.clone());
+            json_text(json!({
+                "success": true,
+                "elfPath": elf_path,
+                "query": query,
+                "indexedVariableCount": indexed_count,
+                "matchedVariableCount": matched_count,
+                "returnedCount": candidates.len(),
+                "truncated": matched_count > candidates.len(),
+                "unitCount": unit_count,
+                "skippedUnitCount": skipped_units,
+                "elapsedMs": timestamp_ms().saturating_sub(started_at),
+                "variables": candidates,
+                "nextTool": first_expression.as_ref().map(|_| "debug_inspect_variable"),
+                "nextArgs": first_expression.map(|expression| json!({ "expression": expression })),
+                "nextSuggestion": if matched_count == 0 {
+                    "Try a shorter query or omit query. If the expected variable is still absent, confirm it was not optimized out and that the ELF contains full DWARF data."
+                } else {
+                    "Choose a returned expression and call debug_inspect_variable while the target is stopped."
+                }
+            }))
+        }
+
+        "debug_inspect_variable" => {
+            let expression = match extract_string_arg(args, "expression") {
+                Ok(value) => value.trim().to_string(),
+                Err(error) => return error,
+            };
+            if expression.is_empty() {
+                return ToolResult::error("expression must be non-empty".to_string());
+            }
+            if let Err(error) = ensure_single_line(&expression, "expression") {
+                return error;
+            }
+            let max_children = extract_opt_usize(args, "maxChildren")
+                .unwrap_or(32)
+                .clamp(1, 256);
+            let include_raw = extract_opt_bool(args, "includeRaw").unwrap_or(false);
+            let state = app.state::<GdbProcessState>();
+            let gdb_status = get_gdb_status_from_state(&state);
+            if !gdb_status.running {
+                return json_text(json!({
+                    "success": false,
+                    "expression": expression,
+                    "gdbStatus": gdb_status,
+                    "error": "GDB is not running.",
+                    "nextSuggestion": "Start GDB with the project ELF, connect to OpenOCD, halt at a breakpoint, then retry."
+                }));
+            }
+            if gdb_status.target_state == "running" {
+                return json_text(json!({
+                    "success": false,
+                    "expression": expression,
+                    "gdbStatus": gdb_status,
+                    "error": "The target is running; variable-object reads require a stopped target.",
+                    "nextTool": "target_interrupt",
+                    "nextArgs": {},
+                    "nextSuggestion": "Call target_interrupt once, wait for a stopped state, then retry debug_inspect_variable. For uninterrupted live data, use telemetry_find_series instead."
+                }));
+            }
+            let _lock = match state.command_lock.try_lock() {
+                Ok(lock) => lock,
+                Err(error) => {
+                    return json_text(json!({
+                        "success": false,
+                        "busy": true,
+                        "expression": expression,
+                        "error": format!("GDB command lane is busy: {}", error),
+                        "nextSuggestion": "Wait for the active GDB command to complete, then retry once."
+                    }));
+                }
+            };
+            let started_at = timestamp_ms();
+            match crate::commands::symbols::expand_gdb_variable_object(
+                &expression,
+                max_children,
+                &state,
+                app,
+            ) {
+                Ok(expansion) => {
+                    let returned_children = expansion.children.len();
+                    let truncated = expansion.has_more
+                        || expansion.num_children > returned_children
+                        || returned_children >= max_children;
+                    json_text(json!({
+                        "success": true,
+                        "expression": expansion.expression,
+                        "typeName": expansion.type_name,
+                        "value": expansion.value,
+                        "numChildren": expansion.num_children,
+                        "returnedChildren": returned_children,
+                        "dynamic": expansion.dynamic,
+                        "hasMore": expansion.has_more,
+                        "truncated": truncated,
+                        "children": expansion.children,
+                        "rawResponse": if include_raw { Some(expansion.raw_response) } else { None },
+                        "gdbStatus": get_gdb_status_from_state(&state),
+                        "elapsedMs": timestamp_ms().saturating_sub(started_at),
+                        "nextSuggestion": if returned_children > 0 {
+                            "Inspect any expandable child by calling debug_inspect_variable with that child's expression."
+                        } else {
+                            "This expression has no expandable children. Use its value directly or inspect a different variable."
+                        }
+                    }))
+                }
+                Err(error) => json_text(json!({
+                    "success": false,
+                    "expression": expression,
+                    "gdbStatus": get_gdb_status_from_state(&state),
+                    "elapsedMs": timestamp_ms().saturating_sub(started_at),
+                    "error": error,
+                    "nextSuggestion": "Confirm the target is stopped and the expression is in scope. Use debug_list_variables to select an exact ELF expression; after a timeout, call gdb_health_check before retrying."
+                })),
+            }
+        }
+
         // debug_get_session_state
         "debug_get_session_state" => {
             let inspector = app.state::<DebugInspectorState>();
@@ -5587,6 +5830,9 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
 
             // Build recommendations for agent quick-decision
             let recommendations = build_recommendations(&snapshot, &position_summary);
+            let elf_loaded = snapshot.target.elf_path.is_some();
+            let can_inspect_variable =
+                snapshot.target.gdb_running && snapshot.target.target_state == "stopped";
 
             let mut result = json!({
                 "target": {
@@ -5600,6 +5846,20 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                     "stopReason": snapshot.target.stop_reason,
                     "elfPath": snapshot.target.elf_path,
                     "positionSummary": position_summary,
+                },
+                "variableInspector": {
+                    "elfLoaded": elf_loaded,
+                    "canListVariables": elf_loaded,
+                    "canInspectValues": can_inspect_variable,
+                    "listTool": "debug_list_variables",
+                    "inspectTool": "debug_inspect_variable",
+                    "workflow": if can_inspect_variable {
+                        "List candidates only when needed, then inspect the exact expression."
+                    } else if snapshot.target.target_state == "running" {
+                        "Use telemetry for live data, or interrupt once before inspecting GDB values."
+                    } else {
+                        "Load an ELF and stop at a valid frame before inspecting values."
+                    }
                 },
                 "breakpointCount": snapshot.breakpoints.len(),
                 "breakpoints": snapshot.breakpoints,

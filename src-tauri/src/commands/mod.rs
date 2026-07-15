@@ -5,6 +5,7 @@ pub mod inspector;
 pub mod memory;
 pub mod offline_symbols;
 pub mod openocd;
+pub mod pid;
 pub mod serial;
 pub mod setup;
 pub mod symbols;

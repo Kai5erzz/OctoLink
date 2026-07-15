@@ -8,7 +8,7 @@ import type {
   BackendStatus, ToolStatus, OpenOcdCfgFileLists, OpenOcdConfig, OpenOcdPreset, OpenOcdStatus,
   GdbStatus, GdbCommandResult, ConnectGdbResult,
   DisplayWatchConfigResult, DisplayPollResult, WatchPollResult,
-  EvaluateExpressionResult, WriteGdbVariableResult,
+  EvaluateExpressionResult, WriteGdbVariableResult, PidWriteTransactionResult,
   ReadMemoryBytesResult, OpenOcdMonitorResult, McpServerStatus,
   SetupClaudeProjectRequest, SetupClaudeProjectResult,
 } from "../types/gdb";
@@ -205,6 +205,13 @@ export async function writeGdbVariable(request: {
   return invoke<WriteGdbVariableResult>("write_gdb_variable", { request });
 }
 
+export async function writePidTransaction(request: {
+  writes: Array<{ expression: string; value: string }>;
+  timeoutMs?: number;
+}): Promise<PidWriteTransactionResult> {
+  return invoke<PidWriteTransactionResult>("pid_write_transaction", { request });
+}
+
 export async function evaluateExpression(request: {
   expression: string; timeout_ms: number;
 }): Promise<EvaluateExpressionResult> {
@@ -357,8 +364,13 @@ export async function agentChatCompletion(request: {
   apiKey: string;
   body: unknown;
   timeoutMs?: number;
+  requestId?: string;
 }): Promise<unknown> {
   return invoke<unknown>("agent_chat_completion", { request });
+}
+
+export async function cancelAgentRequest(requestId: string): Promise<boolean> {
+  return invoke<boolean>("cancel_agent_request", { requestId });
 }
 
 export interface TelemetrySampleSnapshot {
@@ -388,6 +400,7 @@ export async function getTelemetryHistorySnapshot(request: {
   source?: string | null;
   key?: string | null;
   timeWindowMs?: number;
+  sinceMs?: number;
   limitPerSeries?: number;
   maxSeries?: number;
 }): Promise<TelemetryHistorySnapshotResult> {

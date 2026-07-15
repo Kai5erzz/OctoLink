@@ -12,11 +12,18 @@ use super::transport;
 const PROTOCOL_VERSION: &str = "2024-11-05";
 const SERVER_NAME: &str = "octolink-mcp";
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+const MAX_CONNECTIONS: usize = 8;
+const CLIENT_IDLE_TIMEOUT_SECS: u64 = 30 * 60;
 
 /// Runs the MCP TCP server on `127.0.0.1:port`.
-/// Accepts connections one at a time; each connection is handled synchronously.
+/// Each accepted connection is handled on its own thread so that the accept loop
+/// can immediately return to accepting new connections (concurrent clients).
 /// Returns the bound port on success, or an error string.
-pub fn run_tcp_server(app: &AppHandle, running: &AtomicBool, port: u16) -> Result<u16, String> {
+pub fn run_tcp_server(
+    app: &AppHandle,
+    running: &'static AtomicBool,
+    port: u16,
+) -> Result<u16, String> {
     let addr = format!("127.0.0.1:{}", port);
     let listener = TcpListener::bind(&addr).map_err(|e| format!("Bind failed: {}", e))?;
 
@@ -27,11 +34,41 @@ pub fn run_tcp_server(app: &AppHandle, running: &AtomicBool, port: u16) -> Resul
 
     let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
 
+    let active_connections = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
     while running.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((stream, _peer)) => {
+                // Idle timeout keeps abandoned clients from occupying a worker thread forever.
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(
+                        CLIENT_IDLE_TIMEOUT_SECS,
+                    )))
+                    .ok();
+
                 let _ = stream.set_nonblocking(false);
-                handle_connection(&stream, app, running);
+                let app_clone = app.clone();
+
+                // Connection cap: reject new clients if already at max
+                let active = active_connections.load(Ordering::Relaxed);
+                if active >= MAX_CONNECTIONS {
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                    drop(stream);
+                    eprintln!(
+                        "[MCP] connection rejected (already at {} cap)",
+                        MAX_CONNECTIONS
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    continue;
+                }
+
+                let active_clone = active_connections.clone();
+                active_connections.fetch_add(1, Ordering::Relaxed);
+
+                std::thread::spawn(move || {
+                    handle_connection(stream, &app_clone, running);
+                    active_clone.fetch_sub(1, Ordering::Relaxed);
+                });
             }
             Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 // No pending connection — sleep briefly to avoid busy-spin
@@ -49,10 +86,10 @@ pub fn run_tcp_server(app: &AppHandle, running: &AtomicBool, port: u16) -> Resul
 }
 
 /// Process all JSON-RPC messages on a single TCP connection until EOF or stop.
-fn handle_connection(stream: &TcpStream, app: &AppHandle, running: &AtomicBool) {
+fn handle_connection(stream: TcpStream, app: &AppHandle, running: &'static AtomicBool) {
     // Use a BufReader that we keep across the connection lifetime
     let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
-    let mut write_stream = stream.try_clone().unwrap();
+    let mut write_stream = stream;
 
     loop {
         if !running.load(Ordering::Relaxed) {

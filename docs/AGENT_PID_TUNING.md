@@ -5,20 +5,30 @@ OctoLink now includes a PID Agent Tuner under **Tools -> PID Agent Tuner**. It o
 - GDB watch variables for gains and runtime signals.
 - Serial/OctoLite stream variables for high-rate process data.
 - OpenAI-compatible chat completion APIs for agent recommendations.
-- Existing GDB write-and-verify path for applying `Kp`, `Ki`, and `Kd`.
+- A dedicated GDB transaction path for applying `Kp`, `Ki`, and `Kd` with read-back and rollback.
 
 ## Workflow
 
-1. Add or stream the required signals in OctoLink:
-   - `Kp`, `Ki`, `Kd` as writable GDB variables.
-   - Setpoint, process variable, output, and optionally error as GDB watch or stream variables.
-2. Configure the OpenAI-compatible API in **Settings -> Agent API** when API recommendations are needed. The Base URL / endpoint is editable and may be a provider root, a `/v1` URL, or a full `/chat/completions` URL.
-3. Open **Tools -> PID Agent Tuner**.
-4. In **PID Agent Tuner**, click **Auto map** or open **Variable mapping** and select variables from the candidate list. Candidates include current GDB watches, stream variables, and ELF symbols from the configured project ELF.
-5. Let OctoLink collect enough samples. The quality badge moves from `missing` to `weak` or `ready`.
-6. Use **Local advice** for a conservative built-in recommendation, or click **Ask API Agent**.
-7. Review recommended gains, visible reasoning summary, risks, and next test notes in the workspace and Agent chat pane.
-8. Check **Arm write**, then click **Apply gains**. OctoLink writes only selected gain variables and uses GDB read-back when available.
+1. Configure the OpenAI-compatible API in **Settings -> Agent API** when API recommendations are needed. API Key, model, and Base URL are editable.
+2. Open **Tools -> PID Agent Tuner**. The window keeps variable configuration on the left, live analysis in the center, and the chronological Agent conversation on the right.
+3. Describe the loop in the Agent conversation, use **Auto detect**, or choose each variable from the variable picker. Required mappings are writable `Kp`, `Ki`, and `Kd`, setpoint, process variable, output, and optional explicit error.
+4. Wait for the subscription receipt. Each mapping reports `subscribing`, `subscribed`, `live`, `stale`, or `waiting for connection`; selecting an ELF symbol automatically adds the corresponding GDB watch and starts polling after GDB connects.
+5. Capture a baseline after sample health becomes usable. The workbench measures RMS/mean/peak error, IAE, ISE, sample rate, jitter, dropouts, freshness, PV noise, output saturation, and detected step-response rise time, settling time, and overshoot.
+6. Use **Local analysis** or **Agent analyze**. The Agent may read a bounded set of relevant project source files, real variable candidates, and the current telemetry window. Its visible analysis summary is an execution report, not hidden chain-of-thought.
+7. Review mapping/limit differences. Agent-proposed mappings never mutate the active configuration automatically; choose **Accept mapping** first, then wait for the new subscription receipt.
+8. Review the current-to-proposed gain differences and select the gains to write. Check **Arm write**, then choose **Write and observe**.
+9. OctoLink halts a running target once, captures all old values, writes the selected gain batch, reads every value back, and restores the original run state. Any failed write or read-back triggers rollback before the target is resumed.
+10. After a verified write, OctoLink observes a fresh window and records a before/after comparison. Keep the new result as the next baseline or use **Rollback last write** to restore the captured values.
+
+## Workbench Layout
+
+- **Loop**: workflow state, GDB/target state, sample health, project/ELF context, and baseline capture.
+- **Variables**: real candidate picker and per-binding subscription/live-data health. Variables are not free-form text fields.
+- **Safety**: analysis window, target sampling interval, maximum gain step, gain/output limits, reverse action, and optional angle wrap period.
+- **Live wave**: setpoint/PV and error/output plots with current values.
+- **Performance**: current metrics against the accepted baseline.
+- **History**: baseline, apply, failed transaction, and rollback records.
+- **Agent conversation**: user messages and execution events in chronological top-to-bottom order, with explicit requesting, success, failure, cancellation, and retry feedback.
 
 ## API
 
@@ -63,16 +73,37 @@ The model is instructed to return strict JSON:
 }
 ```
 
-OctoLink clamps returned gains through the configured min/max and `maxStepPct` safety limit before showing or applying them. Agent-suggested variable bindings are accepted only when the expression exists in the current candidate list.
+OctoLink clamps returned gains through the configured min/max and `maxStepPct` safety limit before showing them. Agent-suggested variable bindings are accepted only when the expression exists in the current candidate list, and are held as a reviewable proposal until the user accepts them.
+
+If an OpenAI-compatible provider returns HTTP 200 with an empty assistant message, OctoLink performs one strict-JSON retry. The Cancel action sends a real backend cancellation signal; a late response cannot alter the session. API errors distinguish authentication, missing endpoints, insufficient balance, timeout, empty messages, and incompatible JSON responses.
 
 ## Safety Model
 
 - Nothing is written unless **Arm write** is checked.
-- Gain writes require GDB to be running.
+- Gain writes require a connected GDB target and at least one selected, mapped recommendation.
 - API recommendations are clamped before display.
 - Agent-suggested bindings must match real GDB, stream, or ELF candidates.
+- Agent-proposed mappings and limits require explicit review and acceptance.
 - Missing or weak telemetry produces low confidence and a hold reason.
-- Applying gains does not start, stop, reset, or interrupt the target.
+- A gain transaction captures every previous value before changing anything.
+- A running target is interrupted once for the batch and resumed only if it was running before the transaction. A target that was already stopped remains stopped.
+- Every write must pass numeric read-back verification. A partial failure restores all values touched by the batch.
+- The most recent verified transaction remains available for explicit rollback.
+- Angle loops may configure a wrap period such as `360` or `2*pi` represented numerically, preventing the long-way error around the wrap boundary.
+
+## Telemetry and Performance
+
+The PID window uses incremental telemetry snapshots after its initial history load. It merges a short overlap by timestamp, caps each local series, prevents overlapping refresh calls, and slows refresh while the window is hidden. This avoids repeatedly copying the full telemetry store on every update.
+
+The following metrics are available when the mapped data permits them:
+
+- duration, sample rate, freshness, jitter, and dropout count;
+- mean absolute, RMS, peak, and final error;
+- IAE and ISE using time-weighted trapezoidal integration;
+- error trend, zero crossings, and oscillation score;
+- PV span, slope, and high-frequency noise estimate;
+- output saturation percentage using configured actuator limits;
+- detected setpoint-step rise time, 2% settling time, and overshoot.
 
 ## Reference Projects
 

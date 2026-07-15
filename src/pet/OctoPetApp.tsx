@@ -1,4 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type PointerEvent,
+} from "react";
+import "./octopet.css";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { octopetGetPosition, octopetSetPosition } from "../app/tauriApi";
@@ -15,7 +25,11 @@ type PetMood =
   | "resetting"
   | "reading"
   | "serial"
-  | "dragging";
+  | "dragging"
+  | "celebrating"
+  | "sleeping";
+
+type PetInteraction = "none" | "pet" | "wave" | "curious" | "bounce" | "stretch" | "sleepy" | "celebrate";
 
 interface PetStatusEvent {
   mood?: PetMood;
@@ -24,10 +38,32 @@ interface PetStatusEvent {
 }
 
 interface PetMotion {
-  dragX: number;
-  dragY: number;
   lookX: number;
   lookY: number;
+}
+
+interface SpringChannel {
+  value: number;
+  velocity: number;
+}
+
+interface DragPhysics {
+  x: SpringChannel;
+  y: SpringChannel;
+  rotate: SpringChannel;
+  stretch: SpringChannel;
+  tailY: SpringChannel;
+  swing: SpringChannel;
+  tipSwing: SpringChannel;
+}
+
+interface DragPhysicsTarget {
+  x: number;
+  y: number;
+  rotate: number;
+  stretch: number;
+  tailY: number;
+  swing: number;
 }
 
 const MOOD_LABEL: Record<PetMood, string> = {
@@ -43,12 +79,69 @@ const MOOD_LABEL: Record<PetMood, string> = {
   reading: "reading memory",
   serial: "reading stream",
   dragging: "following cursor",
+  celebrating: "tests passed",
+  sleeping: "idle patrol",
 };
 
-const IDLE_LABELS = ["wandering", "scratching head", "waiting for work", "desk patrol"];
+const IDLE_LABELS = ["wandering", "looking around", "waiting for work", "desk patrol", "keeping watch"];
 const STREAM_LABELS = ["reading stream", "logging samples", "decoding frames", "turning pages"];
+const PLAYFUL_ACTIONS: Exclude<PetInteraction, "none" | "sleepy" | "celebrate">[] = [
+  "pet",
+  "wave",
+  "curious",
+  "bounce",
+  "stretch",
+];
+const IDLE_ACTIONS: Exclude<PetInteraction, "none" | "pet" | "bounce" | "celebrate">[] = [
+  "curious",
+  "wave",
+  "stretch",
+  "sleepy",
+];
+const INTERACTION_LABEL: Record<Exclude<PetInteraction, "none">, string> = {
+  pet: "hello there",
+  wave: "hello!",
+  curious: "what are we building?",
+  bounce: "ready!",
+  stretch: "stretching",
+  sleepy: "tiny break",
+  celebrate: "nice!",
+};
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+const PET_BODY_WIDTH = 104;
+const PET_BODY_HEIGHT = 100;
+const PET_BODY_TOP = 24;
+const createSpringChannel = (): SpringChannel => ({ value: 0, velocity: 0 });
+const createDragPhysics = (): DragPhysics => ({
+  x: createSpringChannel(),
+  y: createSpringChannel(),
+  rotate: createSpringChannel(),
+  stretch: createSpringChannel(),
+  tailY: createSpringChannel(),
+  swing: createSpringChannel(),
+  tipSwing: createSpringChannel(),
+});
+const ZERO_DRAG_TARGET: DragPhysicsTarget = {
+  x: 0,
+  y: 0,
+  rotate: 0,
+  stretch: 0,
+  tailY: 0,
+  swing: 0,
+};
+
+function stepSpring(
+  channel: SpringChannel,
+  target: number,
+  dt: number,
+  stiffness = 180,
+  damping = 20,
+) {
+  channel.velocity += (target - channel.value) * stiffness * dt;
+  channel.velocity *= Math.exp(-damping * dt);
+  channel.value += channel.velocity * dt;
+}
 
 function moodPriority(mood: PetMood): number {
   switch (mood) {
@@ -63,12 +156,22 @@ function moodPriority(mood: PetMood): number {
     case "mcp": return 50;
     case "receiving": return 34;
     case "serial": return 30;
+    case "celebrating": return 24;
+    case "sleeping": return 1;
     case "wandering": return 0;
   }
 }
 
 function moodFromLog(line: string): PetStatusEvent | null {
   const lower = line.toLowerCase();
+  if (
+    lower.includes("test result: ok")
+    || lower.includes("tests passed")
+    || lower.includes("build succeeded")
+    || lower.includes("verification passed")
+  ) {
+    return { mood: "celebrating", label: "tests passed", ttlMs: 3200 };
+  }
   if (lower.includes("breakpoint") || lower.includes("reason=\"breakpoint-hit\"")) {
     if (lower.includes("delete")) return { mood: "debugging", label: "delete breakpoint", ttlMs: 2400 };
     if (lower.includes("insert") || lower.includes("set breakpoint")) return { mood: "debugging", label: "set breakpoint", ttlMs: 2400 };
@@ -147,20 +250,177 @@ export function OctoPetApp() {
   const [label, setLabel] = useState(MOOD_LABEL.wandering);
   const [hovered, setHovered] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [settling, setSettling] = useState(false);
   const [blink, setBlink] = useState(false);
+  const [interaction, setInteraction] = useState<PetInteraction>("none");
+  const [interactionLabel, setInteractionLabel] = useState("");
   const [entering, setEntering] = useState(true);
-  const [motion, setMotion] = useState<PetMotion>({ dragX: 0, dragY: 0, lookX: 0, lookY: 0 });
+  const [motion, setMotion] = useState<PetMotion>({ lookX: 0, lookY: 0 });
+  const petRef = useRef<HTMLDivElement | null>(null);
   const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const interactionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const moodRef = useRef<PetMood>("wandering");
+  const interactionRef = useRef<PetInteraction>("none");
+  const hoveredRef = useRef(false);
+  const draggingRef = useRef(false);
+  const settlingRef = useRef(false);
+  const dragPhysicsRef = useRef<DragPhysics>(createDragPhysics());
+  const dragTargetRef = useRef<DragPhysicsTarget>({ ...ZERO_DRAG_TARGET });
+  const dragPhysicsFrameRef = useRef<number | null>(null);
+  const lastPhysicsFrameAtRef = useRef(0);
+  const lastWindowMoveRef = useRef<{ x: number; y: number; at: number } | null>(null);
+  const dragSessionRef = useRef(0);
+  const pointerActiveRef = useRef(false);
   const busyUntilRef = useRef(0);
   const lastStreamMoodAtRef = useRef(0);
   const streamActiveUntilRef = useRef(0);
   const streamLabelIndexRef = useRef(0);
   const idleLabelIndexRef = useRef(0);
-  const dragStartRef = useRef<{ x: number; y: number } | null>(null);
+  const idleActionIndexRef = useRef(0);
+  const playfulActionIndexRef = useRef(0);
+  const lastUserInputAtRef = useRef(Date.now());
+  const lastHoverReactionAtRef = useRef(0);
+  const dragStartRef = useRef<{
+    clientX: number;
+    clientY: number;
+    screenX: number;
+    screenY: number;
+  } | null>(null);
+  const nativeDragStartedRef = useRef(false);
   const manualDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number; active: boolean } | null>(null);
   const clickSuppressedRef = useRef(false);
   const dragUiTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearInteraction = useCallback(() => {
+    if (interactionTimerRef.current) window.clearTimeout(interactionTimerRef.current);
+    interactionTimerRef.current = null;
+    interactionRef.current = "none";
+    setInteraction("none");
+    setInteractionLabel("");
+  }, []);
+
+  const runInteraction = useCallback((next: Exclude<PetInteraction, "none">, nextLabel?: string, ttlMs = 1500) => {
+    if (interactionTimerRef.current) window.clearTimeout(interactionTimerRef.current);
+    interactionRef.current = next;
+    setInteraction(next);
+    setInteractionLabel(nextLabel || INTERACTION_LABEL[next]);
+    interactionTimerRef.current = window.setTimeout(() => {
+      interactionRef.current = "none";
+      setInteraction("none");
+      setInteractionLabel("");
+      interactionTimerRef.current = null;
+    }, ttlMs);
+  }, []);
+
+  const writeDragPhysics = useCallback(() => {
+    const element = petRef.current;
+    if (!element) return;
+    const physics = dragPhysicsRef.current;
+    element.style.setProperty("--drag-x", physics.x.value.toFixed(3));
+    element.style.setProperty("--drag-y", physics.y.value.toFixed(3));
+    element.style.setProperty("--drag-rotate", physics.rotate.value.toFixed(3));
+    element.style.setProperty("--drag-stretch", physics.stretch.value.toFixed(4));
+    element.style.setProperty("--drag-tail-y", physics.tailY.value.toFixed(4));
+    element.style.setProperty("--drag-swing", physics.swing.value.toFixed(3));
+    element.style.setProperty("--drag-tip-swing", physics.tipSwing.value.toFixed(3));
+  }, []);
+
+  const ensureDragPhysicsLoop = useCallback(() => {
+    if (dragPhysicsFrameRef.current !== null) return;
+    lastPhysicsFrameAtRef.current = performance.now();
+
+    const tick = (now: number) => {
+      const dt = clamp((now - lastPhysicsFrameAtRef.current) / 1000, 0.001, 0.034);
+      lastPhysicsFrameAtRef.current = now;
+      const physics = dragPhysicsRef.current;
+      const target = dragTargetRef.current;
+
+      stepSpring(physics.x, target.x, dt, 145, 16.5);
+      stepSpring(physics.y, target.y, dt, 160, 18);
+      stepSpring(physics.rotate, target.rotate, dt, 135, 15.5);
+      stepSpring(physics.stretch, target.stretch, dt, 220, 22);
+      stepSpring(physics.tailY, target.tailY, dt, 120, 14);
+      stepSpring(physics.swing, target.swing, dt, 112, 12.5);
+      stepSpring(physics.tipSwing, physics.swing.value, dt, 76, 9.8);
+      writeDragPhysics();
+
+      const channels = Object.values(physics);
+      const targetAtRest = Object.values(target).every((value) => Math.abs(value) < 0.001);
+      const physicsAtRest = channels.every(
+        (channel) => Math.abs(channel.value) < 0.025 && Math.abs(channel.velocity) < 0.3,
+      );
+      if (targetAtRest && physicsAtRest) {
+        for (const channel of channels) {
+          channel.value = 0;
+          channel.velocity = 0;
+        }
+        writeDragPhysics();
+        petRef.current?.style.setProperty("--drag-origin-x", "50%");
+        petRef.current?.style.setProperty("--drag-origin-y", "78%");
+        dragPhysicsFrameRef.current = null;
+        if (settlingRef.current) {
+          settlingRef.current = false;
+          setSettling(false);
+        }
+        return;
+      }
+
+      dragPhysicsFrameRef.current = window.requestAnimationFrame(tick);
+    };
+
+    dragPhysicsFrameRef.current = window.requestAnimationFrame(tick);
+  }, [writeDragPhysics]);
+
+  const beginDragSettle = useCallback(() => {
+    dragTargetRef.current = { ...ZERO_DRAG_TARGET };
+    const element = petRef.current;
+    if (element) {
+      element.style.setProperty("--drag-look-x", "0");
+      element.style.setProperty("--drag-look-y", "0");
+    }
+    if (draggingRef.current) {
+      draggingRef.current = false;
+      setDragging(false);
+    }
+    if (!settlingRef.current) {
+      settlingRef.current = true;
+      setSettling(true);
+    }
+    ensureDragPhysicsLoop();
+  }, [ensureDragPhysicsLoop]);
+
+  const pushDragVelocity = useCallback((frameDx: number, frameDy: number) => {
+    const speed = Math.hypot(frameDx, frameDy);
+    dragTargetRef.current = {
+      x: clamp(-frameDx * 1.18, -25, 25),
+      y: clamp(-frameDy * 0.78, -18, 18),
+      rotate: clamp(-frameDx * 0.86, -15, 15),
+      stretch: clamp(speed * 0.013, 0, 0.16),
+      tailY: clamp(-frameDy * 0.018, -0.16, 0.18),
+      // A downward tentacle rotates positively to trail left when the window moves right.
+      swing: clamp(frameDx * 2.75, -42, 42),
+    };
+    const element = petRef.current;
+    if (element) {
+      element.style.setProperty("--drag-look-x", clamp(frameDx / 10, -1, 1).toFixed(3));
+      element.style.setProperty("--drag-look-y", clamp(frameDy / 10, -1, 1).toFixed(3));
+    }
+    if (settlingRef.current) {
+      settlingRef.current = false;
+      setSettling(false);
+    }
+    if (!draggingRef.current) {
+      draggingRef.current = true;
+      setDragging(true);
+    }
+    ensureDragPhysicsLoop();
+  }, [ensureDragPhysicsLoop]);
+
+  const scheduleDragSettle = useCallback((delay = 190) => {
+    if (dragUiTimerRef.current) window.clearTimeout(dragUiTimerRef.current);
+    dragUiTimerRef.current = window.setTimeout(beginDragSettle, delay);
+  }, [beginDragSettle]);
 
   const applyMood = useCallback((incoming: PetMood, incomingLabel?: string, ttlMs?: number) => {
     const now = Date.now();
@@ -209,6 +469,7 @@ export function OctoPetApp() {
     }
 
     if (resetTimer.current) window.clearTimeout(resetTimer.current);
+    if (next !== "wandering" && next !== "sleeping") clearInteraction();
     moodRef.current = next;
     setMood(next);
     setLabel(nextLabel || MOOD_LABEL[next]);
@@ -239,7 +500,7 @@ export function OctoPetApp() {
     } else {
       busyUntilRef.current = 0;
     }
-  }, []);
+  }, [clearInteraction]);
 
   useEffect(() => {
     const id = window.setTimeout(() => setEntering(false), 620);
@@ -247,21 +508,137 @@ export function OctoPetApp() {
   }, []);
 
   useEffect(() => {
-    const idleId = window.setInterval(() => {
-      if (moodRef.current !== "wandering" || dragging) return;
-      idleLabelIndexRef.current += 1;
-      setLabel(IDLE_LABELS[idleLabelIndexRef.current % IDLE_LABELS.length]);
-    }, 5400);
-    return () => window.clearInterval(idleId);
-  }, [dragging]);
+    let cancelled = false;
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleIdleAction = () => {
+      const delay = 5200 + Math.round(Math.random() * 3800);
+      idleTimer = window.setTimeout(() => {
+        if (
+          !document.hidden
+          && moodRef.current === "wandering"
+          && interactionRef.current === "none"
+          && !hoveredRef.current
+          && !draggingRef.current
+        ) {
+          const idleFor = Date.now() - lastUserInputAtRef.current;
+          const index = idleActionIndexRef.current % IDLE_ACTIONS.length;
+          let action = IDLE_ACTIONS[index];
+          idleActionIndexRef.current += 1;
+          if (action === "sleepy" && idleFor < 18_000) action = "curious";
+
+          idleLabelIndexRef.current += 1;
+          setLabel(IDLE_LABELS[idleLabelIndexRef.current % IDLE_LABELS.length]);
+          runInteraction(
+            action,
+            action === "sleepy" ? "idle patrol" : undefined,
+            action === "sleepy" ? 4200 : action === "wave" ? 1700 : 2000,
+          );
+        }
+        if (!cancelled) scheduleIdleAction();
+      }, delay);
+    };
+
+    scheduleIdleAction();
+    return () => {
+      cancelled = true;
+      if (idleTimer) window.clearTimeout(idleTimer);
+    };
+  }, [runInteraction]);
 
   useEffect(() => {
-    const blinkId = window.setInterval(() => {
-      setBlink(true);
-      window.setTimeout(() => setBlink(false), 120);
-    }, 3600);
-    return () => window.clearInterval(blinkId);
+    let cancelled = false;
+    let blinkTimer: ReturnType<typeof setTimeout> | null = null;
+    let reopenTimer: ReturnType<typeof setTimeout> | null = null;
+    let doubleBlinkTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleBlink = () => {
+      blinkTimer = window.setTimeout(() => {
+        setBlink(true);
+        reopenTimer = window.setTimeout(() => {
+          setBlink(false);
+          if (Math.random() < 0.24) {
+            doubleBlinkTimer = window.setTimeout(() => {
+              setBlink(true);
+              reopenTimer = window.setTimeout(() => setBlink(false), 90);
+            }, 120);
+          }
+          if (!cancelled) scheduleBlink();
+        }, 110);
+      }, 1800 + Math.round(Math.random() * 3000));
+    };
+
+    scheduleBlink();
+    return () => {
+      cancelled = true;
+      if (blinkTimer) window.clearTimeout(blinkTimer);
+      if (reopenTimer) window.clearTimeout(reopenTimer);
+      if (doubleBlinkTimer) window.clearTimeout(doubleBlinkTimer);
+    };
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | null = null;
+    let scaleFactor = 1;
+    const currentWindow = getCurrentWindow();
+
+    void Promise.all([
+      currentWindow.scaleFactor().catch(() => 1),
+      currentWindow.outerPosition().catch(() => null),
+    ]).then(([scale, position]) => {
+      if (cancelled) return;
+      if (Number.isFinite(scale) && scale > 0) scaleFactor = scale;
+      if (position) {
+        lastWindowMoveRef.current = {
+          x: position.x / scaleFactor,
+          y: position.y / scaleFactor,
+          at: performance.now(),
+        };
+      }
+    });
+
+    void currentWindow.onMoved(({ payload }) => {
+      const now = performance.now();
+      const point = { x: payload.x / scaleFactor, y: payload.y / scaleFactor, at: now };
+      const previous = lastWindowMoveRef.current;
+      lastWindowMoveRef.current = point;
+      if (
+        !nativeDragStartedRef.current
+        && !manualDragRef.current?.active
+        && !draggingRef.current
+      ) {
+        return;
+      }
+      if (nativeDragStartedRef.current || manualDragRef.current?.active) {
+        clickSuppressedRef.current = true;
+      }
+      if (previous) {
+        const elapsed = clamp(now - previous.at, 5, 80);
+        const frameScale = 16.667 / elapsed;
+        pushDragVelocity(
+          (point.x - previous.x) * frameScale,
+          (point.y - previous.y) * frameScale,
+        );
+      }
+      scheduleDragSettle(210);
+    }).then((cleanup) => {
+      if (cancelled) cleanup();
+      else unlisten = cleanup;
+    }).catch((error) => {
+      console.warn("[OctoPet] window movement listener unavailable", error);
+    });
+
+    return () => {
+      cancelled = true;
+      unlisten?.();
+      if (dragUiTimerRef.current) window.clearTimeout(dragUiTimerRef.current);
+      if (dragPhysicsFrameRef.current !== null) {
+        window.cancelAnimationFrame(dragPhysicsFrameRef.current);
+        dragPhysicsFrameRef.current = null;
+      }
+    };
+  }, [pushDragVelocity, scheduleDragSettle]);
 
   useEffect(() => {
     const cleanups: Array<() => void> = [];
@@ -275,10 +652,26 @@ export function OctoPetApp() {
       else cleanups.push(unlisten);
     });
 
+    const applyMoodFromGdbBatch = (batch: Array<{ line?: string; stream?: string }>) => {
+      for (const entry of batch) {
+        const line = entry?.line || "";
+        const next = moodFromLog(line);
+        if (next?.mood) {
+          applyMood(next.mood, next.label, next.ttlMs);
+          break; // only react to the first mood-triggering line per batch
+        }
+      }
+    };
+
+    listen<{ line?: string; stream?: string }[]>("gdb-log-batch", (event) => {
+      applyMoodFromGdbBatch(event.payload || []);
+    }).then((unlisten) => {
+      if (cancelled) unlisten();
+      else cleanups.push(unlisten);
+    });
+
     listen<{ line?: string; stream?: string }>("gdb-log", (event) => {
-      const line = event.payload?.line || "";
-      const next = moodFromLog(line);
-      if (next?.mood) applyMood(next.mood, next.label, next.ttlMs);
+      applyMoodFromGdbBatch([event.payload || {}]);
     }).then((unlisten) => {
       if (cancelled) unlisten();
       else cleanups.push(unlisten);
@@ -297,120 +690,246 @@ export function OctoPetApp() {
       cancelled = true;
       cleanups.forEach((cleanup) => cleanup());
       if (resetTimer.current) window.clearTimeout(resetTimer.current);
+      if (interactionTimerRef.current) window.clearTimeout(interactionTimerRef.current);
+      if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
+      if (dragUiTimerRef.current) window.clearTimeout(dragUiTimerRef.current);
     };
   }, [applyMood]);
 
   const updateLook = useCallback((event: PointerEvent<HTMLDivElement>) => {
+    lastUserInputAtRef.current = Date.now();
     const rect = event.currentTarget.getBoundingClientRect();
     const lookX = clamp((event.clientX - (rect.left + rect.width / 2)) / (rect.width / 2), -1, 1);
     const lookY = clamp((event.clientY - (rect.top + rect.height / 2)) / (rect.height / 2), -1, 1);
     setMotion((prev) => ({ ...prev, lookX, lookY }));
   }, []);
 
-  const startDrag = useCallback(async (event: PointerEvent<HTMLDivElement>) => {
+  const reactToTouch = useCallback((forceCelebrate = false) => {
+    lastUserInputAtRef.current = Date.now();
+    if (forceCelebrate) {
+      playfulActionIndexRef.current += 1;
+      runInteraction("celebrate", "good to see you!", 2600);
+      return;
+    }
+
+    if (moodPriority(moodRef.current) >= moodPriority("serial")) {
+      runInteraction(
+        "pet",
+        moodRef.current === "error" ? "I noticed it too" : "still working",
+        950,
+      );
+      return;
+    }
+
+    const nextIndex = playfulActionIndexRef.current;
+    playfulActionIndexRef.current += 1;
+    if ((nextIndex + 1) % 6 === 0) {
+      runInteraction("celebrate", "high five!", 2400);
+      return;
+    }
+    const next = PLAYFUL_ACTIONS[nextIndex % PLAYFUL_ACTIONS.length];
+    const ttl = next === "bounce" ? 1250 : next === "pet" ? 1050 : 1700;
+    runInteraction(next, undefined, ttl);
+  }, [runInteraction]);
+
+  const startDrag = useCallback((event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     event.preventDefault();
-    dragStartRef.current = { x: event.clientX, y: event.clientY };
+    event.currentTarget.focus({ preventScroll: true });
+    const rect = event.currentTarget.getBoundingClientRect();
+    const bodyLeft = (rect.width - PET_BODY_WIDTH) / 2;
+    const originX = clamp(
+      ((event.clientX - rect.left - bodyLeft) / PET_BODY_WIDTH) * 100,
+      8,
+      92,
+    );
+    const originY = clamp(
+      ((event.clientY - rect.top - PET_BODY_TOP) / PET_BODY_HEIGHT) * 100,
+      6,
+      96,
+    );
+    event.currentTarget.style.setProperty("--drag-origin-x", `${originX.toFixed(2)}%`);
+    event.currentTarget.style.setProperty("--drag-origin-y", `${originY.toFixed(2)}%`);
+    const start = {
+      clientX: event.clientX,
+      clientY: event.clientY,
+      screenX: event.screenX,
+      screenY: event.screenY,
+    };
+    dragStartRef.current = start;
+    pointerActiveRef.current = true;
+    nativeDragStartedRef.current = true;
     manualDragRef.current = null;
     clickSuppressedRef.current = false;
+    const dragSession = dragSessionRef.current + 1;
+    dragSessionRef.current = dragSession;
     if (dragUiTimerRef.current) window.clearTimeout(dragUiTimerRef.current);
-    setDragging(true);
+    clearInteraction();
     updateLook(event);
-    setMotion((prev) => ({
-      ...prev,
-      dragX: clamp(prev.lookX * 32, -32, 32),
-      dragY: clamp(prev.lookY * 24, -24, 24),
-    }));
 
-    try {
-      await getCurrentWindow().startDragging();
-      clickSuppressedRef.current = true;
-      dragUiTimerRef.current = window.setTimeout(() => {
-        setDragging(false);
-        setMotion((prev) => ({ ...prev, dragX: 0, dragY: 0 }));
-      }, 180);
-      return;
-    } catch (nativeErr) {
-      console.warn("[OctoPet] native drag failed, using fallback", nativeErr);
-    }
-
-    try {
-      const [origX, origY] = await octopetGetPosition();
-      manualDragRef.current = {
-        startX: event.screenX,
-        startY: event.screenY,
-        origX,
-        origY,
-        active: true,
-      };
-      event.currentTarget.setPointerCapture(event.pointerId);
-    } catch (err) {
-      console.warn("[OctoPet] drag setup failed", err);
-      setDragging(false);
-      setMotion((prev) => ({ ...prev, dragX: 0, dragY: 0 }));
-    }
-  }, [updateLook]);
+    const dragElement = event.currentTarget;
+    void getCurrentWindow().startDragging()
+      .then(() => {
+        if (dragSession !== dragSessionRef.current) return;
+        const wasDrag = clickSuppressedRef.current || draggingRef.current;
+        pointerActiveRef.current = false;
+        nativeDragStartedRef.current = false;
+        dragStartRef.current = null;
+        manualDragRef.current = null;
+        clickSuppressedRef.current = false;
+        if (wasDrag) {
+          beginDragSettle();
+        } else {
+          dragElement.style.setProperty("--drag-origin-x", "50%");
+          dragElement.style.setProperty("--drag-origin-y", "78%");
+          reactToTouch();
+        }
+      })
+      .catch(async (nativeErr) => {
+        if (dragSession !== dragSessionRef.current) return;
+        nativeDragStartedRef.current = false;
+        console.warn("[OctoPet] native drag failed, using fallback", nativeErr);
+        const currentStart = dragStartRef.current;
+        if (!currentStart || !pointerActiveRef.current) {
+          dragStartRef.current = null;
+          dragElement.style.setProperty("--drag-origin-x", "50%");
+          dragElement.style.setProperty("--drag-origin-y", "78%");
+          if (!clickSuppressedRef.current) reactToTouch();
+          clickSuppressedRef.current = false;
+          return;
+        }
+        try {
+          const [origX, origY] = await octopetGetPosition();
+          if (dragSession !== dragSessionRef.current || !pointerActiveRef.current) return;
+          manualDragRef.current = {
+            startX: currentStart.screenX,
+            startY: currentStart.screenY,
+            origX,
+            origY,
+            active: true,
+          };
+          dragElement.setPointerCapture(event.pointerId);
+        } catch (err) {
+          console.warn("[OctoPet] drag setup failed", err);
+          beginDragSettle();
+        }
+      });
+  }, [beginDragSettle, clearInteraction, reactToTouch, updateLook]);
 
   const moveFallbackDrag = useCallback((event: PointerEvent<HTMLDivElement>) => {
     updateLook(event);
     const drag = manualDragRef.current;
-    if (!drag?.active) return;
-    const dx = event.screenX - drag.startX;
-    const dy = event.screenY - drag.startY;
-    setMotion((prev) => ({
-      ...prev,
-      dragX: clamp(dx, -54, 54),
-      dragY: clamp(dy, -42, 42),
-      lookX: clamp(dx / 72, -1, 1),
-      lookY: clamp(dy / 72, -1, 1),
-    }));
-    void octopetSetPosition(drag.origX + dx, drag.origY + dy).catch((err) => {
-      console.warn("[OctoPet] fallback drag failed", err);
-      manualDragRef.current = null;
-    });
+    if (drag?.active) {
+      const dx = event.screenX - drag.startX;
+      const dy = event.screenY - drag.startY;
+      if (Math.hypot(dx, dy) >= 3) clickSuppressedRef.current = true;
+      setMotion(() => ({
+        lookX: clamp(dx / 72, -1, 1),
+        lookY: clamp(dy / 72, -1, 1),
+      }));
+      void octopetSetPosition(drag.origX + dx, drag.origY + dy).catch((err) => {
+        console.warn("[OctoPet] fallback drag failed", err);
+        manualDragRef.current = null;
+      });
+      return;
+    }
   }, [updateLook]);
 
   const finishPointer = useCallback((event: PointerEvent<HTMLDivElement>) => {
+    pointerActiveRef.current = false;
+    if (nativeDragStartedRef.current) return;
     const start = dragStartRef.current;
+    const wasDrag = clickSuppressedRef.current;
     dragStartRef.current = null;
+    nativeDragStartedRef.current = false;
     manualDragRef.current = null;
-    if (start) {
-      const dx = Math.abs(event.clientX - start.x);
-      const dy = Math.abs(event.clientY - start.y);
-      clickSuppressedRef.current = dx + dy > 4;
-    }
     try {
       event.currentTarget.releasePointerCapture(event.pointerId);
     } catch {
       // Ignore missing capture.
     }
     if (dragUiTimerRef.current) window.clearTimeout(dragUiTimerRef.current);
-    window.setTimeout(() => {
-      setDragging(false);
-      setMotion((prev) => ({ ...prev, dragX: 0, dragY: 0 }));
-    }, 120);
-  }, []);
+
+    if (start && !wasDrag) {
+      event.currentTarget.style.setProperty("--drag-origin-x", "50%");
+      event.currentTarget.style.setProperty("--drag-origin-y", "78%");
+      const dx = event.clientX - start.clientX;
+      const dy = event.clientY - start.clientY;
+      if (Math.hypot(dx, dy) < 7) reactToTouch();
+    } else if (wasDrag) {
+      beginDragSettle();
+    }
+    clickSuppressedRef.current = false;
+  }, [beginDragSettle, reactToTouch]);
 
   const cancelPointer = useCallback((event: PointerEvent<HTMLDivElement>) => {
+    pointerActiveRef.current = false;
+    if (nativeDragStartedRef.current) return;
     dragStartRef.current = null;
+    nativeDragStartedRef.current = false;
     manualDragRef.current = null;
+    clickSuppressedRef.current = false;
     try {
       event.currentTarget.releasePointerCapture(event.pointerId);
     } catch {
       // Ignore missing capture.
     }
     if (dragUiTimerRef.current) window.clearTimeout(dragUiTimerRef.current);
-    setDragging(false);
-    setMotion((prev) => ({ ...prev, dragX: 0, dragY: 0 }));
+    if (draggingRef.current || settlingRef.current) beginDragSettle();
+    else {
+      event.currentTarget.style.setProperty("--drag-origin-x", "50%");
+      event.currentTarget.style.setProperty("--drag-origin-y", "78%");
+    }
+  }, [beginDragSettle]);
+
+  const handleMouseEnter = useCallback(() => {
+    const now = Date.now();
+    hoveredRef.current = true;
+    setHovered(true);
+    lastUserInputAtRef.current = now;
+    if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
+    if (now - lastHoverReactionAtRef.current < 6000) return;
+    hoverTimerRef.current = window.setTimeout(() => {
+      if (
+        hoveredRef.current
+        && moodRef.current === "wandering"
+        && interactionRef.current === "none"
+      ) {
+        lastHoverReactionAtRef.current = Date.now();
+        runInteraction("curious", "oh, hello", 1450);
+      }
+    }, 520);
+  }, [runInteraction]);
+
+  const handleMouseLeave = useCallback(() => {
+    hoveredRef.current = false;
+    setHovered(false);
+    if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
+    hoverTimerRef.current = null;
+    if (!manualDragRef.current?.active && !dragStartRef.current) {
+      setMotion((prev) => ({ ...prev, lookX: 0, lookY: 0 }));
+    }
   }, []);
 
+  const handleKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    reactToTouch();
+  }, [reactToTouch]);
+
+  const handleDoubleClick = useCallback(() => {
+    reactToTouch(true);
+  }, [reactToTouch]);
+
   const activeMood = dragging ? "dragging" : mood;
-  const displayLabel = dragging ? MOOD_LABEL.dragging : label;
+  const displayLabel = dragging
+    ? MOOD_LABEL.dragging
+    : interaction !== "none"
+      ? interactionLabel
+      : label;
   const petStyle = useMemo(() => ({
-    "--drag-x": motion.dragX.toFixed(2),
-    "--drag-y": motion.dragY.toFixed(2),
-    "--look-x": motion.lookX.toFixed(3),
-    "--look-y": motion.lookY.toFixed(3),
+    "--look-x": (motion.lookX ?? 0).toFixed(3),
+    "--look-y": (motion.lookY ?? 0).toFixed(3),
   } as CSSProperties & Record<string, string>), [motion]);
 
   const className = useMemo(() => [
@@ -418,26 +937,33 @@ export function OctoPetApp() {
     `mood-${activeMood}`,
     hovered ? "is-hovered" : "",
     dragging ? "is-dragging" : "",
+    settling ? "is-settling" : "",
+    dragging || settling ? "is-physics-active" : "",
     blink ? "is-blinking" : "",
     entering ? "is-entering" : "",
-  ].filter(Boolean).join(" "), [activeMood, hovered, dragging, blink, entering]);
+    interaction !== "none" ? `action-${interaction}` : "",
+  ].filter(Boolean).join(" "), [activeMood, hovered, dragging, settling, blink, entering, interaction]);
 
   return (
     <main
       className="octopet-stage"
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
     >
       <div
+        ref={petRef}
         className={className}
         style={petStyle}
-        data-tauri-drag-region
         onPointerDown={startDrag}
         onPointerMove={moveFallbackDrag}
         onPointerUp={finishPointer}
         onPointerCancel={cancelPointer}
+        onDoubleClick={handleDoubleClick}
+        onKeyDown={handleKeyDown}
         onPointerLeave={() => {
-          if (!manualDragRef.current?.active) setMotion((prev) => ({ ...prev, lookX: 0, lookY: 0 }));
+          if (!manualDragRef.current?.active && !dragStartRef.current) {
+            setMotion((prev) => ({ ...prev, lookX: 0, lookY: 0 }));
+          }
         }}
         aria-label={`OctoPet ${displayLabel}`}
         role="button"
@@ -479,7 +1005,7 @@ export function OctoPetApp() {
           <span className="octopet-tentacle tentacle-4"><span /></span>
           <span className="octopet-tentacle tentacle-5"><span /></span>
         </span>
-        <span className="octopet-label">{displayLabel}</span>
+        <span className="octopet-label" aria-live="polite">{displayLabel}</span>
       </div>
     </main>
   );

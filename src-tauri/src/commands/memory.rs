@@ -371,7 +371,7 @@ pub fn resolve_watch_expression(
 }
 
 #[tauri::command]
-pub fn openocd_sample_memory(
+pub async fn openocd_sample_memory(
     request: OpenOcdSampleRequest,
     _app: AppHandle,
 ) -> Result<OpenOcdSampleResult, String> {
@@ -383,7 +383,7 @@ pub fn openocd_sample_memory(
 
     if run_delay > 0 {
         steps.push(format!("ran_for_{}ms", run_delay));
-        std::thread::sleep(Duration::from_millis(run_delay));
+        tokio::time::sleep(Duration::from_millis(run_delay)).await;
     }
 
     let mut commands: Vec<String> = Vec::new();
@@ -404,8 +404,12 @@ pub fn openocd_sample_memory(
 
     steps.push("openocd_batch_telnet_start".to_string());
 
-    let cmd_refs: Vec<&str> = commands.iter().map(|s| s.as_str()).collect();
-    let raw = openocd_telnet_commands(&cmd_refs, 3000)?;
+    let raw = tauri::async_runtime::spawn_blocking(move || {
+        let cmd_refs: Vec<&str> = commands.iter().map(|s| s.as_str()).collect();
+        openocd_telnet_commands(&cmd_refs, 3000)
+    })
+    .await
+    .map_err(|e| format!("spawn_blocking failed: {}", e))??;
 
     steps.push("openocd_batch_telnet_done".to_string());
 

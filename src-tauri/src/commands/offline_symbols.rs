@@ -10,7 +10,8 @@ use crate::utils::mi::{escape_mi_string, extract_mi_string_field};
 
 // Re-use helpers from symbols.rs (they are in the same crate)
 use crate::commands::symbols::{
-    classify_gdb_type, decode_gdb_console_text, parse_gdb_type_from_console, parse_ptype_children,
+    classify_gdb_type, decode_gdb_console_text, merge_dwarf_variable_index,
+    parse_gdb_type_from_console, parse_ptype_children,
 };
 
 // Import the parse_ptype_children_from_text via the symbols module
@@ -64,24 +65,18 @@ pub fn start_offline_symbol_indexer(
         *ep = Some(elf);
     }
 
+    // Clone the Arcs from Tauri's managed state so the reader thread
+    // updates the same underlying data that the frontend queries.
     let state_arc = Arc::new(OfflineSymbolIndexerState {
-        child: Mutex::new(None),
-        stdin: Mutex::new(None),
-        elf_path: Mutex::new(None),
-        status: Mutex::new(OfflineSymbolIndexerStatus {
-            running: false,
-            ready: false,
-            elf_path: None,
-            source_count: 0,
-            variable_count: 0,
-            last_error: None,
-            message: String::new(),
-        }),
-        pending: Mutex::new(HashMap::new()),
-        next_token: Mutex::new(1),
-        command_lock: Mutex::new(()),
-        source_count: Mutex::new(0),
-        variable_count: Mutex::new(0),
+        child: Arc::clone(&state.child),
+        stdin: Arc::clone(&state.stdin),
+        elf_path: Arc::clone(&state.elf_path),
+        status: Arc::clone(&state.status),
+        pending: Arc::clone(&state.pending),
+        next_token: Arc::clone(&state.next_token),
+        command_lock: Arc::clone(&state.command_lock),
+        source_count: Arc::clone(&state.source_count),
+        variable_count: Arc::clone(&state.variable_count),
     });
     {
         let mut st = state.status.lock().map_err(|e| e.to_string())?;
@@ -99,9 +94,6 @@ pub fn start_offline_symbol_indexer(
 
     Ok(state.status.lock().map_err(|e| e.to_string())?.clone())
 }
-
-use std::collections::HashMap;
-use std::sync::Mutex;
 
 #[tauri::command]
 pub fn stop_offline_symbol_indexer(
@@ -160,10 +152,12 @@ pub fn offline_list_global_variables(
     if !ready {
         return Err("Offline symbol indexer is not running".to_string());
     }
-    let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
+    let command_lock = state.command_lock.lock().map_err(|e| e.to_string())?;
     let start = std::time::Instant::now();
     let include_functions = request.include_functions.unwrap_or(false);
+    let include_static = request.include_static.unwrap_or(true);
     let include_system_files = request.include_system_files.unwrap_or(false);
+    let max_variables = request.max_variables.unwrap_or(50_000).clamp(1, 100_000);
 
     let cmd = if let Some(ref filter) = request.filter {
         let escaped = escape_mi_string(&format!("info variables {}", filter));
@@ -173,20 +167,11 @@ pub fn offline_list_global_variables(
     };
 
     let result = send_offline_mi_command(&cmd, 12000, &state);
-    let raw_response = match result {
-        Ok((_token, raw)) => raw,
-        Err(e) => {
-            return Ok(GdbListVariablesResult {
-                success: false,
-                variables: vec![],
-                source_files: vec![],
-                raw_response: String::new(),
-                elapsed_ms: start.elapsed().as_millis(),
-                error: Some(e),
-                diagnostics: None,
-            });
-        }
+    let (raw_response, gdb_error) = match result {
+        Ok((_token, raw)) => (raw, None),
+        Err(error) => (String::new(), Some(error)),
     };
+    drop(command_lock);
 
     // Re-use the same parsing logic as gdb_list_global_variables
     // We need to call into the symbols module's helpers
@@ -392,6 +377,10 @@ pub fn offline_list_global_variables(
         if is_f && !include_functions {
             continue;
         }
+        let is_static = decl.contains("static");
+        if is_static && !include_static {
+            continue;
+        }
         let name = extract_id(decl);
         if name.is_empty() || name.starts_with('$') || name.starts_with('.') {
             continue;
@@ -406,19 +395,96 @@ pub fn offline_list_global_variables(
             declaration: decl.to_string(),
             type_text: None,
             expression: expr,
-            is_static: decl.contains("static"),
+            is_static,
             is_function: is_f,
         });
+        if variables.len() >= max_variables {
+            break;
+        }
     }
 
-    let source_files: Vec<String> = source_files_set.into_iter().collect();
+    let elf_path = state
+        .elf_path
+        .lock()
+        .map_err(|error| error.to_string())?
+        .clone();
+    let dwarf_error = match elf_path {
+        Some(elf_path) => match crate::symbols::dwarf::index_dwarf_variables(
+            &elf_path,
+            include_static,
+            include_system_files,
+            max_variables,
+        ) {
+            Ok(mut index) => {
+                if let Some(filter) = request
+                    .filter
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                {
+                    let filter = filter.to_lowercase();
+                    index.variables.retain(|variable| {
+                        variable.expression.to_lowercase().contains(&filter)
+                            || variable
+                                .type_name
+                                .as_deref()
+                                .map(|value| value.to_lowercase().contains(&filter))
+                                .unwrap_or(false)
+                            || variable
+                                .source_path
+                                .as_deref()
+                                .map(|value| value.to_lowercase().contains(&filter))
+                                .unwrap_or(false)
+                    });
+                }
+                merge_dwarf_variable_index(
+                    &mut variables,
+                    &mut source_files_set,
+                    index,
+                    max_variables,
+                );
+                None
+            }
+            Err(error) => Some(error),
+        },
+        None => Some("Offline symbol indexer has no ELF path".to_string()),
+    };
+
+    let mut source_files: Vec<String> = source_files_set.into_iter().collect();
+    source_files.sort();
+    if let Ok(mut count) = state.variable_count.lock() {
+        *count = variables.len();
+    }
+    if let Ok(mut count) = state.source_count.lock() {
+        *count = source_files.len();
+    }
+    let success = !variables.is_empty();
+    let error = if success {
+        None
+    } else {
+        Some(match (gdb_error, dwarf_error) {
+            (Some(gdb_error), Some(dwarf_error)) => format!(
+                "Offline GDB failed: {}; DWARF indexing failed: {}",
+                gdb_error, dwarf_error
+            ),
+            (Some(gdb_error), None) => format!(
+                "DWARF contained no variables; offline GDB failed: {}",
+                gdb_error
+            ),
+            (None, Some(dwarf_error)) => format!(
+                "Offline GDB returned no variables; DWARF indexing failed: {}",
+                dwarf_error
+            ),
+            (None, None) => "Offline GDB and DWARF indexing returned no variables".to_string(),
+        })
+    };
     Ok(GdbListVariablesResult {
-        success: true,
+        success,
         variables,
         source_files,
         raw_response,
         elapsed_ms: start.elapsed().as_millis(),
-        error: None,
+        error,
         diagnostics: None,
     })
 }
