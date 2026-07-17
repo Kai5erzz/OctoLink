@@ -126,6 +126,48 @@ export async function stopOpenOcd(): Promise<OpenOcdStatus> {
   return invoke<OpenOcdStatus>("stop_openocd");
 }
 
+export interface ActiveWorkspaceConfigInput {
+  workspaceName: string | null;
+  workspacePath: string | null;
+  workspaceDirty: boolean;
+  deviceProfile: string | null;
+  expectedOpenocdMode: "custom" | "split" | null;
+  elfPath: string | null;
+  gdbPath: string | null;
+  openocd: OpenOcdConfig;
+  customCfgFile: string | null;
+  expectedDpidr: string | null;
+  fieldSources: Record<string, string>;
+  updatedAtMs?: number;
+}
+
+export async function setActiveWorkspaceConfig(
+  config: ActiveWorkspaceConfigInput,
+): Promise<ActiveWorkspaceConfigInput> {
+  return invoke<ActiveWorkspaceConfigInput>("set_active_workspace_config", { config });
+}
+
+export async function getActiveWorkspaceConfig(): Promise<ActiveWorkspaceConfigInput | null> {
+  return invoke<ActiveWorkspaceConfigInput | null>("get_active_workspace_config");
+}
+
+export interface TelemetryWatchSetReceipt {
+  requestId: string;
+  sets: string[];
+  added: string[];
+  alreadySubscribed: string[];
+  rejected: Array<{ expression: string; reason: string }>;
+  connected: boolean;
+  polling: boolean;
+  timestampMs: number;
+}
+
+export async function setTelemetryWatchSetReceipt(
+  receipt: TelemetryWatchSetReceipt,
+): Promise<TelemetryWatchSetReceipt> {
+  return invoke<TelemetryWatchSetReceipt>("set_telemetry_watch_set_receipt", { receipt });
+}
+
 export async function killAllOpenOcdProcesses(): Promise<string> {
   return invoke<string>("kill_all_openocd_processes");
 }

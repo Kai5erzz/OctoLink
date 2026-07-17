@@ -24,6 +24,9 @@ import type {
 } from "../types/plot";
 import type { GdbTypeInfo } from "../types/symbols";
 
+const MAX_PENDING_TELEMETRY_SAMPLES = 4096;
+const TELEMETRY_BATCH_SIZE = 512;
+
 export interface WatchActionsDeps {
   // Watch state
   watchVars: WatchVariable[];
@@ -79,13 +82,19 @@ export function useWatchActions(d: WatchActionsDeps) {
   const chartPendingRef = useRef(false);
   const telemetryQueueRef = useRef<TelemetryRecordInput[]>([]);
   const telemetryFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const telemetryInFlightRef = useRef(false);
+  const disposedRef = useRef(false);
   const watchStartSeqRef = useRef(0);
 
   // Cleanup interval on unmount
   useEffect(() => {
+    disposedRef.current = false;
     return () => {
+      disposedRef.current = true;
       if (intervalRef.current) clearInterval(intervalRef.current);
-      flushTelemetryQueue();
+      if (telemetryFlushTimerRef.current) clearTimeout(telemetryFlushTimerRef.current);
+      telemetryFlushTimerRef.current = null;
+      telemetryQueueRef.current = [];
     };
   }, []);
 
@@ -113,14 +122,20 @@ export function useWatchActions(d: WatchActionsDeps) {
       clearTimeout(telemetryFlushTimerRef.current);
       telemetryFlushTimerRef.current = null;
     }
-    const batch = telemetryQueueRef.current.splice(0, 1024);
+    if (telemetryInFlightRef.current) return;
+    const batch = telemetryQueueRef.current.splice(0, TELEMETRY_BATCH_SIZE);
     if (batch.length === 0) return;
-    void recordTelemetrySamples(batch).catch(() => {});
-    if (telemetryQueueRef.current.length > 0) scheduleTelemetryFlush();
+    telemetryInFlightRef.current = true;
+    void recordTelemetrySamples(batch)
+      .catch(() => {})
+      .finally(() => {
+        telemetryInFlightRef.current = false;
+        if (!disposedRef.current && telemetryQueueRef.current.length > 0) scheduleTelemetryFlush();
+      });
   }
 
   function scheduleTelemetryFlush() {
-    if (telemetryQueueRef.current.length >= 256) {
+    if (telemetryQueueRef.current.length >= TELEMETRY_BATCH_SIZE && !telemetryInFlightRef.current) {
       flushTelemetryQueue();
       return;
     }
@@ -138,21 +153,26 @@ export function useWatchActions(d: WatchActionsDeps) {
       raw: rawValue,
       timestampMs,
     });
+    if (telemetryQueueRef.current.length > MAX_PENDING_TELEMETRY_SAMPLES) {
+      telemetryQueueRef.current.splice(
+        0,
+        telemetryQueueRef.current.length - MAX_PENDING_TELEMETRY_SAMPLES,
+      );
+    }
     scheduleTelemetryFlush();
   }
 
-  function appendWatchSample(id: string, rawValue: string) {
+  function appendWatchSample(watch: Pick<WatchVariable, "id" | "expression">, rawValue: string) {
     const n = parseWatchNumericValue(rawValue);
     if (n == null) return;
     const now = Date.now();
-    const list = d.watchHistoryRef.current[id] ?? [];
+    const list = d.watchHistoryRef.current[watch.id] ?? [];
     list.push({ t: now, value: n, raw: rawValue, sessionId: d.watchSessionIdRef.current });
     if (list.length > d.chartMaxPoints) {
       list.splice(0, list.length - d.chartMaxPoints);
     }
-    d.watchHistoryRef.current[id] = list;
-    const watch = d.watchVars.find((v) => v.id === id);
-    if (watch) enqueueGdbTelemetry(watch.expression, n, rawValue, now);
+    d.watchHistoryRef.current[watch.id] = list;
+    enqueueGdbTelemetry(watch.expression, n, rawValue, now);
     scheduleChartUpdate();
   }
 
@@ -198,15 +218,17 @@ export function useWatchActions(d: WatchActionsDeps) {
     try {
       const result = await pollGdbDisplay({ timeoutMs: 500 });
       if (result.values.length > 0) {
+        const watchByExpression = new Map(d.watchVars.map((watch) => [watch.expression, watch]));
+        const resultByExpression = new Map(result.values.map((value) => [value.expression, value]));
         for (const pv of result.values) {
           if (pv.success && pv.value != null) {
-            const wv = d.watchVars.find((v) => v.expression === pv.expression);
-            if (wv) appendWatchSample(wv.id, pv.value);
+            const watch = watchByExpression.get(pv.expression);
+            if (watch) appendWatchSample(watch, pv.value);
           }
         }
         d.setWatchVars((prev) =>
           prev.map((v) => {
-            const pv = result.values.find((p) => p.expression === v.expression);
+            const pv = resultByExpression.get(v.expression);
             if (!pv) return v;
             return {
               ...v,
@@ -251,15 +273,17 @@ export function useWatchActions(d: WatchActionsDeps) {
         run_before_halt_ms: d.runBeforeHaltMs,
       });
       if (result.batch && !result.error) {
+        const watchByExpression = new Map(d.watchVars.map((watch) => [watch.expression, watch]));
+        const resultByExpression = new Map(result.batch.results.map((value) => [value.expression, value]));
         for (const r of result.batch.results) {
           if (r.success && r.value != null) {
-            const watch = d.watchVars.find((v) => v.expression === r.expression);
-            if (watch) appendWatchSample(watch.id, r.value);
+            const watch = watchByExpression.get(r.expression);
+            if (watch) appendWatchSample(watch, r.value);
           }
         }
         d.setWatchVars((prev) =>
           prev.map((v) => {
-            const r = result.batch!.results.find((r) => r.expression === v.expression);
+            const r = resultByExpression.get(v.expression);
             if (!r) return v;
             return {
               ...v,

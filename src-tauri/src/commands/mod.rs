@@ -7,6 +7,7 @@ pub mod offline_symbols;
 pub mod openocd;
 pub mod pid;
 pub mod serial;
+pub mod session;
 pub mod setup;
 pub mod symbols;
 pub mod telemetry;

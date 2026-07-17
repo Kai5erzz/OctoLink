@@ -2402,7 +2402,7 @@ dependencies = [
 
 [[package]]
 name = "octolink"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "gimli",
  "object",
@@ -2410,6 +2410,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serialport",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

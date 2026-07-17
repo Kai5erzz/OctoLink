@@ -29,7 +29,23 @@ type PetMood =
   | "celebrating"
   | "sleeping";
 
-type PetInteraction = "none" | "pet" | "wave" | "curious" | "bounce" | "stretch" | "sleepy" | "celebrate";
+type PetInteraction =
+  | "none"
+  | "pet"
+  | "wave"
+  | "curious"
+  | "bounce"
+  | "stretch"
+  | "sleepy"
+  | "celebrate"
+  | "typing"
+  | "watching"
+  | "coffee"
+  | "repair"
+  | "music"
+  | "painting";
+
+type InteractionPhase = "idle" | "entering" | "active" | "leaving" | "settling";
 
 interface PetStatusEvent {
   mood?: PetMood;
@@ -91,11 +107,23 @@ const PLAYFUL_ACTIONS: Exclude<PetInteraction, "none" | "sleepy" | "celebrate">[
   "curious",
   "bounce",
   "stretch",
+  "typing",
+  "music",
+  "painting",
+  "coffee",
+  "watching",
+  "repair",
 ];
 const IDLE_ACTIONS: Exclude<PetInteraction, "none" | "pet" | "bounce" | "celebrate">[] = [
   "curious",
-  "wave",
+  "typing",
+  "coffee",
+  "painting",
+  "watching",
+  "repair",
+  "music",
   "stretch",
+  "wave",
   "sleepy",
 ];
 const INTERACTION_LABEL: Record<Exclude<PetInteraction, "none">, string> = {
@@ -106,7 +134,33 @@ const INTERACTION_LABEL: Record<Exclude<PetInteraction, "none">, string> = {
   stretch: "stretching",
   sleepy: "tiny break",
   celebrate: "nice!",
+  typing: "typing a tiny patch",
+  watching: "signal break",
+  coffee: "coffee compile",
+  repair: "bench repair",
+  music: "focus playlist",
+  painting: "drawing a waveform",
 };
+
+const INTERACTION_DURATION: Record<Exclude<PetInteraction, "none">, number> = {
+  pet: 1050,
+  wave: 1700,
+  curious: 1800,
+  bounce: 1250,
+  stretch: 1800,
+  sleepy: 4200,
+  celebrate: 2500,
+  typing: 4300,
+  watching: 4800,
+  coffee: 3600,
+  repair: 4400,
+  music: 3900,
+  painting: 4500,
+};
+
+const ACTION_TRANSITION_MS = 220;
+const ACTION_SETTLE_MS = 240;
+const MOOD_TRANSITION_MS = 260;
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 const PET_BODY_WIDTH = 104;
@@ -253,15 +307,20 @@ export function OctoPetApp() {
   const [settling, setSettling] = useState(false);
   const [blink, setBlink] = useState(false);
   const [interaction, setInteraction] = useState<PetInteraction>("none");
+  const [interactionPhase, setInteractionPhase] = useState<InteractionPhase>("idle");
   const [interactionLabel, setInteractionLabel] = useState("");
+  const [moodEntering, setMoodEntering] = useState(false);
   const [entering, setEntering] = useState(true);
   const [motion, setMotion] = useState<PetMotion>({ lookX: 0, lookY: 0 });
   const petRef = useRef<HTMLDivElement | null>(null);
   const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const interactionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const interactionTransitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const moodTransitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const moodRef = useRef<PetMood>("wandering");
   const interactionRef = useRef<PetInteraction>("none");
+  const interactionSessionRef = useRef(0);
   const hoveredRef = useRef(false);
   const draggingRef = useRef(false);
   const settlingRef = useRef(false);
@@ -277,8 +336,9 @@ export function OctoPetApp() {
   const streamActiveUntilRef = useRef(0);
   const streamLabelIndexRef = useRef(0);
   const idleLabelIndexRef = useRef(0);
-  const idleActionIndexRef = useRef(0);
-  const playfulActionIndexRef = useRef(0);
+  const idleActionIndexRef = useRef(Math.floor(Math.random() * IDLE_ACTIONS.length));
+  const playfulActionIndexRef = useRef(Math.floor(Math.random() * PLAYFUL_ACTIONS.length));
+  const touchCountRef = useRef(0);
   const lastUserInputAtRef = useRef(Date.now());
   const lastHoverReactionAtRef = useRef(0);
   const dragStartRef = useRef<{
@@ -293,24 +353,85 @@ export function OctoPetApp() {
   const dragUiTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const clearInteraction = useCallback(() => {
+    interactionSessionRef.current += 1;
     if (interactionTimerRef.current) window.clearTimeout(interactionTimerRef.current);
+    if (interactionTransitionTimerRef.current) window.clearTimeout(interactionTransitionTimerRef.current);
     interactionTimerRef.current = null;
+    interactionTransitionTimerRef.current = null;
     interactionRef.current = "none";
     setInteraction("none");
+    setInteractionPhase("idle");
     setInteractionLabel("");
   }, []);
 
-  const runInteraction = useCallback((next: Exclude<PetInteraction, "none">, nextLabel?: string, ttlMs = 1500) => {
+  const runInteraction = useCallback((next: Exclude<PetInteraction, "none">, nextLabel?: string, ttlMs?: number) => {
     if (interactionTimerRef.current) window.clearTimeout(interactionTimerRef.current);
-    interactionRef.current = next;
-    setInteraction(next);
-    setInteractionLabel(nextLabel || INTERACTION_LABEL[next]);
-    interactionTimerRef.current = window.setTimeout(() => {
+    if (interactionTransitionTimerRef.current) window.clearTimeout(interactionTransitionTimerRef.current);
+    interactionTimerRef.current = null;
+    interactionTransitionTimerRef.current = null;
+    const duration = ttlMs ?? INTERACTION_DURATION[next];
+    const session = interactionSessionRef.current + 1;
+    interactionSessionRef.current = session;
+
+    const settleToIdle = () => {
+      if (interactionSessionRef.current !== session) return;
       interactionRef.current = "none";
       setInteraction("none");
       setInteractionLabel("");
+      setInteractionPhase("settling");
+      interactionTransitionTimerRef.current = window.setTimeout(() => {
+        if (interactionSessionRef.current !== session) return;
+        setInteractionPhase("idle");
+        interactionTransitionTimerRef.current = null;
+      }, ACTION_SETTLE_MS);
+    };
+
+    const leaveInteraction = () => {
+      if (interactionSessionRef.current !== session) return;
       interactionTimerRef.current = null;
-    }, ttlMs);
+      setInteractionPhase("leaving");
+      interactionTransitionTimerRef.current = window.setTimeout(
+        settleToIdle,
+        ACTION_TRANSITION_MS,
+      );
+    };
+
+    const activateInteraction = () => {
+      if (interactionSessionRef.current !== session) return;
+      interactionRef.current = next;
+      setInteraction(next);
+      setInteractionLabel(nextLabel || INTERACTION_LABEL[next]);
+      setInteractionPhase("entering");
+      interactionTransitionTimerRef.current = window.setTimeout(() => {
+        if (interactionSessionRef.current !== session) return;
+        setInteractionPhase("active");
+        interactionTransitionTimerRef.current = null;
+        interactionTimerRef.current = window.setTimeout(leaveInteraction, duration);
+      }, ACTION_TRANSITION_MS);
+    };
+
+    if (interactionRef.current !== "none") {
+      setInteractionPhase("leaving");
+      interactionTransitionTimerRef.current = window.setTimeout(
+        activateInteraction,
+        ACTION_TRANSITION_MS,
+      );
+    } else {
+      activateInteraction();
+    }
+  }, []);
+
+  const transitionToMood = useCallback((next: PetMood) => {
+    const changed = moodRef.current !== next;
+    moodRef.current = next;
+    setMood(next);
+    if (!changed) return;
+    if (moodTransitionTimerRef.current) window.clearTimeout(moodTransitionTimerRef.current);
+    setMoodEntering(true);
+    moodTransitionTimerRef.current = window.setTimeout(() => {
+      setMoodEntering(false);
+      moodTransitionTimerRef.current = null;
+    }, MOOD_TRANSITION_MS);
   }, []);
 
   const writeDragPhysics = useCallback(() => {
@@ -470,37 +591,33 @@ export function OctoPetApp() {
 
     if (resetTimer.current) window.clearTimeout(resetTimer.current);
     if (next !== "wandering" && next !== "sleeping") clearInteraction();
-    moodRef.current = next;
-    setMood(next);
+    transitionToMood(next);
     setLabel(nextLabel || MOOD_LABEL[next]);
     if (typeof nextTtlMs === "number") {
       busyUntilRef.current = now + nextTtlMs;
       resetTimer.current = window.setTimeout(() => {
         const timeoutNow = Date.now();
         if (next === "receiving" && streamActiveUntilRef.current > timeoutNow) {
-          moodRef.current = "receiving";
           busyUntilRef.current = streamActiveUntilRef.current;
-          setMood("receiving");
+          transitionToMood("receiving");
           setLabel(nextLabel || "reading stream");
           resetTimer.current = window.setTimeout(() => {
-            moodRef.current = "wandering";
             busyUntilRef.current = 0;
-            setMood("wandering");
+            transitionToMood("wandering");
             setLabel(IDLE_LABELS[idleLabelIndexRef.current % IDLE_LABELS.length]);
             idleLabelIndexRef.current += 1;
           }, streamActiveUntilRef.current - timeoutNow);
           return;
         }
-        moodRef.current = "wandering";
         busyUntilRef.current = 0;
-        setMood("wandering");
+        transitionToMood("wandering");
         setLabel(IDLE_LABELS[idleLabelIndexRef.current % IDLE_LABELS.length]);
         idleLabelIndexRef.current += 1;
       }, nextTtlMs);
     } else {
       busyUntilRef.current = 0;
     }
-  }, [clearInteraction]);
+  }, [clearInteraction, transitionToMood]);
 
   useEffect(() => {
     const id = window.setTimeout(() => setEntering(false), 620);
@@ -532,7 +649,7 @@ export function OctoPetApp() {
           runInteraction(
             action,
             action === "sleepy" ? "idle patrol" : undefined,
-            action === "sleepy" ? 4200 : action === "wave" ? 1700 : 2000,
+            INTERACTION_DURATION[action],
           );
         }
         if (!cancelled) scheduleIdleAction();
@@ -691,6 +808,8 @@ export function OctoPetApp() {
       cleanups.forEach((cleanup) => cleanup());
       if (resetTimer.current) window.clearTimeout(resetTimer.current);
       if (interactionTimerRef.current) window.clearTimeout(interactionTimerRef.current);
+      if (interactionTransitionTimerRef.current) window.clearTimeout(interactionTransitionTimerRef.current);
+      if (moodTransitionTimerRef.current) window.clearTimeout(moodTransitionTimerRef.current);
       if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
       if (dragUiTimerRef.current) window.clearTimeout(dragUiTimerRef.current);
     };
@@ -707,7 +826,6 @@ export function OctoPetApp() {
   const reactToTouch = useCallback((forceCelebrate = false) => {
     lastUserInputAtRef.current = Date.now();
     if (forceCelebrate) {
-      playfulActionIndexRef.current += 1;
       runInteraction("celebrate", "good to see you!", 2600);
       return;
     }
@@ -721,15 +839,15 @@ export function OctoPetApp() {
       return;
     }
 
-    const nextIndex = playfulActionIndexRef.current;
-    playfulActionIndexRef.current += 1;
-    if ((nextIndex + 1) % 6 === 0) {
+    touchCountRef.current += 1;
+    if (touchCountRef.current % 7 === 0) {
       runInteraction("celebrate", "high five!", 2400);
       return;
     }
+    const nextIndex = playfulActionIndexRef.current;
+    playfulActionIndexRef.current += 1;
     const next = PLAYFUL_ACTIONS[nextIndex % PLAYFUL_ACTIONS.length];
-    const ttl = next === "bounce" ? 1250 : next === "pet" ? 1050 : 1700;
-    runInteraction(next, undefined, ttl);
+    runInteraction(next);
   }, [runInteraction]);
 
   const startDrag = useCallback((event: PointerEvent<HTMLDivElement>) => {
@@ -941,8 +1059,20 @@ export function OctoPetApp() {
     dragging || settling ? "is-physics-active" : "",
     blink ? "is-blinking" : "",
     entering ? "is-entering" : "",
+    moodEntering ? "is-mood-entering" : "",
     interaction !== "none" ? `action-${interaction}` : "",
-  ].filter(Boolean).join(" "), [activeMood, hovered, dragging, settling, blink, entering, interaction]);
+    interactionPhase !== "idle" ? `action-phase-${interactionPhase}` : "",
+  ].filter(Boolean).join(" "), [
+    activeMood,
+    hovered,
+    dragging,
+    settling,
+    blink,
+    entering,
+    moodEntering,
+    interaction,
+    interactionPhase,
+  ]);
 
   return (
     <main
@@ -975,11 +1105,31 @@ export function OctoPetApp() {
           <span className="octopet-prop prop-pencil" />
           <span className="octopet-prop prop-book"><span /></span>
           <span className="octopet-prop prop-gear" />
+          <span className="octopet-prop prop-keyboard">
+            <span className="keyboard-screen"><span /><span /><span /></span>
+            <span className="keyboard-deck"><span /><span /><span /></span>
+          </span>
+          <span className="octopet-prop prop-tv">
+            <span className="tv-screen"><span /></span>
+            <span className="tv-dial" />
+            <span className="tv-stand" />
+          </span>
+          <span className="octopet-prop prop-mug"><span /><span /></span>
+          <span className="octopet-prop prop-popcorn"><span /><span /><span /></span>
+          <span className="octopet-prop prop-toolbox"><span /><span /></span>
+          <span className="octopet-prop prop-speaker"><span /><span /><span /></span>
+          <span className="octopet-prop prop-easel"><span /><span /><span /></span>
           <span className="octopet-head">
             <span className="octopet-prop prop-hardhat" />
             <span className="octopet-prop prop-headlamp" />
             <span className="octopet-prop prop-antenna"><span /></span>
             <span className="octopet-prop prop-party" />
+            <span className="octopet-prop prop-hoodie"><span /><span /></span>
+            <span className="octopet-prop prop-beanie"><span /></span>
+            <span className="octopet-prop prop-apron"><span /><span /></span>
+            <span className="octopet-prop prop-overalls"><span /><span /></span>
+            <span className="octopet-prop prop-cap"><span /></span>
+            <span className="octopet-prop prop-beret"><span /></span>
             <span className="octopet-eye eye-round left"><span /></span>
             <span className="octopet-eye eye-round right"><span /></span>
             <span className="octopet-eye eye-x left"><span /><span /></span>

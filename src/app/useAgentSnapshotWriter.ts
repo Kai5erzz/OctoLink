@@ -7,6 +7,8 @@ import type { AgentSnapshot } from "./agentSnapshot";
 import { getWatchGroupName as getWatchGroupNameHelper } from "./watchHelpers";
 import { writeTextFile } from "./tauriApi";
 
+const MIN_AUTOMATIC_SNAPSHOT_INTERVAL_MS = 1000;
+
 export interface UseAgentSnapshotWriterOptions {
   language: string;
   agentBridgeEnabled: boolean;
@@ -87,11 +89,14 @@ export function useAgentSnapshotWriter(options: UseAgentSnapshotWriterOptions) {
   }
 
   const writeAgentSnapshotRef = useRef<() => Promise<void>>(async () => {});
+  const writeInFlightRef = useRef(false);
   writeAgentSnapshotRef.current = async () => {
+    if (writeInFlightRef.current) return;
     if (!agentSnapshotPath) {
       setAgentBridgeError("No snapshot path set");
       return;
     }
+    writeInFlightRef.current = true;
     try {
       const snapshot = buildAgentSnapshot();
       await writeTextFile(agentSnapshotPath, JSON.stringify(snapshot, null, 2));
@@ -99,14 +104,31 @@ export function useAgentSnapshotWriter(options: UseAgentSnapshotWriterOptions) {
       setAgentBridgeError("");
     } catch (e) {
       setAgentBridgeError(String(e));
+    } finally {
+      writeInFlightRef.current = false;
     }
   };
 
   useEffect(() => {
     if (!agentBridgeEnabled || !agentSnapshotPath) return;
-    const id = setInterval(() => { void writeAgentSnapshotRef.current(); }, Math.max(250, agentSnapshotIntervalMs));
-    return () => clearInterval(id);
-  }, [agentBridgeEnabled, agentSnapshotPath, agentSnapshotIntervalMs, watchVars, gdbStatus, ocdStatus]);
+    let disposed = false;
+    let timer: number | null = null;
+    const intervalMs = Math.max(MIN_AUTOMATIC_SNAPSHOT_INTERVAL_MS, agentSnapshotIntervalMs);
+    const scheduleNext = () => {
+      if (disposed) return;
+      timer = window.setTimeout(async () => {
+        if (document.visibilityState !== "hidden") {
+          await writeAgentSnapshotRef.current();
+        }
+        scheduleNext();
+      }, intervalMs);
+    };
+    scheduleNext();
+    return () => {
+      disposed = true;
+      if (timer != null) window.clearTimeout(timer);
+    };
+  }, [agentBridgeEnabled, agentSnapshotPath, agentSnapshotIntervalMs]);
 
   return { buildAgentSnapshot, writeAgentSnapshot: () => writeAgentSnapshotRef.current() };
 }

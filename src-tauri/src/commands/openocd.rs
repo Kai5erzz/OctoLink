@@ -2,12 +2,11 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
 use crate::openocd::args::{build_openocd_args, openocd_port_error, resolve_openocd_exe};
-use crate::openocd::parser::parse_openocd_line;
+use crate::openocd::parser::{parse_openocd_line, OpenOcdParserState};
 use crate::openocd::process::make_stopped_status;
 use crate::state::OpenOcdProcessState;
 use crate::types::{
@@ -136,14 +135,24 @@ pub fn start_openocd(
     app: AppHandle,
     state: tauri::State<'_, OpenOcdProcessState>,
 ) -> Result<OpenOcdStatus, String> {
+    start_openocd_inner(config, app, &state)
+}
+
+pub fn start_openocd_inner(
+    config: OpenOcdConfig,
+    app: AppHandle,
+    state: &OpenOcdProcessState,
+) -> Result<OpenOcdStatus, String> {
     if check_tcp_port(3333, 200) {
         return Err(openocd_port_error(3333));
     }
-    if check_tcp_port(4444, 200) {
-        return Err(openocd_port_error(4444));
-    }
-    if check_tcp_port(6666, 200) {
-        return Err(openocd_port_error(6666));
+    if !config.disable_telnet_tcl {
+        if check_tcp_port(4444, 200) {
+            return Err(openocd_port_error(4444));
+        }
+        if check_tcp_port(6666, 200) {
+            return Err(openocd_port_error(6666));
+        }
     }
 
     let mut guard = state.child.lock().map_err(|e| e.to_string())?;
@@ -153,6 +162,7 @@ pub fn start_openocd(
 
     let exe = resolve_openocd_exe(&config);
     let args = build_openocd_args(&config);
+    let effective_config = crate::session_control::effective_openocd_config(&config);
 
     let mut cmd_display = exe.clone();
     for arg in &args {
@@ -189,6 +199,27 @@ pub fn start_openocd(
     *guard = Some(child);
     drop(guard);
 
+    *state
+        .last_config
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = Some(config.clone());
+    *state
+        .last_executable
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = Some(exe.clone());
+    *state
+        .last_args
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = args.clone();
+    *state
+        .last_effective_config
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = Some(effective_config);
+    *state
+        .last_started_at_ms
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = Some(timestamp_ms());
+
     if let Ok(mut gr) = state.gdb_server_ready.lock() {
         *gr = false;
     }
@@ -204,6 +235,9 @@ pub fn start_openocd(
     if let Ok(mut ti) = state.target_info.lock() {
         *ti = None;
     }
+    if let Ok(mut detected) = state.dpidr.lock() {
+        *detected = None;
+    }
     if let Ok(mut le) = state.last_error.lock() {
         *le = None;
     }
@@ -211,21 +245,11 @@ pub fn start_openocd(
         *ec = None;
     }
 
-    let gdb_arc = Arc::clone(&state.gdb_server_ready);
-    let tel_arc = Arc::clone(&state.telnet_server_ready);
-    let tcl_arc = Arc::clone(&state.tcl_server_ready);
-    let tgt_arc = Arc::clone(&state.target_ready);
-    let ti_arc = Arc::clone(&state.target_info);
-    let le_arc = Arc::clone(&state.last_error);
+    let parser_state = OpenOcdParserState::from(state);
 
     if let Some(stdout) = stdout {
         let app_clone = app.clone();
-        let g = Arc::clone(&gdb_arc);
-        let te = Arc::clone(&tel_arc);
-        let tc = Arc::clone(&tcl_arc);
-        let tg = Arc::clone(&tgt_arc);
-        let ti = Arc::clone(&ti_arc);
-        let le = Arc::clone(&le_arc);
+        let parser_state = parser_state.clone();
         std::thread::spawn(move || {
             let reader = BufReader::new(stdout);
             for line in reader.lines() {
@@ -239,7 +263,7 @@ pub fn start_openocd(
                                 timestamp_ms: timestamp_ms(),
                             },
                         );
-                        parse_openocd_line(l, &g, &te, &tc, &tg, &ti, &le);
+                        parse_openocd_line(l, &parser_state);
                         let _ = app_clone.emit("openocd-status-updated", &());
                     }
                     Err(_) => break,
@@ -250,12 +274,7 @@ pub fn start_openocd(
 
     if let Some(stderr) = stderr {
         let app_clone = app.clone();
-        let g = Arc::clone(&gdb_arc);
-        let te = Arc::clone(&tel_arc);
-        let tc = Arc::clone(&tcl_arc);
-        let tg = Arc::clone(&tgt_arc);
-        let ti = Arc::clone(&ti_arc);
-        let le = Arc::clone(&le_arc);
+        let parser_state = parser_state.clone();
         std::thread::spawn(move || {
             let reader = BufReader::new(stderr);
             for line in reader.lines() {
@@ -269,7 +288,7 @@ pub fn start_openocd(
                                 timestamp_ms: timestamp_ms(),
                             },
                         );
-                        parse_openocd_line(l, &g, &te, &tc, &tg, &ti, &le);
+                        parse_openocd_line(l, &parser_state);
                         let _ = app_clone.emit("openocd-status-updated", &());
                     }
                     Err(_) => break,
@@ -281,10 +300,7 @@ pub fn start_openocd(
     std::thread::sleep(Duration::from_millis(800));
 
     let mut guard2 = state.child.lock().map_err(|e| e.to_string())?;
-    let alive = guard2
-        .as_mut()
-        .map(|c| check_child_alive(c))
-        .unwrap_or(false);
+    let alive = guard2.as_mut().map(check_child_alive).unwrap_or(false);
 
     if !alive {
         let exit_code = guard2
@@ -336,6 +352,10 @@ pub fn start_openocd(
 
 #[tauri::command]
 pub fn stop_openocd(state: tauri::State<'_, OpenOcdProcessState>) -> Result<OpenOcdStatus, String> {
+    stop_openocd_inner(&state)
+}
+
+pub fn stop_openocd_inner(state: &OpenOcdProcessState) -> Result<OpenOcdStatus, String> {
     let mut guard = state.child.lock().map_err(|e| e.to_string())?;
     if let Some(mut child) = guard.take() {
         let pid = child.id();
@@ -358,6 +378,9 @@ pub fn stop_openocd(state: tauri::State<'_, OpenOcdProcessState>) -> Result<Open
         }
         if let Ok(mut ti) = state.target_info.lock() {
             *ti = None;
+        }
+        if let Ok(mut detected) = state.dpidr.lock() {
+            *detected = None;
         }
         if let Ok(mut le) = state.last_error.lock() {
             *le = None;

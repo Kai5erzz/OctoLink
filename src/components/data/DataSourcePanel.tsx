@@ -1,10 +1,11 @@
-import { useState, type PointerEvent } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import type { WatchVariable } from "../../types/gdb";
 import type { StreamVariable } from "../../types/serial";
 import type { DashboardWidgetType } from "../../types/dashboard";
 import { ExpressionDragSource } from "../dashboard/WidgetPalette";
 
 type DataSourceFilter = "all" | "gdb" | "stream";
+const DATA_SOURCE_PAGE_SIZE = 80;
 
 interface DataSourceItem {
   id: string;
@@ -60,51 +61,73 @@ export function DataSourcePanel({
   const [dataSourceFilter, setDataSourceFilter] = useState<DataSourceFilter>("all");
   const [dataSourceSearch, setDataSourceSearch] = useState("");
   const [editingStreamNameKey, setEditingStreamNameKey] = useState<string | null>(null);
+  const [visibleCount, setVisibleCount] = useState(DATA_SOURCE_PAGE_SIZE);
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
+  const deferredSearch = useDeferredValue(dataSourceSearch.trim().toLowerCase());
 
-  const items: DataSourceItem[] = [];
-  if (dataSourceFilter !== "stream") {
-    watchVars.forEach((v) => {
-      const status = v.stale ? "stale" : v.error ? "error" : v.value != null ? "ok" : "no_data";
-      items.push({
-        id: `gdb:${v.id}`,
-        source: "gdb",
-        expression: v.expression,
-        name: v.expression,
-        displayName: v.expression,
-        valueType: v.value_type,
-        displayValue: v.value ?? "-",
-        status,
-        sampleCount: v.success_count,
+  const items = useMemo(() => {
+    const next: DataSourceItem[] = [];
+    if (dataSourceFilter !== "stream") {
+      watchVars.forEach((v) => {
+        const status = v.stale ? "stale" : v.error ? "error" : v.value != null ? "ok" : "no_data";
+        next.push({
+          id: `gdb:${v.id}`,
+          source: "gdb",
+          expression: v.expression,
+          name: v.expression,
+          displayName: v.expression,
+          valueType: v.value_type,
+          displayValue: v.value ?? "-",
+          status,
+          sampleCount: v.success_count,
+        });
       });
-    });
-  }
-  if (dataSourceFilter !== "gdb") {
-    Object.values(streamVariables).forEach((sv) => {
-      items.push({
-        id: `stream:${sv.key}`,
-        source: "stream",
-        expression: sv.key,
-        name: sv.name,
-        displayName: sv.displayName ?? sv.name,
-        valueType: sv.valueType,
-        displayValue: sv.lastDisplayValue ?? "-",
-        status: sv.lastUpdateMs ? "ok" : "no_data",
-        sampleCount: sv.sampleCount,
-        shape: sv.shape,
-        unit: sv.unit,
+    }
+    if (dataSourceFilter !== "gdb") {
+      Object.values(streamVariables).forEach((sv) => {
+        next.push({
+          id: `stream:${sv.key}`,
+          source: "stream",
+          expression: sv.key,
+          name: sv.name,
+          displayName: sv.displayName ?? sv.name,
+          valueType: sv.valueType,
+          displayValue: sv.lastDisplayValue ?? "-",
+          status: sv.lastUpdateMs ? "ok" : "no_data",
+          sampleCount: sv.sampleCount,
+          shape: sv.shape,
+          unit: sv.unit,
+        });
       });
-    });
-  }
+    }
+    return next;
+  }, [dataSourceFilter, streamVariables, watchVars]);
 
-  const query = dataSourceSearch.toLowerCase();
-  const filtered = query
+  const filtered = useMemo(() => deferredSearch
     ? items.filter((i) =>
-        i.name.toLowerCase().includes(query) ||
-        i.displayName.toLowerCase().includes(query) ||
-        i.expression.toLowerCase().includes(query) ||
-        (i.unit ?? "").toLowerCase().includes(query)
+        i.name.toLowerCase().includes(deferredSearch) ||
+        i.displayName.toLowerCase().includes(deferredSearch) ||
+        i.expression.toLowerCase().includes(deferredSearch) ||
+        (i.unit ?? "").toLowerCase().includes(deferredSearch)
       )
-    : items;
+    : items, [deferredSearch, items]);
+  const visibleItems = filtered.slice(0, visibleCount);
+
+  useEffect(() => {
+    setVisibleCount(DATA_SOURCE_PAGE_SIZE);
+  }, [dataSourceFilter, deferredSearch]);
+
+  useEffect(() => {
+    const target = loadMoreRef.current;
+    if (!target || visibleCount >= filtered.length) return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        setVisibleCount((count) => Math.min(filtered.length, count + DATA_SOURCE_PAGE_SIZE));
+      }
+    }, { rootMargin: "160px" });
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [filtered.length, visibleCount]);
 
   const copyForAgent = (item: DataSourceItem) => {
     const text = item.source === "stream" ? item.displayName || item.expression : item.expression;
@@ -136,7 +159,7 @@ export function DataSourcePanel({
         {filtered.length === 0 ? (
           <div className="right-empty-state">{t.noDataSources}</div>
         ) : (
-          filtered.map((item) => (
+          visibleItems.map((item) => (
             <div key={item.id} className="data-source-card">
               <div className="data-source-card-top">
                 <span className={`data-source-dot ${item.source}`} />
@@ -220,6 +243,7 @@ export function DataSourcePanel({
             </div>
           ))
         )}
+        {visibleCount < filtered.length && <div ref={loadMoreRef} className="data-source-load-sentinel" aria-hidden="true" />}
       </div>
     </section>
   );

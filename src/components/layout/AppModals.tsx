@@ -36,7 +36,6 @@ import { ExpressionDragGhost, PaletteDragGhost } from "../ui/DragGhosts";
 import { ToastStack } from "../ui/ToastStack";
 import { WIDGET_CATALOG } from "../dashboard/WidgetGalleryPanel";
 import { getWidgetTitle } from "../../app/dashboardUtils";
-import { DEVICE_PROFILES } from "../../app/constants";
 import { normalizeSourceKey } from "../../app/variableUtils";
 import { pickFile, pickDirectory } from "../../app/filePickerHelpers";
 
@@ -177,7 +176,6 @@ interface AppModalsProps {
   settingsOpen: boolean;
   settingsTab: SettingsTab;
   appTheme: AppTheme;
-  deviceProfile: string;
   chartMaxPoints: number;
   toolchainBinDir: string;
   gdbExePath: string;
@@ -191,7 +189,6 @@ interface AppModalsProps {
   setSettingsTab: (tab: SettingsTab) => void;
   setLanguage: (lang: AppLanguage) => void;
   setAppTheme: (theme: AppTheme) => void;
-  handleDeviceProfileSelect: (profileKey: string) => void;
   setChartMaxPoints: (v: number) => void;
   setToolchainBinDir: (v: string) => void;
   setGdbExePath: (v: string) => void;
@@ -394,8 +391,6 @@ export function AppModals(p: AppModalsProps) {
           settingsTab={p.settingsTab}
           language={p.language}
           appTheme={p.appTheme}
-          deviceProfile={p.deviceProfile}
-          deviceProfiles={DEVICE_PROFILES}
           chartMaxPoints={p.chartMaxPoints}
           toolchainBinDir={p.toolchainBinDir}
           gdbExePath={p.gdbExePath}
@@ -410,7 +405,6 @@ export function AppModals(p: AppModalsProps) {
           onSettingsTabChange={p.setSettingsTab}
           onLanguageChange={p.setLanguage}
           onAppThemeChange={p.setAppTheme}
-          onDeviceProfileSelect={p.handleDeviceProfileSelect}
           onChartMaxPointsChange={p.setChartMaxPoints}
           onToolchainBinDirChange={p.setToolchainBinDir}
           onGdbExePathChange={p.setGdbExePath}

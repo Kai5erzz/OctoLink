@@ -171,8 +171,23 @@ export function buildWatchHistoryCsv(params: WatchHistoryCsvRow): string {
   if (rows.length === 0) return "";
   const t0 = rows[0].timestamp;
   const header = ["timestamp_ms", "relative_time_s", "marker"];
-  for (const v of activeWatches) { header.push(escapeCsvCell(v.expression), "raw"); }
-  for (const series of streamSeries) { header.push(escapeCsvCell(series.label), "raw"); }
+  const usedHeaders = new Set(header);
+  const claimHeader = (requested: string) => {
+    const base = requested.trim() || "value";
+    let candidate = base;
+    let suffix = 2;
+    while (usedHeaders.has(candidate)) candidate = `${base}_${suffix++}`;
+    usedHeaders.add(candidate);
+    return candidate;
+  };
+  for (const v of activeWatches) {
+    const valueHeader = claimHeader(v.expression);
+    header.push(escapeCsvCell(valueHeader), escapeCsvCell(claimHeader(`${valueHeader}__raw`)));
+  }
+  for (const series of streamSeries) {
+    const valueHeader = claimHeader(series.label);
+    header.push(escapeCsvCell(valueHeader), escapeCsvCell(claimHeader(`${valueHeader}__raw`)));
+  }
   const lines = [header.join(",")];
   for (const row of rows) {
     const cols = [String(row.timestamp), ((row.timestamp - t0) / 1000).toFixed(6), escapeCsvCell(markerAt(row.timestamp))];

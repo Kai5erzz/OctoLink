@@ -4,6 +4,33 @@ Practical operating guide for Claude / AI agents using OctoLink MCP tools to deb
 
 ---
 
+## Mandatory Control-Plane Workflow
+
+This decision tree is required for every new board-debugging session. It is not optional guidance.
+
+1. Call `debug_preflight` before any GDB, reset, recovery, or flash action. Read `failureClasses`, final OpenOCD `commandLine`, cfg hashes, port owners, ELF identity, and expected/detected DPIDR.
+2. Establish the user's authorization level: `observe_only`, `allow_halt`, `allow_reset`, or `allow_flash`. Acquire it with `debug_session_takeover`. Never request a stronger level than the current task needs.
+3. When the target is running, use telemetry first. A single failed halt/read attempt ends synchronous retrying for that turn. Do not loop `target_interrupt`, GDB reads, reset, or recovery.
+4. Recover only with `debug_recover_stack`. Do not manually restart GDB and assume the OpenOCD-to-GDB chain recovered.
+5. Flash only with `firmware_flash`. Poll `debug_job_get` until `succeeded`, `partial`, or `failed`; report `writeCompleted` separately from `verificationPassed` and reconnect status.
+6. For board diagnosis, configure named evidence with `telemetry_configure_watch_set`. Verify `missingSignals`, `lowConfidenceSignals`, `mappingCoverageSufficient`, `appliedToUi`, and `uiReceipt.polling`. If the UI receipt is late, poll `telemetry_watch_set_status`. A dispatched request is not an applied watch set, and an applied watch set is not evidence until samples exist.
+7. Export evidence with `telemetry_capture_export`. Keep raw values and semantic interpretation separate, and cite the capture manifest/ELF SHA-256 in conclusions.
+
+Stop immediately when preflight reports an external port owner. OctoLink will not kill VS Code, OpenOCD, or another MCP client's process automatically.
+
+### Authorization levels
+
+| Level | Permitted behavior |
+|------|--------------------|
+| `observe_only` | Preflight, status, cached telemetry, identity, export |
+| `allow_halt` | Observe plus one authorized halt/step/breakpoint/write workflow |
+| `allow_reset` | Halt permissions plus reset and full-stack recovery |
+| `allow_flash` | Reset permissions plus transactional firmware flash |
+
+The lease belongs to one MCP connection, expires automatically, and is released when that connection closes. `confirm:true` is still required for each destructive call; a lease is not blanket consent.
+
+---
+
 ## When to Use
 
 Use OctoLink MCP when you need to:
@@ -15,7 +42,7 @@ Use OctoLink MCP when you need to:
 - Communicate with the target via serial port (text or binary)
 - Decode OctoLite / legacy binary telemetry frames over serial
 
-**Do not use** when the target is not connected or GDB is not running. Always check status first.
+`debug_preflight` is safe even when the target, OpenOCD, or GDB is not running. Use its failure classes to decide what must be fixed before touching the target.
 
 ---
 
@@ -26,23 +53,25 @@ Before issuing any MCP tool call, verify the environment:
 - [ ] **OctoLink GUI is running**
 - [ ] **Agent Bridge MCP server is green** (open Agent Bridge modal -> Start MCP Server -> status dot green)
 - [ ] **Project `.mcp.json` is configured** (or `--mcp-config` passed to Claude Code)
-- [ ] **Target is connected** - call `get_openocd_status` (running, target detected)
-- [ ] **GDB is running** - call `get_gdb_status` (running, ELF loaded, connected)
+- [ ] **Runtime config is synchronized** - call `workspace_get_active_config`
+- [ ] **Preflight is clean** - call `debug_preflight`
+- [ ] **Authorization is explicit** - acquire only the required debug lease before state-changing work
 - [ ] **Serial port status** - call `get_serial_status` if serial work is planned
 
 ### Quick health snapshot
 
 ```
-Tool: get_debug_context
+Tool: debug_preflight
 ```
 
-Returns a single snapshot of all subsystems: backend, OpenOCD, GDB, serial, offline symbols, with timestamp. Use this as your first call to assess readiness.
+Returns the selected and running OpenOCD configuration, cfg/ELF identities, port ownership, DPIDR evidence, target state, lease, drift, and machine-readable failure classes. This is the first board-debugging call.
 
 ### Recommended first calls
 
 | Call | What it tells you |
 |------|-------------------|
-| `get_debug_context` | Full subsystem snapshot - fastest way to see what's ready |
+| `debug_preflight` | Whether the exact workspace/config/image/debug chain is safe to use |
+| `workspace_get_active_config` | Runtime values and whether each came from workspace, edited UI, or defaults |
 | `get_mcp_session_health` | Agent readiness summary: safe read/write flags, recent GDB timeouts, recovery suggestion |
 | `telemetry_find_series` | First discovery call for tuning/trend/recent-data tasks; use before guessing raw stream keys |
 | `get_mcp_permission_policy` | Tool permission levels and `confirm:true` requirements |
@@ -54,17 +83,18 @@ Returns a single snapshot of all subsystems: backend, OpenOCD, GDB, serial, offl
 
 ## Confirmation Convention
 
-State-changing operations require `"confirm": true` in the arguments. Without it the tool returns an error.
+State-changing operations require both the matching debug lease and `"confirm": true`. Without either gate the tool returns an error without touching the target.
 
 | Tool | Requires `confirm` |
 |------|:------------------:|
 | `get_debug_context`, `get_gdb_status`, `get_openocd_status`, `get_serial_status`, `list_serial_ports`, `get_offline_symbol_status` | No |
 | `gdb_health_check` | No |
-| `gdb_recover_session` | **Yes** |
+| `debug_recover_stack` | **Yes**, plus `allow_reset` lease |
+| `firmware_flash` | **Yes**, plus `allow_flash` lease |
 | `gdb_evaluate_expression`, `gdb_evaluate_expressions`, `gdb_read_expressions_safe` | No |
 | `read_memory_u32`, `read_memory_bytes` | No |
 | `gdb_list_breakpoints` | No |
-| `target_interrupt` | No (halting is safe) |
+| `target_interrupt` | No confirm, but requires `allow_halt` lease |
 | `write_gdb_variable` | **Yes** |
 | `gdb_set_breakpoint`, `gdb_delete_breakpoint` | **Yes** |
 | `target_continue` | **Yes** |
@@ -80,7 +110,7 @@ State-changing operations require `"confirm": true` in the arguments. Without it
 | `debug_run_to_breakpoint` | **Yes** |
 | `debug_step_until` | **Yes** |
 | `debug_watch_expression_until_changed` | **Yes** |
-| `debug_recover_session` | **Yes** |
+| `debug_recover_session` / `gdb_recover_session` | **Yes**; compatibility aliases for full-stack recovery |
 
 Always inform the user what will happen before calling a confirm-required tool.
 
@@ -128,7 +158,7 @@ Response fields to check:
 | `workflowHint` | Text such as `telemetry_first`; use it to avoid GDB timeout loops |
 | `warnings` | Non-fatal halt/resume problems |
 
-**If `readAttempted: false`:** Do NOT retry single-expression reads or repeatedly call `target_interrupt`. First use `telemetry_find_series` / `telemetry_get_history` for live data. If exact GDB reads are mandatory, ask the user before `gdb_recover_session { "confirm": true }`; reset is a last-resort user-confirmed option.
+**If `readAttempted: false`:** Do NOT retry single-expression reads or repeatedly call `target_interrupt`. First use `telemetry_find_series` / `telemetry_get_history` for live data. If exact GDB reads are mandatory, ask for `allow_reset`, then call `debug_recover_stack` once; reset remains a last-resort user-confirmed option.
 
 ---
 
@@ -453,7 +483,7 @@ Prefer structured fields over raw GDB text:
 If a command times out and the state is still not coherent, do not keep issuing GDB commands in a loop. Use:
 
 1. `gdb_health_check` - quick probe to see whether GDB/MI still responds.
-2. `gdb_recover_session` with `{ "confirm": true }` - restarts GDB with OctoLink's last GDB/ELF config and reconnects to OpenOCD.
+2. `debug_recover_stack` with `{ "confirm": true }` and an `allow_reset` lease - verifies/restarts OpenOCD and GDB as one chain.
 3. `debug_get_session_state` - refresh the Inspector state after recovery.
 
 Step tools (`target_step`, `target_next`, `target_finish`) return after GDB accepts the motion command. The final source location arrives through the next async stop event; call `debug_get_session_state` after the target stops.
@@ -673,11 +703,11 @@ Polls `sensorValue` every 50ms until it changes or 5s timeout. If `haltIfRunning
 ### Recover session
 
 ```
-Tool: debug_recover_session
+Tool: debug_recover_stack
 Args: { "confirm": true }
 ```
 
-Agent-facing alias for `gdb_recover_session`. Restarts GDB with the last OctoLink config and reconnects to OpenOCD. Returns `success`, `gdbRestarted`, `reconnected`, status before/after, and step-by-step log.
+Recovers the tracked OpenOCD-to-GDB chain, refuses external port ownership, and returns `success`, `failureClass`, preflight before/after, and per-stage results. Requires an `allow_reset` lease and `confirm:true`.
 
 ---
 
@@ -737,7 +767,7 @@ High-level MCP tools for agent-driven debugging with the Inspector:
 | `debug_step_until` | **Yes** | Step until expression changes or condition is true. Returns per-step samples. |
 | `debug_watch_expression_until_changed` | **Yes** | Poll expression until value changes. Optional halt-if-running. |
 | `debug_collect_variable_dataset` | **Yes** | Collect a short multi-expression GDB dataset. Halts target by default; use telemetry tools for live-running data. |
-| `debug_recover_session` | **Yes** | Agent-facing GDB session recovery (alias for `gdb_recover_session`). |
+| `debug_recover_stack` | **Yes** | Full OpenOCD/GDB recovery; requires an `allow_reset` lease. |
 
 ### Recommended Agent Debug Flow
 
@@ -774,14 +804,14 @@ Tool: target_continue        (confirm: true)
 
 **Key points:**
 - `debug_get_session_state` is the recommended first call - it gives you target state, breakpoints, recent timeline, and **recommendations** in one shot.
-- To read variables at runtime, the target must be halted. Use `target_interrupt` or let a breakpoint hit first. If the target is running, `gdb_read_expressions_safe` will auto-halt for you.
+- To read variables synchronously, the target must be halted. Prefer telemetry while it runs. Use a breakpoint or one authorized `gdb_read_expressions_safe` attempt only when exact GDB state is required.
 - OctoLink guards synchronous GDB/MI reads while the target is running, but breakpoint commands are allowed during execution. If a read reports that the target is running, do not retry it in a loop; pause first, wait for a breakpoint, or use telemetry history.
-- `target_interrupt` behaves like an IDE pause button: it sends GDB/MI `exec-interrupt` first and waits for a fresh stop event. If it cannot confirm a stop, assume the remote GDB session may be wedged and use `gdb_recover_session` instead of repeatedly interrupting.
+- `target_interrupt` behaves like an IDE pause button and requires an `allow_halt` lease. If it cannot confirm a stop, do not retry; use telemetry or ask for `allow_reset` before one `debug_recover_stack` call.
 - `debug_get_source_context` uses the same path resolution as the Inspector's source root setting.
 - For automated workflows, use `debug_run_to_breakpoint` (set + continue + wait in one call) and `debug_step_until` (step until condition) instead of manual multi-step sequences.
 - For tuning datasets, prefer `telemetry_get_history` / `telemetry_start_capture` while the MCU is running. Use `debug_collect_variable_dataset` only when it is acceptable to halt the target for a bounded GDB sample window.
 - After a fault, call `debug_capture_fault_context` to snapshot registers and fault status before recovery.
-- Use `debug_recover_session` when GDB becomes unresponsive - it restarts GDB and reconnects to OpenOCD.
+- Use `debug_recover_stack` when the chain becomes unresponsive; do not recover GDB in isolation.
 - `debug_open_source_location` only changes the Inspector's view - it does not affect target execution.
 
 ---
@@ -878,7 +908,7 @@ A: Close it and reopen from the Agent Bridge side panel. The MCP server and main
 A: Set the **source root** in the Inspector's code panel header to your firmware project's root directory. The Inspector resolves relative paths from the ELF's compilation directory against this root.
 
 **Q: I can't read variables because the target is running.**
-A: First, call `get_mcp_session_health` or `debug_get_session_state` — these now automatically probe the target and may detect it is actually halted (check `stateProbe.stateChanged`). If the probe confirms halted, proceed with variable reads directly. If the target is truly running: for trend/tuning/recent data, use `telemetry_find_series` and `telemetry_get_history` first. For exact GDB reads, use `gdb_read_expressions_safe` once; if it returns `readAttempted:false`, do not loop interrupts. Ask before `gdb_recover_session` or reset.
+A: First call `debug_preflight`, then `get_mcp_session_health` or `debug_get_session_state`. If the target is truly running, use `telemetry_find_series` and `telemetry_get_history` first. For exact GDB reads, use `gdb_read_expressions_safe` once under `allow_halt`; if it returns `readAttempted:false`, do not loop interrupts. Ask for `allow_reset` before `debug_recover_stack` or reset.
 
 **Q: `debug_get_session_state` shows no breakpoints or variables.**
 A: The Inspector only tracks breakpoints and variables set through MCP tools during the current session. Breakpoints set from the main OctoLink GUI are shown if they appear in GDB's breakpoint list (`gdb_list_breakpoints`).

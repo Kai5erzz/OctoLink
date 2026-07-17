@@ -13,7 +13,9 @@
 
 .workbench {
   flex: 1;
-  height: calc(100vh - 100px);
+  width: 100%;
+  min-width: 0;
+  height: auto;
   display: grid;
   grid-template-columns: 52px 316px 0 minmax(0, 1fr) 0 380px;
   gap: 0;
@@ -133,16 +135,24 @@ body.octolink-resizing * {
   background: var(--bg);
   border-left: 1px solid var(--border);
   padding: 10px;
+  max-width: 100%;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+  container-type: inline-size;
+  container-name: right-rail;
 }
 
 .right-dock-section {
   flex: none;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
   padding: 12px;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--surface-2);
   box-shadow: none;
-  overflow: visible;
+  overflow: hidden;
 }
 
 .right-section-header {
@@ -152,6 +162,7 @@ body.octolink-resizing * {
   gap: 10px;
   min-height: 28px;
   margin-bottom: 10px;
+  min-width: 0;
 }
 
 .right-section-header h3 {
@@ -161,6 +172,10 @@ body.octolink-resizing * {
   font-size: 16px;
   font-weight: 600;
   line-height: 1.1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .right-section-count {
@@ -177,11 +192,15 @@ body.octolink-resizing * {
   border-radius: 8px;
   background: var(--surface-3);
   overflow: hidden;
+  min-width: 0;
+  max-width: 100%;
+  flex: 0 1 auto;
 }
 
 .right-filter-tabs button {
   height: 28px;
-  min-width: 44px;
+  min-width: 0;
+  flex: 1 1 44px;
   padding: 0 10px;
   border: 0;
   border-right: 1px solid var(--border);
@@ -310,6 +329,8 @@ body.octolink-resizing * {
   background: var(--surface);
   border-right: 1px solid var(--border);
   animation: panel-slide-in 160ms ease-out;
+  container-type: inline-size;
+  container-name: active-side-panel;
 }
 .side-panel-header {
   padding: 14px 16px 12px;
@@ -338,12 +359,51 @@ body.octolink-resizing * {
   overflow-y: auto;
   overflow-x: hidden;
   padding: 14px 14px 24px;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
 }
 .side-panel-stack {
   display: flex;
   flex-direction: column;
   gap: 14px;
   min-height: 0;
+  min-width: 0;
+  max-width: 100%;
+}
+.side-panel-body > *,
+.side-panel-body :where(.panel, .side-card-primary, .side-collapse, .side-section-flat) {
+  min-width: 0;
+  max-width: 100%;
+}
+.side-panel-body .inspector-row,
+.right-rail .inspector-row {
+  min-width: 0;
+  gap: 8px;
+}
+.side-panel-body .inspector-row > :last-child,
+.right-rail .inspector-row > :last-child {
+  min-width: 0;
+  max-width: 72%;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+.side-panel-body .expression-drag-source,
+.side-panel-body .expression-drag-label,
+.right-rail .expression-drag-source,
+.right-rail .expression-drag-label {
+  min-width: 0;
+  max-width: 100%;
+}
+.side-panel-body .expression-drag-label,
+.right-rail .expression-drag-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.side-panel-body :where(.error, .eval-error-text, code, pre),
+.right-rail :where(.error, .eval-error-text, code, pre) {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 .side-panel-body .panel {
   border-radius: 8px;
@@ -385,6 +445,9 @@ body.octolink-resizing * {
   font-size: 10.5px;
   font-weight: 600;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .side-mini-stat strong::before {
   content: "";
@@ -450,6 +513,7 @@ body.octolink-resizing * {
 .side-input-row {
   display: flex;
   gap: 6px;
+  min-width: 0;
 }
 .side-input-row input {
   flex: 1;
@@ -472,6 +536,12 @@ body.octolink-resizing * {
   height: 40px;
   border-radius: 8px;
   font-size: 13px;
+}
+.side-connection-requirement {
+  margin: -3px 1px 0;
+  color: var(--warning);
+  font-size: 10.5px;
+  line-height: 1.45;
 }
 .side-collapse {
   overflow: hidden;
@@ -534,6 +604,7 @@ body.octolink-resizing * {
 .side-button-group > div {
   display: flex;
   gap: 5px;
+  min-width: 0;
 }
 .side-button-group button {
   flex: 1;
@@ -545,6 +616,10 @@ body.octolink-resizing * {
   color: var(--text-soft);
   font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
   font-size: 10.5px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .side-target-grid {
   display: grid !important;
@@ -559,6 +634,10 @@ body.octolink-resizing * {
   height: 36px;
   border-radius: 8px;
   font-size: 12px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .side-card-primary {
   display: flex;
@@ -646,9 +725,36 @@ body.octolink-resizing * {
   box-shadow: none;
 }
 .side-panel-body input[type="text"],
+.side-panel-body input[type="number"],
 .side-panel-body select {
+  width: 100%;
+  min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
+}
+
+@container active-side-panel (max-width: 250px) {
+  .device-status-grid,
+  .agent-compact-panel .agent-health-grid.compact {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .side-param-grid,
+  .side-target-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@container right-rail (max-width: 360px) {
+  .right-section-header {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .right-filter-tabs {
+    width: 100%;
+  }
 }
 
 /* ── Z-index fixes ────────────────────────────────────────────────────── */

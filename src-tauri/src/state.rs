@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 
-use crate::types::{GdbConfig, OfflineSymbolIndexerStatus};
+use crate::session_control::EffectiveOpenOcdConfig;
+use crate::types::{GdbConfig, OfflineSymbolIndexerStatus, OpenOcdConfig};
 
 // ── Debug Inspector State ─────────────────────────────────────────────────
 
@@ -15,6 +16,8 @@ const MAX_VARIABLE_HISTORY: usize = 120;
 const MAX_TELEMETRY_SERIES: usize = 512;
 const MAX_TELEMETRY_SAMPLES_PER_SERIES: usize = 5000;
 const MAX_TELEMETRY_CAPTURE_SAMPLES: usize = 20000;
+const MAX_TELEMETRY_CAPTURES: usize = 100;
+const TELEMETRY_CAPTURE_PRUNE_CHUNK: usize = 1024;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -453,7 +456,9 @@ impl TelemetryHistoryState {
                 if capture.status == "recording" {
                     capture.samples.push(sample.clone());
                     if capture.samples.len() > MAX_TELEMETRY_CAPTURE_SAMPLES {
-                        capture.samples.remove(0);
+                        let prune_count = TELEMETRY_CAPTURE_PRUNE_CHUNK
+                            .min(capture.samples.len().saturating_sub(1));
+                        capture.samples.drain(..prune_count);
                     }
                     capture.sample_count = capture.samples.len();
                     if capture
@@ -535,7 +540,7 @@ impl TelemetryHistoryState {
         start_condition: Option<String>,
         stop_condition: Option<String>,
         max_duration_ms: Option<u64>,
-    ) -> TelemetryCaptureSession {
+    ) -> Result<TelemetryCaptureSession, String> {
         let id = {
             let mut next = self
                 .next_capture_id
@@ -562,8 +567,30 @@ impl TelemetryHistoryState {
             samples: Vec::new(),
         };
         let mut captures = self.captures.lock().unwrap_or_else(|e| e.into_inner());
+        if captures.len() >= MAX_TELEMETRY_CAPTURES {
+            let mut stopped: Vec<(u128, String)> = captures
+                .values()
+                .filter(|capture| capture.status == "stopped")
+                .map(|capture| {
+                    (
+                        capture.stopped_at_ms.unwrap_or(capture.created_at_ms),
+                        capture.id.clone(),
+                    )
+                })
+                .collect();
+            stopped.sort_by_key(|(stopped_at_ms, _)| *stopped_at_ms);
+            let remove_count = captures.len() + 1 - MAX_TELEMETRY_CAPTURES;
+            for (_, capture_id) in stopped.into_iter().take(remove_count) {
+                captures.remove(&capture_id);
+            }
+        }
+        if captures.len() >= MAX_TELEMETRY_CAPTURES {
+            return Err(format!(
+                "Telemetry capture limit ({MAX_TELEMETRY_CAPTURES}) reached with no stopped session available to prune. Stop an active capture before creating another."
+            ));
+        }
         captures.insert(id, session.clone());
-        session
+        Ok(session)
     }
 
     pub fn get_capture(&self, id: &str) -> Option<TelemetryCaptureSession> {
@@ -582,7 +609,7 @@ impl TelemetryHistoryState {
             .values()
             .cloned()
             .collect();
-        captures.sort_by(|a, b| a.created_at_ms.cmp(&b.created_at_ms));
+        captures.sort_by_key(|capture| capture.created_at_ms);
         captures
     }
 
@@ -609,11 +636,17 @@ pub fn init_telemetry_history_state() -> TelemetryHistoryState {
 pub struct OpenOcdProcessState {
     pub child: Mutex<Option<Child>>,
     pub last_exit_code: Mutex<Option<i32>>,
+    pub last_config: Mutex<Option<OpenOcdConfig>>,
+    pub last_executable: Mutex<Option<String>>,
+    pub last_args: Mutex<Vec<String>>,
+    pub last_effective_config: Mutex<Option<EffectiveOpenOcdConfig>>,
+    pub last_started_at_ms: Mutex<Option<u128>>,
     pub gdb_server_ready: Arc<Mutex<bool>>,
     pub telnet_server_ready: Arc<Mutex<bool>>,
     pub tcl_server_ready: Arc<Mutex<bool>>,
     pub target_ready: Arc<Mutex<bool>>,
     pub target_info: Arc<Mutex<Option<String>>>,
+    pub dpidr: Arc<Mutex<Option<String>>>,
     pub last_error: Arc<Mutex<Option<String>>>,
 }
 
@@ -666,11 +699,17 @@ pub fn init_openocd_state() -> OpenOcdProcessState {
     OpenOcdProcessState {
         child: Mutex::new(None),
         last_exit_code: Mutex::new(None),
+        last_config: Mutex::new(None),
+        last_executable: Mutex::new(None),
+        last_args: Mutex::new(Vec::new()),
+        last_effective_config: Mutex::new(None),
+        last_started_at_ms: Mutex::new(None),
         gdb_server_ready: Arc::new(Mutex::new(false)),
         telnet_server_ready: Arc::new(Mutex::new(false)),
         tcl_server_ready: Arc::new(Mutex::new(false)),
         target_ready: Arc::new(Mutex::new(false)),
         target_info: Arc::new(Mutex::new(None)),
+        dpidr: Arc::new(Mutex::new(None)),
         last_error: Arc::new(Mutex::new(None)),
     }
 }
@@ -769,14 +808,16 @@ mod tests {
     #[test]
     fn telemetry_capture_starts_and_stops_on_conditions() {
         let state = init_telemetry_history_state();
-        let capture = state.start_capture(
-            Some("threshold".to_string()),
-            Some("stream".to_string()),
-            Some("motor".to_string()),
-            Some("value >= 10".to_string()),
-            Some("value >= 20".to_string()),
-            None,
-        );
+        let capture = state
+            .start_capture(
+                Some("threshold".to_string()),
+                Some("stream".to_string()),
+                Some("motor".to_string()),
+                Some("value >= 10".to_string()),
+                Some("value >= 20".to_string()),
+                None,
+            )
+            .unwrap();
 
         state.record_samples(vec![sample("stream", "motor", 100, 5.0)]);
         assert_eq!(state.get_capture(&capture.id).unwrap().status, "waiting");
@@ -797,14 +838,16 @@ mod tests {
     #[test]
     fn telemetry_capture_stops_on_max_duration() {
         let state = init_telemetry_history_state();
-        let capture = state.start_capture(
-            Some("duration".to_string()),
-            Some("stream".to_string()),
-            Some("motor".to_string()),
-            None,
-            None,
-            Some(100),
-        );
+        let capture = state
+            .start_capture(
+                Some("duration".to_string()),
+                Some("stream".to_string()),
+                Some("motor".to_string()),
+                None,
+                None,
+                Some(100),
+            )
+            .unwrap();
 
         state.record_samples(vec![
             sample("stream", "motor", 100, 1.0),
@@ -819,5 +862,35 @@ mod tests {
         assert_eq!(capture.stopped_at_ms, Some(201));
         assert_eq!(capture.sample_count, 3);
         assert_eq!(capture.stop_reason.as_deref(), Some("maxDurationMs"));
+    }
+
+    #[test]
+    fn telemetry_capture_limit_prunes_only_stopped_sessions() {
+        let state = init_telemetry_history_state();
+        let mut first_id = String::new();
+        for index in 0..MAX_TELEMETRY_CAPTURES {
+            let capture = state
+                .start_capture(
+                    Some(format!("capture-{index}")),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+            if index == 0 {
+                first_id = capture.id;
+            }
+        }
+        assert!(state
+            .start_capture(None, None, None, None, None, None)
+            .is_err());
+        state.stop_capture(&first_id, "test").unwrap();
+        assert!(state
+            .start_capture(None, None, None, None, None, None)
+            .is_ok());
+        assert_eq!(state.list_captures().len(), MAX_TELEMETRY_CAPTURES);
+        assert!(state.get_capture(&first_id).is_none());
     }
 }

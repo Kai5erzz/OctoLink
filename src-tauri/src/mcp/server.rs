@@ -1,10 +1,12 @@
 use serde_json::json;
+use std::borrow::Cow;
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
-use tauri::AppHandle;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use tauri::{AppHandle, Manager};
 
 use super::protocol::{
-    InitializeResult, JsonRpcResponse, ServerCapabilities, ServerInfo, ToolsCapability,
+    InitializeParams, InitializeResult, JsonRpcResponse, McpClientContext, ServerCapabilities,
+    ServerInfo, ToolResult, ToolsCapability,
 };
 use super::tools;
 use super::transport;
@@ -14,6 +16,28 @@ const SERVER_NAME: &str = "octolink-mcp";
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_CONNECTIONS: usize = 8;
 const CLIENT_IDLE_TIMEOUT_SECS: u64 = 30 * 60;
+const CONNECTION_POLL_INTERVAL_MS: u64 = 500;
+const INSPECTOR_RESULT_PREVIEW_BYTES: usize = 64 * 1024;
+static NEXT_CONNECTION_ID: AtomicU64 = AtomicU64::new(1);
+
+fn inspector_result_preview(result: &ToolResult) -> Cow<'_, str> {
+    let text = result
+        .content
+        .first()
+        .map(|content| content.text.as_str())
+        .unwrap_or("");
+    if text.len() <= INSPECTOR_RESULT_PREVIEW_BYTES {
+        return Cow::Borrowed(text);
+    }
+    let mut end = INSPECTOR_RESULT_PREVIEW_BYTES;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    Cow::Owned(format!(
+        "{}\n...[inspector preview truncated]",
+        &text[..end]
+    ))
+}
 
 /// Runs the MCP TCP server on `127.0.0.1:port`.
 /// Each accepted connection is handled on its own thread so that the accept loop
@@ -38,11 +62,12 @@ pub fn run_tcp_server(
 
     while running.load(Ordering::Relaxed) {
         match listener.accept() {
-            Ok((stream, _peer)) => {
-                // Idle timeout keeps abandoned clients from occupying a worker thread forever.
+            Ok((stream, peer)) => {
+                // A short timeout lets workers observe server shutdown; the separate idle
+                // deadline still keeps healthy, quiet MCP clients connected.
                 stream
-                    .set_read_timeout(Some(std::time::Duration::from_secs(
-                        CLIENT_IDLE_TIMEOUT_SECS,
+                    .set_read_timeout(Some(std::time::Duration::from_millis(
+                        CONNECTION_POLL_INTERVAL_MS,
                     )))
                     .ok();
 
@@ -66,7 +91,7 @@ pub fn run_tcp_server(
                 active_connections.fetch_add(1, Ordering::Relaxed);
 
                 std::thread::spawn(move || {
-                    handle_connection(stream, &app_clone, running);
+                    handle_connection(stream, peer.to_string(), &app_clone, running);
                     active_clone.fetch_sub(1, Ordering::Relaxed);
                 });
             }
@@ -86,10 +111,22 @@ pub fn run_tcp_server(
 }
 
 /// Process all JSON-RPC messages on a single TCP connection until EOF or stop.
-fn handle_connection(stream: TcpStream, app: &AppHandle, running: &'static AtomicBool) {
+fn handle_connection(
+    stream: TcpStream,
+    peer: String,
+    app: &AppHandle,
+    running: &'static AtomicBool,
+) {
     // Use a BufReader that we keep across the connection lifetime
     let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
     let mut write_stream = stream;
+    let mut context = McpClientContext {
+        connection_id: format!("mcp-{}", NEXT_CONNECTION_ID.fetch_add(1, Ordering::Relaxed)),
+        peer: Some(peer),
+        client_name: String::new(),
+        client_version: String::new(),
+    };
+    let mut last_activity = std::time::Instant::now();
 
     loop {
         if !running.load(Ordering::Relaxed) {
@@ -100,11 +137,25 @@ fn handle_connection(stream: TcpStream, app: &AppHandle, running: &'static Atomi
         use std::io::BufRead;
         let n = match reader.read_line(&mut line) {
             Ok(n) => n,
+            Err(ref error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                if last_activity.elapsed()
+                    >= std::time::Duration::from_secs(CLIENT_IDLE_TIMEOUT_SECS)
+                {
+                    break;
+                }
+                continue;
+            }
             Err(_) => break,
         };
         if n == 0 {
             break; // connection closed
         }
+        last_activity = std::time::Instant::now();
 
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -124,27 +175,31 @@ fn handle_connection(stream: TcpStream, app: &AppHandle, running: &'static Atomi
             continue;
         }
 
-        if let Some(response) = handle_request(&request, app) {
+        if let Some(response) = handle_request(&request, app, &mut context) {
             transport::write_response_tcp(&mut write_stream, &response);
         }
     }
+
+    app.state::<crate::session_control::DebugSessionControlState>()
+        .release_connection(&context.connection_id);
 }
 
 /// Returns `None` for JSON-RPC notifications (id absent or null) — per spec, no response.
 fn handle_request(
     request: &super::protocol::JsonRpcRequest,
     app: &AppHandle,
+    context: &mut McpClientContext,
 ) -> Option<JsonRpcResponse> {
     let is_notification = matches!(&request.id, None | Some(serde_json::Value::Null));
 
     let response = match request.method.as_str() {
-        "initialize" => handle_initialize(request),
+        "initialize" => handle_initialize(request, context),
         "notifications/initialized" => {
             // Notification — acknowledge silently (no response sent)
             return None;
         }
         "tools/list" => handle_tools_list(request),
-        "tools/call" => handle_tools_call(request, app),
+        "tools/call" => handle_tools_call(request, app, context),
         "ping" => JsonRpcResponse::success(request.id.clone(), json!({})),
         _ => JsonRpcResponse::error(
             request.id.clone(),
@@ -160,7 +215,18 @@ fn handle_request(
     Some(response)
 }
 
-fn handle_initialize(request: &super::protocol::JsonRpcRequest) -> JsonRpcResponse {
+fn handle_initialize(
+    request: &super::protocol::JsonRpcRequest,
+    context: &mut McpClientContext,
+) -> JsonRpcResponse {
+    if let Some(params) = request
+        .params
+        .as_ref()
+        .and_then(|value| serde_json::from_value::<InitializeParams>(value.clone()).ok())
+    {
+        context.client_name = params.client_info.name;
+        context.client_version = params.client_info.version;
+    }
     let result = InitializeResult {
         protocol_version: PROTOCOL_VERSION.to_string(),
         capabilities: ServerCapabilities {
@@ -184,6 +250,7 @@ fn handle_tools_list(request: &super::protocol::JsonRpcRequest) -> JsonRpcRespon
 fn handle_tools_call(
     request: &super::protocol::JsonRpcRequest,
     app: &AppHandle,
+    context: &McpClientContext,
 ) -> JsonRpcResponse {
     let params = match &request.params {
         Some(p) => p,
@@ -208,19 +275,43 @@ fn handle_tools_call(
     };
 
     let arguments = params.get("arguments");
-    let result = tools::call_tool(name, app, arguments);
+    let result = tools::call_tool(name, app, arguments, context);
 
     // Record the tool call in the Debug Inspector timeline (best-effort, never fails)
-    let result_json = serde_json::to_string(&result).unwrap_or_default();
-    let success = !result_json.contains("\"isError\":true");
+    let success = result.is_error != Some(true);
+    let result_preview = inspector_result_preview(&result);
     let args_value = arguments.cloned().unwrap_or_else(|| json!({}));
     crate::commands::inspector::record_mcp_tool_event(
         app,
         name,
         &args_value,
-        &result_json,
+        &result_preview,
         success,
     );
 
     JsonRpcResponse::success(request.id.clone(), json!(result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inspector_preview_uses_tool_text_without_outer_json_encoding() {
+        let result = ToolResult::text(r#"{"value":"42"}"#);
+        assert_eq!(inspector_result_preview(&result), r#"{"value":"42"}"#);
+    }
+
+    #[test]
+    fn inspector_preview_caps_large_results_on_utf8_boundary() {
+        let text = format!(
+            "{}{}",
+            "a".repeat(INSPECTOR_RESULT_PREVIEW_BYTES - 1),
+            "值".repeat(100)
+        );
+        let result = ToolResult::text(text);
+        let preview = inspector_result_preview(&result);
+        assert!(preview.ends_with("...[inspector preview truncated]"));
+        assert!(preview.len() < INSPECTOR_RESULT_PREVIEW_BYTES + 64);
+    }
 }

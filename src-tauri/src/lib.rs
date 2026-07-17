@@ -1,8 +1,10 @@
 pub mod commands;
+pub mod debug_control;
 pub mod gdb;
 pub mod mcp;
 pub mod openocd;
 pub mod serial;
+pub mod session_control;
 pub mod state;
 pub mod symbols;
 pub mod types;
@@ -25,6 +27,7 @@ pub fn run() {
         .manage(state::init_serial_port_state())
         .manage(state::init_debug_inspector_state())
         .manage(state::init_telemetry_history_state())
+        .manage(session_control::DebugSessionControlState::default())
         .manage(commands::agent::AgentRequestRegistry::default())
         .on_window_event(|window, event| {
             if window.label() == "main" {
@@ -94,6 +97,9 @@ pub fn run() {
             commands::serial::clear_serial_counters,
             commands::telemetry::record_telemetry_samples,
             commands::telemetry::get_telemetry_history_snapshot,
+            commands::session::set_active_workspace_config,
+            commands::session::get_active_workspace_config,
+            commands::session::set_telemetry_watch_set_receipt,
             commands::window::octolink_window_minimize,
             commands::window::octolink_window_toggle_maximize,
             commands::window::octolink_window_close,

@@ -48,11 +48,11 @@ Development mode opens the Tauri desktop window and enables frontend hot reload.
 ### 3. 打开或创建工作区 / Open a Workspace
 
 1. 在顶部菜单中新建或打开工作区。
-2. 选择目标芯片、调试器、OpenOCD 配置文件和 ELF 文件。
+2. 选择当前固件的 ELF 文件和板卡实际使用的 OpenOCD CFG 文件。
 3. 保存工作区，后续可以从最近打开列表快速恢复。
 
 1. Create or open a workspace from the top menu.
-2. Select the target chip, debug adapter, OpenOCD config file, and ELF file.
+2. Select the current firmware ELF and the OpenOCD CFG actually used by the board.
 3. Save the workspace so it can be reopened from the recent workspace list.
 
 ## 基本操作流程 / Basic Workflow
@@ -416,6 +416,7 @@ powershell scripts/mcp-proxy-smoke.ps1 -Build
 
 ## 更多文档 / More Documentation
 
+- [0.1.8 更新说明 / Release notes](docs/RELEASE_NOTES_0.1.8.md)
 - [0.1.7 更新说明 / Release notes](docs/RELEASE_NOTES_0.1.7.md)
 - [ELF / GDB 变量解析与 MCP 检查](docs/GDB_VARIABLES.md)
 - [MCP Server 详细文档 / MCP Server documentation](docs/MCP.md)

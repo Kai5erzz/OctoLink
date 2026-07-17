@@ -42,12 +42,37 @@ Server  <-  {"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"
 
 Messages without an `id` field (or with `"id":null`) are **notifications**. Per JSON-RPC 2.0, the server does **not** send a response for notifications. The `notifications/initialized` method is the primary example.
 
+## Reproducible Debug Session Control
+
+Board debugging uses a connection-bound control plane. The minimum flow is:
+
+```text
+debug_preflight
+debug_session_takeover(authorization, confirm=true)
+telemetry-first inspection or an authorized target action
+debug_recover_stack when the OpenOCD/GDB chain is unhealthy
+firmware_flash for transactional flashing
+release_debug_lease
+```
+
+`debug_preflight` reports the active workspace and field provenance, final OpenOCD executable/argv, resolved cfg files and hashes, launch-time cfg snapshot, config drift, port owners, ELF SHA-256/build-id/Git identity, expected and detected DPIDR, target/GDB state, and machine-readable failure classes. Split mode never consumes custom cfg files; `custom_cfg_ignored_by_split` makes that mismatch explicit.
+
+MCP clients can read status and cached telemetry without a lease. Calls that halt, continue, step, write, reset, recover, or flash require the lease level appropriate to the action. Leases expire, belong to one TCP connection, and are automatically released when that connection closes. OctoLink reports external VS Code/OpenOCD port ownership and never kills an untracked owner.
+
+`firmware_flash` returns an asynchronous job immediately. Poll `debug_job_get`. A terminal job is `succeeded`, `partial`, or `failed`; `writeCompleted`, `verificationPassed`, and reconnect status are independent fields. This distinction is intentional for targets where a write succeeds but a selected verification strategy times out or is unsupported.
+
+See [Debug Session Control](DEBUG_SESSION_CONTROL.md) for response contracts and failure classes.
+
 ## Tool List
 
 ### Read-only status tools (no safety gates)
 
 | Tool | Description | Required params |
 |------|-------------|-----------------|
+| `workspace_get_active_config` | Runtime workspace/device values, provenance, lease and last flash | - |
+| `debug_preflight` | Effective argv/cfg/ELF/DPIDR/port ownership and readiness | - |
+| `firmware_image_identity` | ELF SHA-256, build-id, mtime, Git commit and dirty state | - |
+| `debug_job_get` / `debug_job_list` | Query asynchronous flash/debug job progress and result | `jobId` for get |
 | `get_backend_status` | App name, version, readiness | - |
 | `get_openocd_status` | OpenOCD process: running, PID, port, target detection | - |
 | `get_gdb_status` | GDB process: running, PID, ELF path, connection state | - |
@@ -57,7 +82,18 @@ Messages without an `id` field (or with `"id":null`) are **notifications**. Per 
 | `get_debug_context` | Single snapshot of all debug subsystems (backend, OpenOCD, GDB, serial, offline symbols) with timestamp | - |
 | `gdb_health_check` | Quick GDB/MI responsiveness probe after timeouts | - |
 | `get_mcp_session_health` | Compact Agent readiness summary: GDB/OpenOCD/MCP state, recent timeouts/errors, safe read/write flags, recommended next tool. **Automatically probes target state** when it appears running to catch stale state (see `stateProbe` response field). | - |
-| `get_mcp_permission_policy` | Permission map for all MCP tools (`readonly`, `may_halt`, `write_variable`, `reset_target`, `serial_tx`) and confirm requirements | - |
+| `get_mcp_permission_policy` | Permission map for all MCP tools (`readonly`, `may_halt`, `write_variable`, `reset_target`, `lease_control`, `flash`, `serial_tx`) and confirm requirements | - |
+
+### Debug session control tools
+
+These tools control ownership or change the physical OpenOCD/GDB chain. Use the minimum lease level and honor every `confirm:true` gate.
+
+| Tool | Description | Required params |
+|------|-------------|-----------------|
+| `debug_session_takeover` | Acquire or renew a connection-bound authorization lease | `authorization`, `confirm` |
+| `release_debug_lease` | Release this connection's lease | - |
+| `debug_recover_stack` | Inspect and recover tracked OpenOCD and GDB as one staged operation | `confirm`, `allow_reset` lease |
+| `firmware_flash` | Start a transactional asynchronous write/verify/reconnect job | `confirm`, `allow_flash` lease |
 
 The JSON-RPC method `ping` is also supported directly and returns `{}`. It is not a `tools/call` tool.
 
@@ -93,7 +129,7 @@ The JSON-RPC method `ping` is also supported directly and returns `{}`. It is no
 | `target_step` | Step one line into function calls (`-exec-step`) | `confirm` |
 | `target_next` | Step one line over function calls (`-exec-next`) | `confirm` |
 | `target_finish` | Step out of the current function (`-exec-finish`) | `confirm` |
-| `gdb_recover_session` | Restart GDB with the last OctoLink GDB/ELF config and optionally reconnect to OpenOCD | `confirm` |
+| `gdb_recover_session` | Compatibility alias for full `debug_recover_stack` recovery | `confirm`, `allow_reset` lease |
 | `gdb_set_breakpoint` | Set a breakpoint at a location (`-break-insert`, optional `-t`/`-h` flags) | `location`, `confirm` |
 | `gdb_delete_breakpoint` | Delete a breakpoint by numeric ID (`-break-delete`) | `breakpointId`, `confirm` |
 | `write_gdb_variable` | Write a value to a GDB variable and verify | `expression`, `value`, `confirm` |
@@ -152,7 +188,7 @@ These tools provide higher-level agent-friendly debug workflows. All except `deb
 | `debug_step_until` | Repeatedly step (into/over) evaluating an expression each step. Stops when expression changes (no condition) or condition evaluates truthy. Returns steps, per-step samples, `stoppedReason`. | `expression`, `confirm` |
 | `debug_watch_expression_until_changed` | Poll an expression until value changes or timeout. Optionally halt first. Returns initial/final values and poll samples. | `expression`, `confirm` |
 | `debug_collect_variable_dataset` | Halt if needed, sample multiple GDB expressions for a fixed duration, and return a compact time-series dataset. Useful when an agent needs a short tuning dataset from stopped/debuggable state. | `expressions`, `confirm` |
-| `debug_recover_session` | Agent-facing recovery tool. Alias for `gdb_recover_session` - restarts GDB with last config and reconnects to OpenOCD. | `confirm` |
+| `debug_recover_session` | Compatibility alias for full `debug_recover_stack` recovery. | `confirm`, `allow_reset` lease |
 
 ### Telemetry History And Trigger Capture
 
@@ -164,13 +200,16 @@ These tools read OctoLink's cached telemetry stream instead of repeatedly touchi
 | Tool | Description | Required params |
 |------|-------------|-----------------|
 | `telemetry_list_series` | Lists currently available telemetry series with `source`, `key`, `label`, latest value, age, and sample-rate summary. Use this before capture when the agent does not know the exact stream key or GDB watch expression. | - |
+| `telemetry_configure_watch_set` | Resolves `bmi088`, `can`, `boot`, or `rtos` evidence against real DWARF variables, reports exact/suffix/contains match quality and low-confidence signals, asks the UI to add matched watches, and returns `mappingCoverageSufficient`, `appliedToUi`, and the UI receipt. | `sets`, `allow_halt` lease |
+| `telemetry_watch_set_status` | Looks up the UI receipt for a watch-set request. Use it when `appliedToUi:false`; do not treat dispatch as successful application. | `requestId` |
 | `telemetry_suggest_series` | Agent-friendly discovery: ranks active series by relevance to a query with human-readable reasons (recency, sample density, rate, key/label/semantic match). Preferred over `telemetry_list_series` when the exact key is unknown. | - |
 | `telemetry_find_series` | Compatibility alias for `telemetry_suggest_series`. Use natural language queries such as `yaw`, `pitch error`, `imu`, or `mini gimbal pitch error`. | - |
 | `telemetry_get_history` | Returns recent cached datasets by `source`, `key`, `sinceMs`, or `timeWindowMs`. Each series includes `summary` stats (`lastValue`, `min`, `max`, `mean`, `delta`, `sampleRateHz`, `ageMs`). Use this to fetch many samples in one MCP call. | - |
-| `telemetry_start_capture` | Creates a capture session that starts/stops when incoming samples satisfy trigger expressions. By default rejects when source/key has no recent samples (`captureUsable:false`) - call `telemetry_suggest_series` or `telemetry_list_series` first. Pass `allowEmptyCapture:true` to force. Supports `maxDurationMs` as a safety stop after recording starts. | - |
+| `telemetry_start_capture` | Creates a capture session that starts/stops when incoming samples satisfy trigger expressions and freezes the current workspace, ELF identity, OpenOCD hash, and flash task as its trace context. By default rejects when source/key has no recent samples (`captureUsable:false`) - call `telemetry_suggest_series` or `telemetry_list_series` first. Pass `allowEmptyCapture:true` to force. Supports `maxDurationMs` as a safety stop after recording starts. At most 100 sessions are retained; stopped sessions are pruned before active ones are ever displaced. | - |
 | `telemetry_get_capture` | Returns one capture session, recorded samples, and summary stats. Pass `includeSamples:false` for compact stats-only output. | `id` |
 | `telemetry_list_captures` | Lists capture sessions and their status (`waiting`, `recording`, `stopped`). | - |
 | `telemetry_stop_capture` | Manually stops a capture and returns the final dataset. | `id` |
+| `telemetry_capture_export` | Exports long CSV/JSON plus a traceability manifest containing mappings, config hash, ELF identity and flash job. | `captureId` |
 
 `source` is normally `gdb` or `stream`. `key` is the exact GDB expression or stream variable key/name recorded by OctoLink. If the key is unknown, call `telemetry_suggest_series` first, or `telemetry_list_series` when you want a flat list:
 
@@ -346,7 +385,7 @@ The Inspector **Debug Console** is meant for lightweight inspection. It accepts 
 
 ### Safety Gates
 
-**Confirm gate:** Tools that modify state (`target_continue`, `target_reset_halt`, `target_reset_run`, `target_step`, `target_next`, `target_finish`, `gdb_recover_session`, `gdb_set_breakpoint`, `gdb_delete_breakpoint`, `write_gdb_variable`, `serial_open`, `serial_close`, `serial_write`, `serial_clear_counters`, `debug_write_and_verify`, `debug_run_to_breakpoint`, `debug_step_until`, `debug_watch_expression_until_changed`, `debug_recover_session`) require `"confirm": true` in the arguments. Without it, the server returns an error explaining that confirmation is needed.
+**Confirm and lease gates:** Tools that modify SWD or target state require a connection-bound authorization lease. Destructive tools (`target_continue`, reset/step tools, recovery, writes, flash, and serial TX) also require `"confirm": true`. Missing either gate returns an error before target access.
 
 **MI command blocklist:** The `gdb_send_mi_command` tool blocks these dangerous commands:
 
@@ -374,7 +413,7 @@ For agents, prefer the structured fields over raw GDB text:
 - `warning`
 - `next_suggestion`
 
-If a command times out and the state is still not coherent, call `gdb_health_check` before trying another GDB command. If the probe reports `responsive:false`, call `gdb_recover_session` with `{ "confirm": true }` to restart GDB using OctoLink's last GDB/ELF config and reconnect to OpenOCD.
+If a command times out and the state is still not coherent, call `gdb_health_check` before trying another GDB command. If the probe reports `responsive:false`, acquire `allow_reset` authorization and call `debug_recover_stack` once. It validates/restarts OpenOCD and GDB as one chain.
 
 Step tools (`target_step`, `target_next`, `target_finish`) return as soon as GDB accepts the motion command. The final source position is updated by the next async `*stopped` record; agents should call `debug_get_session_state` after the stop event.
 
@@ -424,7 +463,7 @@ The tool returns:
 - `recommendedNextArgs` / `nextArgs` - ready-to-call arguments for the recommended tool
 - `workflowHint` - human-readable guidance such as `telemetry_first`
 
-When halt fails and `allowReadWhileRunning=false` (default), the tool returns immediately with `readAttempted=false` instead of attempting reads that will likely timeout. Do not retry synchronous reads or `target_interrupt` in a loop. First use `telemetry_find_series` / `telemetry_get_history` for live data; if exact GDB reads are mandatory, ask for permission before `gdb_recover_session { "confirm": true }` or any reset workflow. Set `allowReadWhileRunning=true` only when the user explicitly accepts best-effort reads.
+When halt fails and `allowReadWhileRunning=false` (default), the tool returns immediately with `readAttempted=false` instead of attempting reads that will likely timeout. Do not retry synchronous reads or `target_interrupt` in a loop. First use `telemetry_find_series` / `telemetry_get_history`; if exact GDB reads are mandatory, ask for `allow_reset` permission before one `debug_recover_stack` call. Set `allowReadWhileRunning=true` only when the user explicitly accepts best-effort reads.
 
 Use `resumeAfterRead:false` when the user wants the target to stay halted for follow-up inspection.
 
@@ -434,12 +473,12 @@ Use `resumeAfterRead:false` when the user wants the target to stay halted for fo
 
 ### GDB Health And Recovery
 
-If several GDB tools time out in a row, the GDB/OpenOCD connection may be wedged rather than merely slow. Recommended recovery flow:
+If a GDB operation times out, the GDB/OpenOCD connection may be wedged rather than merely slow. Required recovery flow:
 
-1. Call `get_gdb_status` and `get_openocd_status`.
-2. If GDB remains unresponsive, restart the GDB process from OctoLink.
-3. If reset/halt commands keep timing out, restart OpenOCD as well.
-4. Re-run `target_reset_halt` and then retry the read/write operation.
+1. Call `debug_preflight` and `gdb_health_check` once.
+2. If the chain is unhealthy, obtain an `allow_reset` lease.
+3. Call `debug_recover_stack` once with `confirm:true`; it inspects and recovers OpenOCD and GDB as one chain.
+4. If recovery fails, report its `failureClass` and return to cached telemetry. Do not loop halt, reset, GDB restart, or OpenOCD restart calls.
 
 Avoid issuing many parallel GDB requests from a client; OctoLink serializes GDB access internally.
 
@@ -454,7 +493,7 @@ Avoid issuing many parallel GDB requests from a client; OctoLink serializes GDB 
 
 - **Per-connection request order:** Each TCP connection processes requests sequentially. Different clients may connect concurrently, up to the active connection cap.
 - **Connection cap:** The TCP server caps active client connections at 8 and closes idle connections after roughly 30 minutes.
-- **No auth:** Any process on localhost can connect. There is no authentication or access control.
+- **No transport authentication:** Any local process can connect. The debug lease prevents conflicting state-changing access but is not a security credential.
 - **No streaming:** Results are returned as single JSON responses; there is no SSE or streaming transport.
 - **Target must be halted:** Memory read/write tools require the target to be stopped. Calling them while the target is running produces an error.
 - **1024-byte limit:** `read_memory_bytes` caps at 1024 bytes per call.
@@ -524,5 +563,5 @@ pwsh scripts/mcp-proxy-smoke.ps1 -Build
 ## Future Plans
 
 - **True MCP transport:** Implement the official MCP streamable-HTTP transport so standard MCP clients (Claude Desktop, etc.) can connect without a custom bridge.
-- **Per-client sessions:** Add richer per-client session metadata on top of the current concurrent TCP connections.
+- **Durable session ledger:** Persist debug leases/jobs and launch manifests across application restarts.
 - **Authentication:** Add a shared-secret or token-based auth layer for the TCP listener.

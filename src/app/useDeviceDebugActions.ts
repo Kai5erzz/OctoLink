@@ -26,13 +26,9 @@ import type {
 
 export interface DeviceDebugActionsDeps {
   // OpenOCD config
-  ocdMode: "custom" | "split";
   ocdExePath: string;
   ocdScriptsDir: string;
   ocdCfgFile: string;
-  interfaceCfg: string;
-  targetCfg: string;
-  adapterSpeed: string;
   ocdExtraCommands: string;
   disableTelnetTcl: boolean;
   // GDB config
@@ -55,16 +51,27 @@ export interface DeviceDebugActionsDeps {
   // Callbacks
   stopWatchPolling: () => void;
   // i18n
+  language: "zh" | "en";
   t: { startingOcd: string; startingGdb: string; connectingGdb: string; connected: string };
 }
 
 export function useDeviceDebugActions(d: DeviceDebugActionsDeps) {
   function buildOpenOcdConfig(): OpenOcdConfig {
     return buildOpenOcdConfigHelper({
-      mode: d.ocdMode, executablePath: d.ocdExePath, scriptsDir: d.ocdScriptsDir,
-      cfgFile: d.ocdCfgFile, interfaceCfg: d.interfaceCfg, targetCfg: d.targetCfg,
-      adapterSpeed: d.adapterSpeed, extraCommands: d.ocdExtraCommands, disableTelnetTcl: d.disableTelnetTcl,
+      mode: "custom", executablePath: d.ocdExePath, scriptsDir: d.ocdScriptsDir,
+      cfgFile: d.ocdCfgFile, interfaceCfg: "", targetCfg: "",
+      adapterSpeed: "", extraCommands: d.ocdExtraCommands, disableTelnetTcl: d.disableTelnetTcl,
     });
+  }
+
+  function requireCfgFile() {
+    if (d.ocdCfgFile.trim()) return;
+    throw new Error(d.language === "zh" ? "请先选择 OpenOCD CFG 文件。" : "Select an OpenOCD CFG file first.");
+  }
+
+  function requireElfFile() {
+    if (d.elfPath.trim()) return;
+    throw new Error(d.language === "zh" ? "请先选择 ELF 文件。" : "Select an ELF file first.");
   }
 
   function previewCommand(): string {
@@ -74,10 +81,12 @@ export function useDeviceDebugActions(d: DeviceDebugActionsDeps) {
   // ── Inner helpers (no UI state) ───────────────────────────────────────────
 
   async function startOpenOcdInner(): Promise<OpenOcdStatus> {
+    requireCfgFile();
     return await startOpenOcdApi(buildOpenOcdConfig());
   }
   async function startGdbInner(): Promise<GdbStatus> {
-    return await startGdbApi({ elf_path: d.elfPath || null, gdb_path: d.gdbExePath || null });
+    requireElfFile();
+    return await startGdbApi({ elf_path: d.elfPath.trim(), gdb_path: d.gdbExePath || null });
   }
   async function connectGdbInner(): Promise<ConnectGdbResult> {
     return await connectGdbToOpenOcd();
@@ -128,6 +137,8 @@ export function useDeviceDebugActions(d: DeviceDebugActionsDeps) {
     d.setConnectLoading(true);
     d.setConnectError("");
     try {
+      requireCfgFile();
+      requireElfFile();
       // Step 1: OpenOCD
       d.setConnectStep(d.t.startingOcd);
       let ocd = d.ocdStatus;

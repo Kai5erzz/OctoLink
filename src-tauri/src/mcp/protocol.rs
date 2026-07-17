@@ -53,6 +53,27 @@ pub struct ClientInfo {
     pub version: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpClientContext {
+    pub connection_id: String,
+    pub peer: Option<String>,
+    pub client_name: String,
+    pub client_version: String,
+}
+
+impl McpClientContext {
+    pub fn display_name(&self) -> String {
+        if self.client_name.trim().is_empty() {
+            format!("MCP {}", self.connection_id)
+        } else if self.client_version.trim().is_empty() {
+            self.client_name.clone()
+        } else {
+            format!("{} {}", self.client_name, self.client_version)
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerCapabilities {
     #[serde(skip_serializing_if = "Option::is_none")]

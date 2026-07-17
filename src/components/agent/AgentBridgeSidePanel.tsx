@@ -233,8 +233,10 @@ export function AgentBridgeSidePanel({
               <span>{t.snapshotInterval}</span>
               <input
                 type="number"
+                min={1000}
+                step={250}
                 value={snapshotIntervalMs}
-                onChange={(e) => onSnapshotIntervalMsChange(Math.max(250, Number(e.target.value) || 1000))}
+                onChange={(e) => onSnapshotIntervalMsChange(Math.max(1000, Number(e.target.value) || 1000))}
               />
             </label>
             <div className="side-action-row">

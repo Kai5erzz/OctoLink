@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "profile": "mspm0g3507",
+  "transport": "swd",
+  "openocd": {
+    "expectedDpidr": null,
+    "expectedDpidrSource": "custom_cfg_or_user_configuration",
+    "notes": [
+      "Do not guess DPIDR. Parse DAP_SWD_ID/expected-id from the effective cfg and compare it with OpenOCD's detected SWD DPIDR.",
+      "Use custom mode when the board profile depends on a custom DAP_SWD_ID; split mode does not load custom cfg files."
+    ]
+  },
+  "recovery": {
+    "allowRepeatedHalt": false,
+    "requirePreflight": true,
+    "requireLeaseForReset": true
+  },
+  "verification": {
+    "supportedModes": ["none", "openocd", "readback"],
+    "reportWriteAndVerificationSeparately": true
+  },
+  "diagnosticWatchSets": ["boot", "rtos"]
+}

@@ -12,25 +12,26 @@ use crate::commands::serial::{
 };
 use crate::gdb::eval::evaluate_expression_inner;
 use crate::gdb::mi::{send_gdb_mi_command_no_wait, send_gdb_mi_command_wait};
-use crate::gdb::process::{get_gdb_status_from_state, start_gdb_process, stop_gdb_process};
+use crate::gdb::process::get_gdb_status_from_state;
 use crate::gdb::target::{
     continue_target_inner, interrupt_target_inner, verify_target_halted, wait_for_new_stopped,
 };
 use crate::serial::port::make_serial_status;
+use crate::session_control::DebugSessionControlState;
 use crate::state::{
     DebugInspectorState, DebugInspectorStateSnapshot, GdbProcessState, OfflineSymbolIndexerState,
     OpenOcdProcessState, SerialPortState, TelemetryCaptureSession, TelemetryHistoryState,
     TelemetrySample, TelemetrySeriesSnapshot,
 };
 use crate::types::{
-    EvaluateExpressionResult, GdbCommandResult, GdbConfig, GdbReadSafeResult,
-    ReadMemoryBytesResult, SerialOpenRequest, WatchExpressionResult, WriteGdbVariableResult,
+    EvaluateExpressionResult, GdbCommandResult, GdbReadSafeResult, ReadMemoryBytesResult,
+    SerialOpenRequest, WatchExpressionResult, WriteGdbVariableResult,
 };
 use crate::utils::mi::{escape_mi_string, extract_mi_string_field};
 use crate::utils::process::check_child_alive;
 use crate::utils::time::timestamp_ms;
 
-use super::protocol::{Tool, ToolResult};
+use super::protocol::{McpClientContext, Tool, ToolResult};
 
 // GDB/MI command safety
 
@@ -62,7 +63,7 @@ fn is_mi_command_safe(command: &str) -> Result<(), String> {
 
 // Helpers
 
-fn extract_string_arg<'a>(args: &'a Value, key: &str) -> Result<String, ToolResult> {
+fn extract_string_arg(args: &Value, key: &str) -> Result<String, ToolResult> {
     args.get(key)
         .and_then(|v| v.as_str())
         .map(|s| s.to_string())
@@ -97,6 +98,42 @@ fn require_confirm(args: &Value, tool_name: &str) -> Result<(), ToolResult> {
         )))
     } else {
         Ok(())
+    }
+}
+
+fn required_debug_authorization(name: &str, args: &Value) -> Option<&'static str> {
+    match name {
+        "firmware_flash" => Some("allow_flash"),
+        "target_reset_halt"
+        | "target_reset_run"
+        | "debug_recover_stack"
+        | "gdb_recover_session"
+        | "debug_recover_session" => Some("allow_reset"),
+        "target_interrupt"
+        | "target_continue"
+        | "target_step"
+        | "target_next"
+        | "target_finish"
+        | "write_gdb_variable"
+        | "debug_write_and_verify"
+        | "debug_run_to_breakpoint"
+        | "debug_step_until"
+        | "debug_watch_expression_until_changed"
+        | "debug_collect_variable_dataset"
+        | "gdb_set_breakpoint"
+        | "gdb_delete_breakpoint"
+        | "telemetry_configure_watch_set"
+        | "tuning_write_and_observe"
+        | "tuning_step_response" => Some("allow_halt"),
+        "gdb_read_expressions_safe"
+            if args
+                .get("haltIfRunning")
+                .and_then(Value::as_bool)
+                .unwrap_or(true) =>
+        {
+            Some("allow_halt")
+        }
+        _ => None,
     }
 }
 
@@ -637,6 +674,21 @@ fn telemetry_unit_for_snapshot(snapshot: &TelemetrySeriesSnapshot) -> Option<&'s
         .or_else(|| telemetry_unit_for_name(&telemetry_display_name(snapshot)))
 }
 
+pub(crate) fn telemetry_export_mapping(
+    source: &str,
+    key: &str,
+    label: Option<&str>,
+) -> (Option<String>, Option<String>) {
+    let semantic = default_semantic_key(source, key)
+        .map(str::to_string)
+        .or_else(|| clean_semantic_label(label, source, key));
+    let display = semantic.as_deref().or(label).unwrap_or(key);
+    let unit = default_semantic_unit(source, key)
+        .or_else(|| telemetry_unit_for_name(display))
+        .map(str::to_string);
+    (semantic, unit)
+}
+
 fn telemetry_query_score(
     snapshot: &TelemetrySeriesSnapshot,
     query: Option<&str>,
@@ -1154,6 +1206,13 @@ fn tuning_natural_summary(series_name: &str, metrics: &Value, improved: Option<b
 
 pub fn mcp_permission_policy_value() -> Value {
     let readonly = [
+        "workspace_get_active_config",
+        "debug_preflight",
+        "firmware_image_identity",
+        "debug_job_get",
+        "debug_job_list",
+        "telemetry_watch_set_status",
+        "telemetry_capture_export",
         "get_backend_status",
         "get_openocd_status",
         "get_gdb_status",
@@ -1163,7 +1222,6 @@ pub fn mcp_permission_policy_value() -> Value {
         "get_offline_symbol_status",
         "gdb_evaluate_expression",
         "gdb_evaluate_expressions",
-        "gdb_read_expressions_safe",
         "read_memory_u32",
         "read_memory_bytes",
         "gdb_list_breakpoints",
@@ -1188,17 +1246,22 @@ pub fn mcp_permission_policy_value() -> Value {
         "telemetry_stop_capture",
         "tuning_compare_before_after",
     ];
-    let may_halt = [
+    let may_halt_without_confirm = [
         "target_interrupt",
+        "gdb_read_expressions_safe",
+        "telemetry_configure_watch_set",
+    ];
+    let may_halt = [
+        "target_continue",
         "target_step",
         "target_next",
         "target_finish",
+        "gdb_set_breakpoint",
+        "gdb_delete_breakpoint",
         "debug_run_to_breakpoint",
         "debug_step_until",
         "debug_watch_expression_until_changed",
         "debug_collect_variable_dataset",
-        "gdb_recover_session",
-        "debug_recover_session",
     ];
     let write_variable = [
         "write_gdb_variable",
@@ -1206,7 +1269,15 @@ pub fn mcp_permission_policy_value() -> Value {
         "tuning_write_and_observe",
         "tuning_step_response",
     ];
-    let reset_target = ["target_reset_halt", "target_reset_run"];
+    let reset_target = [
+        "target_reset_halt",
+        "target_reset_run",
+        "gdb_recover_session",
+        "debug_recover_session",
+        "debug_recover_stack",
+    ];
+    let lease_control = ["debug_session_takeover", "release_debug_lease"];
+    let flash = ["firmware_flash"];
     let serial_tx = [
         "serial_open",
         "serial_close",
@@ -1216,9 +1287,12 @@ pub fn mcp_permission_policy_value() -> Value {
     let mut tools = Vec::new();
     for (level, confirm, names) in [
         ("readonly", false, readonly.as_slice()),
+        ("may_halt", false, may_halt_without_confirm.as_slice()),
         ("may_halt", true, may_halt.as_slice()),
         ("write_variable", true, write_variable.as_slice()),
         ("reset_target", true, reset_target.as_slice()),
+        ("lease_control", true, lease_control.as_slice()),
+        ("flash", true, flash.as_slice()),
         ("serial_tx", true, serial_tx.as_slice()),
     ] {
         for name in names {
@@ -1234,11 +1308,13 @@ pub fn mcp_permission_policy_value() -> Value {
     }
     json!({
         "mode": "confirm_required",
-        "levels": ["readonly", "may_halt", "write_variable", "reset_target", "serial_tx"],
+        "levels": ["readonly", "may_halt", "write_variable", "reset_target", "lease_control", "flash", "serial_tx"],
         "rules": [
             "readonly tools may run without confirm:true",
-            "target motion, writes, reset, recovery, and serial TX require confirm:true",
-            "automatic recovery only suggests actions; it does not reset or restart by itself"
+            "MCP calls that alter SWD or target state also require a connection-bound debug lease",
+            "gdb_read_expressions_safe requires allow_halt when haltIfRunning is true (the default)",
+            "target motion, writes, reset, recovery, flash, and serial TX require confirm:true",
+            "untracked OpenOCD/VS Code port owners are reported and never killed automatically"
         ],
         "tools": tools,
     })
@@ -1312,7 +1388,7 @@ pub fn mcp_session_health_value(app: &AppHandle) -> Value {
     } else {
         None
     };
-    let gdb_response = if state_probe.as_ref().map_or(false, |p| p.state_changed) {
+    let gdb_response = if state_probe.as_ref().is_some_and(|p| p.state_changed) {
         get_gdb_status_from_state(&gdb_state)
     } else {
         gdb
@@ -1377,14 +1453,14 @@ pub fn mcp_session_health_value(app: &AppHandle) -> Value {
     };
     let recommended_tool = match health {
         "needs_openocd" => "get_openocd_status",
-        "needs_gdb" => "gdb_recover_session",
-        "wedged" => "gdb_recover_session",
+        "needs_gdb" => "debug_recover_stack",
+        "wedged" => "debug_recover_stack",
         "target_running_limited" => "telemetry_find_series",
         "degraded" => "gdb_health_check",
         _ => "get_debug_context",
     };
     let next_args = match recommended_tool {
-        "gdb_recover_session" => json!({ "confirm": true }),
+        "debug_recover_stack" => json!({ "confirm": true }),
         "telemetry_find_series" => {
             json!({ "query": "yaw", "source": "stream", "timeWindowMs": 10000 })
         }
@@ -1418,7 +1494,7 @@ pub fn mcp_session_health_value(app: &AppHandle) -> Value {
         "recommendedAction": match health {
             "needs_openocd" => "Start or fix OpenOCD before Agent debugging.",
             "needs_gdb" => "Recover or start GDB, then reconnect to OpenOCD.",
-            "wedged" => "Stop retrying synchronous GDB commands; run gdb_recover_session with confirm:true.",
+            "wedged" => "Stop retrying synchronous GDB commands; request allow_reset authorization and run debug_recover_stack once.",
             "target_running_limited" => "Target is running; use telemetry_find_series and telemetry_get_history before synchronous GDB reads.",
             "degraded" => "Run gdb_health_check before more GDB operations.",
             _ => "Session looks ready.",
@@ -1484,8 +1560,7 @@ fn markdown_cell(value: &str) -> String {
     value
         .replace('\\', "\\\\")
         .replace('|', "\\|")
-        .replace('\r', " ")
-        .replace('\n', " ")
+        .replace(['\r', '\n'], " ")
 }
 
 fn markdown_opt(value: Option<&String>) -> String {
@@ -1887,7 +1962,7 @@ fn start_target_motion(
                 "stopped_seq_before": stopped_seq_before,
                 "stopped_seq_after": stopped_seq_after,
                 "error": e,
-                "next_suggestion": "Call gdb_health_check. If GDB is unresponsive, use gdb_recover_session with confirm:true."
+                "next_suggestion": "Call gdb_health_check. If GDB is unresponsive, request allow_reset authorization and use debug_recover_stack once."
             }))
         }
     }
@@ -1898,6 +1973,159 @@ fn start_target_motion(
 /// Returns the list of MCP tools exposed by this server.
 pub fn tool_definitions() -> Vec<Tool> {
     vec![
+        Tool {
+            name: "workspace_get_active_config".to_string(),
+            description: "Returns the runtime workspace/device configuration seen by MCP, including per-field provenance, active debug lease, and last flashed firmware identity."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "required": []
+            }),
+        },
+        Tool {
+            name: "debug_preflight".to_string(),
+            description: "Mandatory first step for board debugging. Reports the selected and running OpenOCD argv/cfg hashes, config drift, port owners, expected/detected DPIDR, target state, ELF identity, and failure classes without taking control of SWD."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "required": []
+            }),
+        },
+        Tool {
+            name: "debug_session_takeover".to_string(),
+            description: "Acquire or renew the MCP debug-chain lease after explicit user authorization. The lease is bound to this MCP connection and is released when the connection closes."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "authorization": {
+                        "type": "string",
+                        "enum": ["observe_only", "allow_halt", "allow_reset", "allow_flash"],
+                        "description": "Maximum action authorized by the user for this lease."
+                    },
+                    "ttlMs": { "type": "integer", "description": "Lease duration, 5000-3600000 ms. Default: 300000." },
+                    "reason": { "type": "string", "description": "Short user-visible reason for taking the debug chain." },
+                    "force": { "type": "boolean", "description": "Replace another connection's active lease. Use only with explicit takeover authorization; a non-empty reason is required." },
+                    "confirm": { "type": "boolean", "description": "Must be true." }
+                },
+                "required": ["authorization", "confirm"]
+            }),
+        },
+        Tool {
+            name: "release_debug_lease".to_string(),
+            description: "Release this MCP connection's debug-chain lease. Does not stop or reset the target."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "leaseId": { "type": "string" },
+                    "force": { "type": "boolean", "description": "Release a lease owned by another connection. Requires confirm:true." },
+                    "confirm": { "type": "boolean", "description": "Required only when force=true." }
+                },
+                "required": []
+            }),
+        },
+        Tool {
+            name: "debug_recover_stack".to_string(),
+            description: "Recover the complete OpenOCD-to-GDB stack using the effective runtime config. It never kills untracked port owners, returns a stage result and failureClass, and requires an allow_reset lease plus confirm:true."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "confirm": { "type": "boolean" },
+                    "reconnect": { "type": "boolean", "description": "Reconnect GDB to localhost:3333. Default: true." },
+                    "haltAfterConnect": { "type": "boolean", "description": "Halt once after reconnect. Default: false; no automatic retries." },
+                    "forceRestartOpenocd": { "type": "boolean", "description": "Restart tracked OpenOCD even if healthy. Default: false." },
+                    "timeoutMs": { "type": "integer", "description": "Per-stage readiness timeout. Default: 8000." }
+                },
+                "required": ["confirm"]
+            }),
+        },
+        Tool {
+            name: "firmware_image_identity".to_string(),
+            description: "Returns the canonical ELF path, SHA-256, build-id, size/mtime and nearest Git commit/dirty state. Uses the active ELF when elfPath is omitted."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": { "elfPath": { "type": "string" } },
+                "required": []
+            }),
+        },
+        Tool {
+            name: "firmware_flash".to_string(),
+            description: "Start a transactional asynchronous flash job: stop tracked GDB/OpenOCD, refuse external port ownership, write, separately classify verification, reset, and optionally reconnect. Requires an allow_flash lease and confirm:true."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "elfPath": { "type": "string", "description": "Defaults to the active workspace ELF." },
+                    "verifyMode": { "type": "string", "enum": ["none", "openocd", "readback"], "description": "Default: openocd." },
+                    "reconnect": { "type": "boolean", "description": "Restart OpenOCD/GDB after writing. Default: true." },
+                    "timeoutMs": { "type": "integer", "description": "Flash process timeout. Default: 120000." },
+                    "confirm": { "type": "boolean" }
+                },
+                "required": ["confirm"]
+            }),
+        },
+        Tool {
+            name: "debug_job_get".to_string(),
+            description: "Get current stage, progress, logs, artifacts and final result for an asynchronous debug job."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": { "jobId": { "type": "string" } },
+                "required": ["jobId"]
+            }),
+        },
+        Tool {
+            name: "debug_job_list".to_string(),
+            description: "List recent asynchronous debug jobs and their progress."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": { "limit": { "type": "integer", "description": "1-100, default 20." } },
+                "required": []
+            }),
+        },
+        Tool {
+            name: "telemetry_configure_watch_set".to_string(),
+            description: "Resolve a named diagnostic set (bmi088, can, boot, rtos) against real DWARF variables, report coverage/missing evidence, and ask the UI to add the matched watches. Requires an allow_halt lease because the UI may start GDB watch polling; no confirm flag is required."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "sets": { "type": "array", "items": { "type": "string", "enum": ["bmi088", "can", "boot", "rtos"] }, "minItems": 1 },
+                    "elfPath": { "type": "string", "description": "Defaults to the active ELF." }
+                },
+                "required": ["sets"]
+            }),
+        },
+        Tool {
+            name: "telemetry_watch_set_status".to_string(),
+            description: "Return the main UI receipt for a diagnostic watch-set request so an Agent can distinguish dispatched, applied, rejected, connected and polling states."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": { "requestId": { "type": "string" } },
+                "required": ["requestId"]
+            }),
+        },
+        Tool {
+            name: "telemetry_capture_export".to_string(),
+            description: "Export an existing telemetry capture as unambiguous long CSV or JSON with a manifest containing schema, variable mapping, config hash, ELF identity and flash task ID."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "captureId": { "type": "string" },
+                    "format": { "type": "string", "enum": ["long_csv", "json"], "description": "Default: long_csv." },
+                    "outputDir": { "type": "string" }
+                },
+                "required": ["captureId"]
+            }),
+        },
         // Existing read-only status tools
         Tool {
             name: "get_backend_status".to_string(),
@@ -1946,14 +2174,14 @@ pub fn tool_definitions() -> Vec<Tool> {
         },
         Tool {
             name: "gdb_recover_session".to_string(),
-            description: "Recover a stuck GDB/MI session by stopping GDB, restarting it with the last OctoLink GDB config, and optionally reconnecting to OpenOCD. Requires confirm:true."
+            description: "Compatibility alias for debug_recover_stack. Recovers the tracked OpenOCD/GDB chain and requires an allow_reset lease plus confirm:true."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "confirm": {
                         "type": "boolean",
-                        "description": "Must be true to execute. This restarts the GDB process."
+                        "description": "Must be true to execute. Recovery may restart tracked OpenOCD and GDB."
                     },
                     "reconnect": {
                         "type": "boolean",
@@ -1961,7 +2189,7 @@ pub fn tool_definitions() -> Vec<Tool> {
                     },
                     "connectTimeoutMs": {
                         "type": "integer",
-                        "description": "Reconnect timeout in milliseconds. Default: 6000."
+                        "description": "Reconnect timeout in milliseconds. Default: 8000."
                     }
                 },
                 "required": ["confirm"]
@@ -1969,14 +2197,14 @@ pub fn tool_definitions() -> Vec<Tool> {
         },
         Tool {
             name: "debug_recover_session".to_string(),
-            description: "Agent-friendly alias for gdb_recover_session. Restarts a stuck GDB session with the last OctoLink GDB/ELF config and reconnects to OpenOCD. Requires confirm:true."
+            description: "Compatibility alias for debug_recover_stack. Recovers the tracked OpenOCD/GDB chain and requires an allow_reset lease plus confirm:true."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "confirm": {
                         "type": "boolean",
-                        "description": "Must be true to execute. This restarts the GDB process."
+                        "description": "Must be true to execute. Recovery may restart tracked OpenOCD and GDB."
                     },
                     "reconnect": {
                         "type": "boolean",
@@ -1984,7 +2212,7 @@ pub fn tool_definitions() -> Vec<Tool> {
                     },
                     "connectTimeoutMs": {
                         "type": "integer",
-                        "description": "Reconnect timeout in milliseconds. Default: 6000."
+                        "description": "Reconnect timeout in milliseconds. Default: 8000."
                     }
                 },
                 "required": ["confirm"]
@@ -2148,7 +2376,7 @@ pub fn tool_definitions() -> Vec<Tool> {
         },
         Tool {
             name: "gdb_read_expressions_safe".to_string(),
-            description: "Safely batch-read GDB expressions with automatic halt/resume. If the target is running and haltIfRunning=true, OctoLink tries one halt; if halt fails and allowReadWhileRunning=false (default), it returns readAttempted=false with nextTool/nextArgs/workflowHint, usually telemetry_find_series for a telemetry-first workflow. Do not retry synchronous GDB reads or interrupts in a loop after this failure. Read-only on variables, no confirm required."
+            description: "Safely batch-read GDB expressions with at most one automatic halt/resume. haltIfRunning=true (the default) requires an allow_halt debug lease. If halt fails, it returns readAttempted=false and recommends telemetry; do not retry interrupts or synchronous reads in a loop. No confirm flag is required."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
@@ -3076,11 +3304,218 @@ pub fn tool_definitions() -> Vec<Tool> {
 }
 
 /// Dispatch a tool call by name with optional arguments. Returns the tool result.
-pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResult {
+pub fn call_tool(
+    name: &str,
+    app: &AppHandle,
+    args: Option<&Value>,
+    context: &McpClientContext,
+) -> ToolResult {
     let no_args = json!({});
     let args = args.unwrap_or(&no_args);
 
+    if let Some(required) = required_debug_authorization(name, args) {
+        let state = app.state::<DebugSessionControlState>();
+        if let Err(error) = state.require_lease(&context.connection_id, required) {
+            return ToolResult::error(error);
+        }
+        if let Some(job) = state.active_job() {
+            if name != "firmware_flash" {
+                return ToolResult::error(format!(
+                    "Debug job {} ({}) owns the target state channel and is {} at stage '{}'. Poll debug_job_get before issuing another state-changing tool.",
+                    job.id, job.kind, job.status, job.stage
+                ));
+            }
+        }
+    }
+
     match name {
+        "workspace_get_active_config" => {
+            json_text(crate::debug_control::workspace_active_config_value(app))
+        }
+        "debug_preflight" => json_text(crate::debug_control::debug_preflight_value(app)),
+        "debug_session_takeover" => {
+            if let Err(error) = require_confirm(args, name) {
+                return error;
+            }
+            let authorization = match extract_string_arg(args, "authorization") {
+                Ok(value) => value,
+                Err(error) => return error,
+            };
+            let state = app.state::<DebugSessionControlState>();
+            match state.acquire_lease(
+                &context.connection_id,
+                &context.display_name(),
+                authorization.trim(),
+                extract_opt_u64(args, "ttlMs"),
+                args.get("reason")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                extract_opt_bool(args, "force").unwrap_or(false),
+            ) {
+                Ok(lease) => json_text(json!({
+                    "success": true,
+                    "lease": lease,
+                    "client": context,
+                    "message": "Debug-chain lease acquired for this MCP connection."
+                })),
+                Err(error) => ToolResult::error(error),
+            }
+        }
+        "release_debug_lease" => {
+            let force = extract_opt_bool(args, "force").unwrap_or(false);
+            if force {
+                if let Err(error) = require_confirm(args, name) {
+                    return error;
+                }
+            }
+            let state = app.state::<DebugSessionControlState>();
+            match state.release_lease(
+                &context.connection_id,
+                args.get("leaseId").and_then(Value::as_str),
+                force,
+            ) {
+                Ok(released) => json_text(json!({
+                    "success": true,
+                    "released": released,
+                    "message": if released.is_some() { "Debug-chain lease released." } else { "No active debug-chain lease." }
+                })),
+                Err(error) => ToolResult::error(error),
+            }
+        }
+        "debug_recover_stack" => {
+            if let Err(error) = require_confirm(args, name) {
+                return error;
+            }
+            match crate::debug_control::recover_debug_stack(
+                app,
+                extract_opt_bool(args, "reconnect").unwrap_or(true),
+                extract_opt_bool(args, "haltAfterConnect").unwrap_or(false),
+                extract_opt_bool(args, "forceRestartOpenocd").unwrap_or(false),
+                extract_opt_u64(args, "timeoutMs").unwrap_or(8000),
+            ) {
+                Ok(value) => json_text(value),
+                Err(error) => ToolResult::error(error),
+            }
+        }
+        "gdb_recover_session" | "debug_recover_session" => {
+            if let Err(error) = require_confirm(args, name) {
+                return error;
+            }
+            match crate::debug_control::recover_debug_stack(
+                app,
+                extract_opt_bool(args, "reconnect").unwrap_or(true),
+                false,
+                false,
+                extract_opt_u64(args, "connectTimeoutMs").unwrap_or(8000),
+            ) {
+                Ok(value) => json_text(value),
+                Err(error) => ToolResult::error(error),
+            }
+        }
+        "firmware_image_identity" => {
+            let state = app.state::<DebugSessionControlState>();
+            let path = args
+                .get("elfPath")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| state.active_config().and_then(|config| config.elf_path));
+            match path {
+                Some(path) => json_text(json!({ "firmware": state.firmware_identity(&path) })),
+                None => {
+                    ToolResult::error("No ELF path was provided and no active ELF is configured.")
+                }
+            }
+        }
+        "firmware_flash" => {
+            if let Err(error) = require_confirm(args, name) {
+                return error;
+            }
+            match crate::debug_control::start_firmware_flash_job(
+                app,
+                context.connection_id.clone(),
+                args.get("elfPath")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                args.get("verifyMode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("openocd")
+                    .to_string(),
+                extract_opt_bool(args, "reconnect").unwrap_or(true),
+                extract_opt_u64(args, "timeoutMs").unwrap_or(120_000),
+            ) {
+                Ok(job) => json_text(json!({
+                    "accepted": true,
+                    "job": job,
+                    "nextTool": "debug_job_get",
+                    "nextArgs": { "jobId": job.id },
+                })),
+                Err(error) => ToolResult::error(error),
+            }
+        }
+        "debug_job_get" => {
+            let id = match extract_string_arg(args, "jobId") {
+                Ok(value) => value,
+                Err(error) => return error,
+            };
+            let state = app.state::<DebugSessionControlState>();
+            match state.get_job(&id) {
+                Some(job) => json_text(json!({ "job": job })),
+                None => ToolResult::error(format!("Debug job '{id}' was not found.")),
+            }
+        }
+        "debug_job_list" => {
+            let state = app.state::<DebugSessionControlState>();
+            let jobs = state.list_jobs(extract_opt_usize(args, "limit").unwrap_or(20));
+            json_text(json!({ "count": jobs.len(), "jobs": jobs }))
+        }
+        "telemetry_configure_watch_set" => {
+            let sets = match args.get("sets").and_then(Value::as_array) {
+                Some(values) if !values.is_empty() => values
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect::<Vec<_>>(),
+                _ => return ToolResult::error("sets must be a non-empty string array."),
+            };
+            match crate::debug_control::configure_diagnostic_watch_set(
+                app,
+                &sets,
+                args.get("elfPath").and_then(Value::as_str),
+            ) {
+                Ok(value) => json_text(value),
+                Err(error) => ToolResult::error(error),
+            }
+        }
+        "telemetry_watch_set_status" => {
+            let request_id = match extract_string_arg(args, "requestId") {
+                Ok(value) => value,
+                Err(error) => return error,
+            };
+            let state = app.state::<DebugSessionControlState>();
+            let receipt = state.watch_set_receipt(request_id.trim());
+            json_text(json!({
+                "requestId": request_id,
+                "acknowledged": receipt.is_some(),
+                "receipt": receipt,
+            }))
+        }
+        "telemetry_capture_export" => {
+            let capture_id = match extract_string_arg(args, "captureId") {
+                Ok(value) => value,
+                Err(error) => return error,
+            };
+            match crate::debug_control::export_telemetry_capture(
+                app,
+                &capture_id,
+                args.get("format")
+                    .and_then(Value::as_str)
+                    .unwrap_or("long_csv"),
+                args.get("outputDir").and_then(Value::as_str),
+            ) {
+                Ok(value) => json_text(value),
+                Err(error) => ToolResult::error(error),
+            }
+        }
         // Existing read-only tools
         "get_backend_status" => {
             let status = get_backend_status();
@@ -3120,7 +3555,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                         "gdbStatus": status_before,
                         "elapsedMs": timestamp_ms().saturating_sub(started_at),
                         "message": format!("GDB command lane is busy: {}", e),
-                        "nextSuggestion": "Wait for the current command to finish. If it stays busy after a timeout, use gdb_recover_session with confirm:true."
+                        "nextSuggestion": "Wait for the current command to finish. If it stays busy, request allow_reset and use debug_recover_stack once."
                     });
                     return match serde_json::to_string_pretty(&result) {
                         Ok(json) => ToolResult::text(json),
@@ -3149,136 +3584,9 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                     "gdbStatusAfter": status_after,
                     "elapsedMs": timestamp_ms().saturating_sub(started_at),
                     "error": e,
-                    "nextSuggestion": "Use gdb_recover_session with confirm:true to restart GDB and reconnect to OpenOCD."
+                    "nextSuggestion": "Request allow_reset authorization and use debug_recover_stack once."
                 }),
             };
-            match serde_json::to_string_pretty(&result) {
-                Ok(json) => ToolResult::text(json),
-                Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
-            }
-        }
-        "gdb_recover_session" | "debug_recover_session" => {
-            if let Err(e) = require_confirm(args, name) {
-                return e;
-            }
-            let reconnect = args
-                .get("reconnect")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true);
-            let connect_timeout = extract_opt_u64(args, "connectTimeoutMs").unwrap_or(6000);
-            let state = app.state::<GdbProcessState>();
-            let _lock = match state.command_lock.lock() {
-                Ok(g) => g,
-                Err(e) => return ToolResult::error(e.to_string()),
-            };
-
-            let status_before = get_gdb_status_from_state(&state);
-            let config = {
-                let saved = state.last_config.lock().map(|g| g.clone()).unwrap_or(None);
-                saved.or_else(|| {
-                    status_before.elf_path.clone().map(|elf| GdbConfig {
-                        elf_path: Some(elf),
-                        gdb_path: None,
-                    })
-                })
-            };
-            let Some(config) = config else {
-                let result = json!({
-                    "success": false,
-                    "gdbRestarted": false,
-                    "reconnected": false,
-                    "statusBefore": status_before,
-                    "message": "No previous GDB config is available. Start GDB once from OctoLink UI so MCP can remember the ELF/GDB path, then retry recovery."
-                });
-                return match serde_json::to_string_pretty(&result) {
-                    Ok(json) => ToolResult::text(json),
-                    Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
-                };
-            };
-
-            let mut steps: Vec<String> = Vec::new();
-            match stop_gdb_process(&state) {
-                Ok(s) => steps.push(format!("stop_gdb: {}", s.message)),
-                Err(e) => steps.push(format!("stop_gdb warning: {}", e)),
-            }
-
-            let start_status = match start_gdb_process(&config, app, &state) {
-                Ok(s) => {
-                    steps.push(format!("start_gdb: {}", s.message));
-                    s
-                }
-                Err(e) => {
-                    let result = json!({
-                        "success": false,
-                        "gdbRestarted": false,
-                        "reconnected": false,
-                        "statusBefore": status_before,
-                        "steps": steps,
-                        "error": e,
-                        "nextSuggestion": "Check the configured GDB executable path and ELF path in OctoLink, then start GDB from the UI once."
-                    });
-                    return match serde_json::to_string_pretty(&result) {
-                        Ok(json) => ToolResult::text(json),
-                        Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
-                    };
-                }
-            };
-
-            let mut reconnect_raw: Option<String> = None;
-            let mut reconnect_error: Option<String> = None;
-            let mut reconnected = false;
-            if reconnect {
-                match send_gdb_mi_command_wait(
-                    "-target-select extended-remote localhost:3333",
-                    connect_timeout,
-                    &state,
-                    Some(app),
-                    false,
-                ) {
-                    Ok((_token, raw)) => {
-                        reconnected = raw.contains("^connected") || raw.contains("^done");
-                        if let Ok(mut ct) = state.connected_to_target.lock() {
-                            *ct = reconnected;
-                        }
-                        steps.push(if reconnected {
-                            "connect_gdb_to_openocd: connected".to_string()
-                        } else {
-                            "connect_gdb_to_openocd: response received but not connected"
-                                .to_string()
-                        });
-                        reconnect_raw = Some(raw);
-                    }
-                    Err(e) => {
-                        steps.push(format!("connect_gdb_to_openocd failed: {}", e));
-                        reconnect_error = Some(e);
-                    }
-                }
-            }
-
-            let status_after = get_gdb_status_from_state(&state);
-            let success = start_status.running && (!reconnect || reconnected);
-            let result = json!({
-                "success": success,
-                "gdbRestarted": start_status.running,
-                "reconnected": reconnected,
-                "statusBefore": status_before,
-                "statusAfter": status_after,
-                "steps": steps,
-                "reconnectRawFirstLine": reconnect_raw.as_deref().and_then(|raw| raw.lines().next()),
-                "reconnectError": reconnect_error,
-                "message": if success {
-                    "GDB session recovered."
-                } else if start_status.running {
-                    "GDB restarted, but reconnect to OpenOCD was not confirmed."
-                } else {
-                    "GDB recovery failed."
-                },
-                "nextSuggestion": if success {
-                    "Call debug_get_session_state, then use target_interrupt or set breakpoints as needed."
-                } else {
-                    "Check OpenOCD status and target power/debug cable, then retry gdb_recover_session or reconnect from OctoLink UI."
-                }
-            });
             match serde_json::to_string_pretty(&result) {
                 Ok(json) => ToolResult::text(json),
                 Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
@@ -3337,7 +3645,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                                 "target_state_after": target_state,
                                 "haltedByTool": false,
                                 "error": e,
-                                "nextSuggestion": "Call gdb_health_check. If GDB is responsive, interrupt/reset-halt manually before retrying; otherwise call debug_recover_session."
+                                "nextSuggestion": "Call gdb_health_check once. If the stack is unhealthy, use debug_recover_stack; do not loop interrupt or reset attempts."
                             }));
                         }
                     }
@@ -3399,7 +3707,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                     "target_state_after": state_after_write,
                     "haltedByTool": halted_by_tool,
                     "error": e,
-                    "nextSuggestion": "Call gdb_health_check. If responsive=false, use debug_recover_session with confirm:true."
+                    "nextSuggestion": "Call gdb_health_check once. If responsive=false, use debug_recover_stack with an allow_reset lease and confirm:true."
                 })),
             }
         }
@@ -3784,7 +4092,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                                 "expression": expression,
                                 "error": e,
                                 "target_state_before": state_before,
-                                "nextSuggestion": "Call gdb_health_check or debug_recover_session if GDB is unresponsive."
+                                "nextSuggestion": "Call gdb_health_check once, then use debug_recover_stack if the chain is unresponsive."
                             }));
                         }
                     }
@@ -3917,7 +4225,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                                 "target_state_before": state_before,
                                 "haltedByTool": false,
                                 "error": e,
-                                "nextSuggestion": "Call gdb_health_check. If GDB is unresponsive, call gdb_recover_session with confirm:true. For live-running data, prefer telemetry_get_history."
+                                "nextSuggestion": "Call gdb_health_check. If unresponsive, request allow_reset and call debug_recover_stack once. Prefer telemetry_get_history for a running target."
                             }));
                         }
                     }
@@ -4106,7 +4414,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             }
             let timeout = extract_opt_u64(args, "timeoutMs").unwrap_or(2000);
             let count = expressions.len();
-            let chunk_count = (count + CHUNK_SIZE - 1) / CHUNK_SIZE;
+            let chunk_count = count.div_ceil(CHUNK_SIZE);
             let state = app.state::<GdbProcessState>();
             let _lock = match state.command_lock.lock() {
                 Ok(g) => g,
@@ -4208,7 +4516,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             let count = expressions.len();
-            let chunk_count = (count + CHUNK_SIZE - 1) / CHUNK_SIZE;
+            let chunk_count = count.div_ceil(CHUNK_SIZE);
             let state = app.state::<GdbProcessState>();
             let _lock = match state.command_lock.lock() {
                 Ok(g) => g,
@@ -4268,7 +4576,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                                         "timeWindowMs": 10000
                                     });
                                     warnings.push(
-                                        "Do not retry synchronous GDB reads in a loop after halt failure. Use telemetry history, or ask the user before gdb_recover_session/target reset."
+                                        "Do not retry synchronous GDB reads after halt failure. Use telemetry history, or ask for allow_reset before debug_recover_stack/reset."
                                             .to_string(),
                                     );
                                     let result = GdbReadSafeResult {
@@ -4290,7 +4598,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                                         next_tool: Some("telemetry_find_series".to_string()),
                                         next_args: Some(next_args),
                                         next_reason: Some("The target could not be halted cleanly; telemetry is safer than repeated interrupt/read attempts.".to_string()),
-                                        workflow_hint: Some("telemetry_first; if exact GDB reads are mandatory, ask the user before calling gdb_recover_session with confirm:true or reset tools.".to_string()),
+                                        workflow_hint: Some("telemetry_first; if exact GDB reads are mandatory, ask for allow_reset before one debug_recover_stack call or reset.".to_string()),
                                         elapsed_ms: timestamp_ms() - start_ts,
                                     };
                                     return match serde_json::to_string_pretty(&result) {
@@ -4601,7 +4909,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                     "success": false,
                     "target_state_before": state_before,
                     "error": e,
-                    "next_suggestion": "Call gdb_health_check. If responsive=false, call gdb_recover_session with confirm:true."
+                    "next_suggestion": "Call gdb_health_check. If responsive=false, request allow_reset and call debug_recover_stack once."
                 })),
             }
         }
@@ -4631,7 +4939,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                     "success": false,
                     "target_state_before": state_before,
                     "error": e,
-                    "next_suggestion": "Call gdb_health_check. If responsive=false, call gdb_recover_session with confirm:true."
+                    "next_suggestion": "Call gdb_health_check. If responsive=false, request allow_reset and call debug_recover_stack once."
                 }));
             }
             if let Ok(mut ts) = state.target_state.lock() {
@@ -4652,7 +4960,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 "target_state_before": state_before,
                 "target_state_after": state_after,
                 "message": "Reset halt request sent asynchronously. Call debug_get_session_state shortly; source/PC will update when GDB emits *stopped.",
-                "next_suggestion": "Call debug_get_session_state after a short delay. If GDB stops responding, call gdb_recover_session with confirm:true."
+                "next_suggestion": "Call debug_get_session_state after a short delay. If GDB stops responding, request allow_reset and call debug_recover_stack once."
             }))
         }
 
@@ -4686,7 +4994,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                     "command": "monitor reset run",
                     "success": false,
                     "error": e,
-                    "next_suggestion": "Call gdb_health_check. If responsive=false, call gdb_recover_session with confirm:true."
+                    "next_suggestion": "Call gdb_health_check. If responsive=false, request allow_reset and call debug_recover_stack once."
                 })),
             }
         }
@@ -4767,7 +5075,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                         "verified": false,
                         "target_state": target_state,
                         "error": e,
-                        "next_suggestion": "Check gdb_health_check. If GDB is wedged, call gdb_recover_session with confirm:true."
+                        "next_suggestion": "Check gdb_health_check. If GDB is wedged, request allow_reset and call debug_recover_stack once."
                     })),
                 };
             }
@@ -4971,7 +5279,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                                 "target_state_before": state_before,
                                 "haltedByTool": false,
                                 "error": e,
-                                "nextSuggestion": "Call gdb_health_check. If GDB is unresponsive, call gdb_recover_session with confirm:true, then set the breakpoint again."
+                                "nextSuggestion": "Call gdb_health_check. If unresponsive, request allow_reset and call debug_recover_stack once, then set the breakpoint again."
                             }));
                         }
                     }
@@ -4997,7 +5305,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                             "location": location,
                             "target_state_before": state_before,
                             "error": e,
-                            "nextSuggestion": "Call gdb_health_check. If responsive=false, call gdb_recover_session with confirm:true."
+                            "nextSuggestion": "Call gdb_health_check. If responsive=false, request allow_reset and call debug_recover_stack once."
                         })),
                     };
                 }
@@ -5057,7 +5365,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                         "target_state_after": state_after,
                         "haltedByTool": halted_by_tool,
                         "error": e,
-                        "nextSuggestion": "Call gdb_health_check. If responsive=false, call gdb_recover_session with confirm:true."
+                        "nextSuggestion": "Call gdb_health_check. If responsive=false, request allow_reset and call debug_recover_stack once."
                     }))
                 }
             }
@@ -5122,7 +5430,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                         "breakpointId": bp_id,
                         "target_state_before": state_before,
                         "error": e,
-                        "nextSuggestion": "Call gdb_health_check. If responsive=false, call gdb_recover_session with confirm:true."
+                        "nextSuggestion": "Call gdb_health_check. If responsive=false, request allow_reset and call debug_recover_stack once."
                     })),
                 };
             }
@@ -6232,7 +6540,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             })
             .collect();
 
-            return json_text(json!({
+            json_text(json!({
                 "generatedAtMs": generated_at_ms,
                 "query": query,
                 "normalizedQuery": normalized_query.clone(),
@@ -6245,7 +6553,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 } else {
                     "Pick the best source+key from candidates, then call telemetry_start_capture or telemetry_get_history."
                 }
-            }));
+            }))
         }
 
         // telemetry_list_series
@@ -6455,10 +6763,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                             return 0;
                         };
                         let key_norm = normalize_for_match(&snap.key);
-                        let label_norm = snap
-                            .label
-                            .as_deref()
-                            .map(|label| normalize_for_match(label));
+                        let label_norm = snap.label.as_deref().map(normalize_for_match);
                         if key_norm == *query {
                             300
                         } else if key_norm.contains(query) {
@@ -6532,16 +6837,22 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 }));
             }
 
-            let session = telemetry.start_capture(
+            let session = match telemetry.start_capture(
                 clean_string("name"),
                 source.clone(),
                 key.clone(),
                 clean_string("startCondition"),
                 clean_string("stopCondition"),
                 extract_opt_u64(args, "maxDurationMs"),
-            );
+            ) {
+                Ok(session) => session,
+                Err(error) => return ToolResult::error(error),
+            };
+            let trace_context =
+                crate::debug_control::record_capture_trace_context(app, &session.id);
             json_text(json!({
                 "capture": session,
+                "traceContext": trace_context,
                 "captureUsable": true,
                 "keyStatus": key_status,
                 "requestedKey": requested_key,
@@ -6650,7 +6961,7 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
                 "confirm": true,
             });
             let write_started_ms = timestamp_ms();
-            let write_result = call_tool("write_gdb_variable", app, Some(&write_args));
+            let write_result = call_tool("write_gdb_variable", app, Some(&write_args), context);
             std::thread::sleep(Duration::from_millis(observe_ms));
             let after_since = write_started_ms;
             let after =
@@ -6772,7 +7083,12 @@ pub fn call_tool(name: &str, app: &AppHandle, args: Option<&Value>) -> ToolResul
             let write_result = match (input_expression, input_value) {
                 (Some(expr), Some(val)) => {
                     let write_args = json!({ "expression": expr, "value": val, "confirm": true });
-                    Some(call_tool("write_gdb_variable", app, Some(&write_args)))
+                    Some(call_tool(
+                        "write_gdb_variable",
+                        app,
+                        Some(&write_args),
+                        context,
+                    ))
                 }
                 (None, None) => None,
                 _ => {
@@ -7308,7 +7624,7 @@ fn parse_hex_data(raw: &str) -> Result<Vec<u8>, String> {
             cleaned
         ));
     }
-    if cleaned.len() % 2 != 0 {
+    if !cleaned.len().is_multiple_of(2) {
         return Err(format!(
             "Invalid hex data: odd number of hex digits ({}) after cleanup.",
             cleaned.len()
@@ -7963,5 +8279,59 @@ mod tests {
             variable.history.last().unwrap().value.as_deref(),
             Some("129")
         );
+    }
+
+    #[test]
+    fn debug_authorization_covers_state_changing_tools() {
+        let no_args = json!({});
+        assert_eq!(
+            required_debug_authorization("firmware_flash", &no_args),
+            Some("allow_flash")
+        );
+        assert_eq!(
+            required_debug_authorization("debug_recover_stack", &no_args),
+            Some("allow_reset")
+        );
+        assert_eq!(
+            required_debug_authorization("target_continue", &no_args),
+            Some("allow_halt")
+        );
+        assert_eq!(
+            required_debug_authorization("gdb_read_expressions_safe", &no_args),
+            Some("allow_halt")
+        );
+        assert_eq!(
+            required_debug_authorization(
+                "gdb_read_expressions_safe",
+                &json!({ "haltIfRunning": false })
+            ),
+            None
+        );
+        assert_eq!(
+            required_debug_authorization("debug_preflight", &no_args),
+            None
+        );
+    }
+
+    #[test]
+    fn control_plane_tools_are_advertised() {
+        let names: std::collections::HashSet<String> = tool_definitions()
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect();
+        for expected in [
+            "workspace_get_active_config",
+            "debug_preflight",
+            "debug_session_takeover",
+            "release_debug_lease",
+            "debug_recover_stack",
+            "firmware_flash",
+            "debug_job_get",
+            "telemetry_configure_watch_set",
+            "telemetry_watch_set_status",
+            "telemetry_capture_export",
+        ] {
+            assert!(names.contains(expected), "missing MCP tool {expected}");
+        }
     }
 }

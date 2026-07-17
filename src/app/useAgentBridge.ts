@@ -15,7 +15,8 @@ export function useAgentBridge() {
     return localStorage.getItem("octolink.agentSnapshotPath") || "";
   });
   const [agentSnapshotIntervalMs, setAgentSnapshotIntervalMs] = useState(() => {
-    return Number(localStorage.getItem("octolink.agentSnapshotIntervalMs") || "1000");
+    const stored = Number(localStorage.getItem("octolink.agentSnapshotIntervalMs") || "1000");
+    return Number.isFinite(stored) ? Math.max(1000, stored) : 1000;
   });
   const [agentLastWriteMs, setAgentLastWriteMs] = useState<number | null>(null);
   const [agentBridgeError, setAgentBridgeError] = useState("");

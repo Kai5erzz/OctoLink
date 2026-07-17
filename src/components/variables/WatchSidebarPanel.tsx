@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useDeferredValue, useMemo, useState } from "react";
 import type {
   WatchVariable,
   GdbStatus,
@@ -67,6 +67,7 @@ export function WatchSidebarPanel({
   onClearAllValues: () => void;
 }) {
   const [collapsedWatchGroups, setCollapsedWatchGroups] = useState<Record<string, boolean>>({});
+  const deferredFilter = useDeferredValue(watchFilter.trim().toLowerCase());
 
   function getWatchGroupName(expr: string): string {
     if (expr.includes(".")) return expr.split(".")[0];
@@ -75,21 +76,31 @@ export function WatchSidebarPanel({
     return language === "zh" ? "Global" : "Global";
   }
 
-  function getGroupedWatchVars(): Record<string, WatchVariable[]> | null {
+  const filteredVars = useMemo(
+    () => watchVars.filter((v) => !deferredFilter || v.expression.toLowerCase().includes(deferredFilter)),
+    [deferredFilter, watchVars],
+  );
+  const groups = useMemo(() => {
     if (watchGroupMode === "flat") return null;
-    const groups: Record<string, WatchVariable[]> = {};
-    const filtered = watchVars.filter((v) => !watchFilter || v.expression.toLowerCase().includes(watchFilter.toLowerCase()));
-    for (const v of filtered) {
-      const g = getWatchGroupName(v.expression);
-      if (!groups[g]) groups[g] = [];
-      groups[g].push(v);
+    const next: Record<string, WatchVariable[]> = {};
+    for (const watch of filteredVars) {
+      const group = getWatchGroupName(watch.expression);
+      if (!next[group]) next[group] = [];
+      next[group].push(watch);
     }
-    return groups;
-  }
-
-  function getWatchExpressionUsage(expression: string): DashboardWidget[] {
-    return dashboardWidgets.filter((w) => w.bindings?.some((b) => b.expression === expression));
-  }
+    return next;
+  }, [filteredVars, language, watchGroupMode]);
+  const usageByExpression = useMemo(() => {
+    const next = new Map<string, DashboardWidget[]>();
+    for (const widget of dashboardWidgets) {
+      for (const binding of widget.bindings ?? []) {
+        const widgets = next.get(binding.expression);
+        if (widgets) widgets.push(widget);
+        else next.set(binding.expression, [widget]);
+      }
+    }
+    return next;
+  }, [dashboardWidgets]);
 
   function renderWriteControl(v: WatchVariable) {
     const status = watchWriteStatus[v.id];
@@ -120,7 +131,7 @@ export function WatchSidebarPanel({
     const isPlotted = plotChannelConfig[v.id]?.visible ?? chartVisibleIds[v.id] === true;
     const statusClass = v.stale ? "stale" : v.last_update_ms == null ? "no-data" : v.error ? "error" : "ok";
     const statusLabel = v.stale ? "stale" : v.last_update_ms == null ? "-" : v.error ? "err" : "ok";
-    const usage = getWatchExpressionUsage(v.expression);
+    const usage = usageByExpression.get(v.expression) ?? [];
     const displayExpression = isGrouped && v.expression.includes(".") ? v.expression.split(".").slice(1).join(".") : v.expression;
 
     return (
@@ -177,9 +188,10 @@ export function WatchSidebarPanel({
     );
   }
 
-  const filteredVars = watchVars.filter((v) => !watchFilter || v.expression.toLowerCase().includes(watchFilter.toLowerCase()));
-  const groups = getGroupedWatchVars();
-  const plottedCount = watchVars.filter((v) => chartVisibleIds[v.id] === true).length;
+  const plottedCount = useMemo(
+    () => watchVars.filter((v) => plotChannelConfig[v.id]?.visible ?? chartVisibleIds[v.id] === true).length,
+    [chartVisibleIds, plotChannelConfig, watchVars],
+  );
 
   return (
     <section className="right-dock-section watch-sidebar-panel">

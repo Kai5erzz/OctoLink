@@ -100,7 +100,7 @@ export function AgentBridgeModal({
               </div>
               <div className="ab-field">
                 <label className="ab-field-label">Interval</label>
-                <input type="number" value={snapshotIntervalMs} onChange={(e) => onSnapshotIntervalMsChange(Math.max(250, Number(e.target.value) || 1000))} className="ab-input-short" />
+                <input type="number" min={1000} step={250} value={snapshotIntervalMs} onChange={(e) => onSnapshotIntervalMsChange(Math.max(1000, Number(e.target.value) || 1000))} className="ab-input-short" />
               </div>
             </div>
             {error && <div className="error">{error}</div>}

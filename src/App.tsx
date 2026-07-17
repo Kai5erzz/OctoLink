@@ -15,7 +15,6 @@ import LeftTabRail from "./components/layout/LeftTabRail";
 
 // ── Extracted modules ────────────────────────────────────────────────────────
 
-import { DEVICE_PROFILES } from "./app/constants";
 import { i18n } from "./app/i18n";
 import type { I18nDict } from "./app/i18n";
 import { useSerialHandlers } from "./app/useSerialHandlers";
@@ -80,7 +79,7 @@ import type {
   DashboardWidgetType,
   WidgetBinding,
 } from "./types/dashboard";
-import { writeGdbVariable, openAgentDebugInspector, openPidTunerWindow, safeListen } from "./app/tauriApi";
+import { writeGdbVariable, openAgentDebugInspector, openPidTunerWindow, safeListen, setActiveWorkspaceConfig, setTelemetryWatchSetReceipt } from "./app/tauriApi";
 // ── Extracted components ────────────────────────────────────────────────────
 
 import { setBindingResolver } from "./components/dashboard/widgets";
@@ -188,6 +187,7 @@ function App() {
 
   // ── Device / toolchain / OpenOCD config (extracted to src/app/useDeviceConfigState.ts) ──
   const {
+    hadPersistedDeviceConfig,
     gdbExePath, setGdbExePath,
     toolchainBinDir, setToolchainBinDir,
     deviceProfile, setDeviceProfile,
@@ -200,8 +200,6 @@ function App() {
     interfaceCfg, setInterfaceCfg,
     targetCfg, setTargetCfg,
     adapterSpeed, setAdapterSpeed,
-    openOcdCfgFiles,
-    handleDeviceProfileSelect,
   } = useDeviceConfigState();
 
 
@@ -367,7 +365,7 @@ function App() {
 
   // ── Workspace resizable layout ──────────────────────────────────────────
   const {
-    workspaceLayout, setWorkspaceLayout, wsLayoutRef,
+    workspaceLayout, renderedWorkspaceLayout, setWorkspaceLayout, wsLayoutRef,
     resetWorkspaceLayout, applyLayoutPreset, handleWsResizerDown,
   } = useWorkspaceLayout();
 
@@ -764,6 +762,7 @@ function App() {
         addWatchExpressionRef.current(expression, item.valueType, { plotVisible: true });
       }
       if (added.length > 0) {
+        setWorkspaceDirty(true);
         setProfileMessage({
           type: "success",
           text: language === "zh"
@@ -891,14 +890,15 @@ function App() {
 
   // ── Device debug actions (extracted to src/app/useDeviceDebugActions.ts) ──
   const {
+    buildOpenOcdConfig,
     previewCommand,
     startOpenOcd, stopOpenOcd, killAllOpenOcd,
     connectToDevice, disconnectDevice,
     startGdb, stopGdb, connectToOpenOcd, refreshGdbStatus,
     continueTarget, interruptTarget, resetHaltTarget, resetRunTarget,
   } = useDeviceDebugActions({
-    ocdMode, ocdExePath, ocdScriptsDir, ocdCfgFile,
-    interfaceCfg, targetCfg, adapterSpeed, ocdExtraCommands, disableTelnetTcl,
+    ocdExePath, ocdScriptsDir, ocdCfgFile,
+    ocdExtraCommands, disableTelnetTcl,
     elfPath, gdbExePath,
     ocdStatus, gdbStatus,
     setOcdStatus, setOcdLoading, setOcdError,
@@ -906,9 +906,111 @@ function App() {
     setConnectLoading, setConnectStep, setConnectError,
     setDisconnectLoading,
     stopWatchPolling: () => stopWatchPollingRef.current(),
-    t,
+    language, t,
   });
   refreshGdbStatusRef.current = refreshGdbStatus;
+
+  useEffect(() => {
+    const source = currentWorkspacePath
+      ? workspaceDirty ? "workspace_modified_in_ui" : "workspace"
+      : hadPersistedDeviceConfig ? "ui" : "default";
+    const fieldSources = {
+      workspace: currentWorkspacePath ? "workspace" : "ui",
+      elfPath: source,
+      gdbPath: source,
+      deviceProfile: "not_applicable",
+      openocd: source,
+      customCfgFile: source,
+    };
+    const timer = window.setTimeout(() => {
+      void setActiveWorkspaceConfig({
+        workspaceName: workspaceName.trim() || null,
+        workspacePath: currentWorkspacePath,
+        workspaceDirty,
+        deviceProfile: null,
+        expectedOpenocdMode: "custom",
+        elfPath: elfPath.trim() || null,
+        gdbPath: gdbExePath.trim() || null,
+        openocd: buildOpenOcdConfig(),
+        customCfgFile: ocdCfgFile.trim() || null,
+        expectedDpidr: null,
+        fieldSources,
+      }).catch((error) => {
+        console.warn("[debug-control] failed to synchronize active workspace", error);
+      });
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [
+    workspaceName, currentWorkspacePath, workspaceDirty, hadPersistedDeviceConfig,
+    elfPath, gdbExePath,
+    ocdExePath, ocdScriptsDir, ocdCfgFile,
+    ocdExtraCommands, disableTelnetTcl,
+  ]);
+
+  useEffect(() => {
+    let disposed = false;
+    let cleanup: (() => void) | undefined;
+    void safeListen<{
+      requestId?: string;
+      sets?: string[];
+      expressions?: Array<{ expression?: string; label?: string }>;
+    }>("octolink-telemetry-watch-set-request", (event) => {
+      const expressions = event.payload?.expressions ?? [];
+      const existing = new Set(watchVarsRef.current.map((item) => item.expression));
+      const added: string[] = [];
+      const alreadySubscribed: string[] = [];
+      const rejected: Array<{ expression: string; reason: string }> = [];
+      for (const item of expressions) {
+        const expression = item.expression?.trim();
+        if (!expression) {
+          rejected.push({ expression: "", reason: "empty_expression" });
+          continue;
+        }
+        if (existing.has(expression)) {
+          alreadySubscribed.push(expression);
+          continue;
+        }
+        existing.add(expression);
+        added.push(expression);
+        addWatchExpressionRef.current(expression, undefined, { plotVisible: true });
+      }
+      const connected = gdbStatusRef.current.connected_to_target;
+      const hasWatch = added.length > 0 || alreadySubscribed.length > 0;
+      if (connected && hasWatch && !watchRunningRef.current) {
+        setPidWatchAutoStartSignal((value) => value + 1);
+      }
+      if (added.length > 0) {
+        setWorkspaceDirty(true);
+        setProfileMessage({
+          type: "success",
+          text: language === "zh"
+            ? `诊断包已加入 ${added.length} 个 Watch 变量`
+            : `Diagnostic pack added ${added.length} watch variable${added.length === 1 ? "" : "s"}`,
+        });
+      }
+      const requestId = event.payload?.requestId?.trim();
+      if (!requestId) return;
+      void setTelemetryWatchSetReceipt({
+        requestId,
+        sets: event.payload?.sets ?? [],
+        added,
+        alreadySubscribed,
+        rejected,
+        connected,
+        polling: watchRunningRef.current || (connected && hasWatch),
+        timestampMs: Date.now(),
+      }).catch((error) => {
+        console.warn("[debug-control] failed to acknowledge diagnostic watch set", error);
+      });
+    }).then((unlisten) => {
+      if (disposed) unlisten();
+      else cleanup = unlisten;
+    });
+    return () => {
+      disposed = true;
+      cleanup?.();
+    };
+  }, [language, setProfileMessage]);
 
   // ── Agent Snapshot Writer (extracted to src/app/useAgentSnapshotWriter.ts) ──
   const { buildAgentSnapshot, writeAgentSnapshot } = useAgentSnapshotWriter({
@@ -1133,7 +1235,7 @@ function App() {
         </div>
       )}
 
-      <div className="workbench" style={{ gridTemplateColumns: `52px ${workspaceLayout.leftWidth}px 0 minmax(0, 1fr) 0 ${workspaceLayout.rightWidth}px` }}>
+      <div className="workbench" style={{ gridTemplateColumns: `52px ${renderedWorkspaceLayout.leftWidth}px 0 minmax(0, 1fr) 0 ${renderedWorkspaceLayout.rightWidth}px` }}>
 
         {/* ════════════ LEFT TAB RAIL ════════════ */}
         <LeftTabRail activeLeftTab={activeLeftTab} onTabChange={setActiveLeftTab} language={language} />
@@ -1146,9 +1248,6 @@ function App() {
           device={{
             elfPath,
             onElfPathChange: setElfPath,
-            deviceProfile,
-            deviceProfiles: DEVICE_PROFILES,
-            onDeviceProfileSelect: handleDeviceProfileSelect,
             ocdStatus,
             gdbStatus,
             isDeviceConnected,
@@ -1156,16 +1255,8 @@ function App() {
             connectStep,
             connectError,
             disconnectLoading,
-            ocdMode,
             ocdCfgFile,
             onOcdCfgFileChange: setOcdCfgFile,
-            interfaceCfg,
-            targetCfg,
-            adapterSpeed,
-            onInterfaceCfgChange: setInterfaceCfg,
-            onTargetCfgChange: setTargetCfg,
-            onAdapterSpeedChange: setAdapterSpeed,
-            openOcdCfgFiles,
             ocdLoading,
             ocdError,
             gdbLoading,
@@ -1309,7 +1400,7 @@ function App() {
         <div className="workspace-resizer vertical" onPointerDown={handleWsResizerDown("left")} />
 
         {/* ═══════════════════ CENTER STAGE ═══════════════════ */}
-        <main className="center-stage" style={{ gridTemplateRows: `minmax(0, 1fr) 0 ${showLogs ? Math.max(120, workspaceLayout.consoleHeight) : 38}px` }}>
+        <main className="center-stage" style={{ gridTemplateRows: `minmax(0, 1fr) 0 ${showLogs ? Math.max(120, renderedWorkspaceLayout.consoleHeight) : 38}px` }}>
 
           {dashboardMode === "dashboard" ? (<>
             <DashboardCanvasPanel
@@ -1655,7 +1746,6 @@ function App() {
         settingsOpen={settingsOpen}
         settingsTab={settingsTab}
         appTheme={appTheme}
-        deviceProfile={deviceProfile}
         chartMaxPoints={chartMaxPoints}
         toolchainBinDir={toolchainBinDir}
         gdbExePath={gdbExePath}
@@ -1670,7 +1760,6 @@ function App() {
         setSettingsTab={setSettingsTab}
         setLanguage={setLanguage}
         setAppTheme={setAppTheme}
-        handleDeviceProfileSelect={handleDeviceProfileSelect}
         setChartMaxPoints={setChartMaxPoints}
         setToolchainBinDir={setToolchainBinDir}
         setGdbExePath={setGdbExePath}

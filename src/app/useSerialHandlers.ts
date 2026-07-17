@@ -23,7 +23,10 @@ export type BindingResult = { found: boolean; valueRaw: string | null; numericVa
 
 const MAX_TERMINAL_LINES = 12000;
 const MAX_TERMINAL_QUEUE_LINES = 5000;
-const SERIAL_UI_FLUSH_MS = 50;
+const SERIAL_UI_FLUSH_MS = 80;
+const SERIAL_UI_HIDDEN_FLUSH_MS = 250;
+const MAX_PENDING_TELEMETRY_SAMPLES = 4096;
+const TELEMETRY_BATCH_SIZE = 512;
 
 export function useSerialHandlers(deps: {
   serialPortName: string;
@@ -75,6 +78,7 @@ export function useSerialHandlers(deps: {
   const streamHzTimestampsRef = useRef<Record<string, number[]>>({});
   const serialAutoOpenedRef = useRef(false);
   const serialTerminalQueueRef = useRef<SerialTerminalLine[]>([]);
+  const serialTerminalDroppedRef = useRef(0);
   const serialRxBytesPendingRef = useRef(0);
   const streamDirtyRef = useRef(false);
   const serialUiFlushTimerRef = useRef<number | null>(null);
@@ -84,6 +88,8 @@ export function useSerialHandlers(deps: {
   const streamLatestRef = useRef<Record<string, StreamVariable>>({});
   const telemetryQueueRef = useRef<TelemetryRecordInput[]>([]);
   const telemetryFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const telemetryInFlightRef = useRef(false);
+  const disposedRef = useRef(false);
 
   async function refreshSerialPorts() {
     try { const ports = await listSerialPorts(); return ports; } catch (e) { setProfileMessage({ type: "error", text: String(e) }); return []; }
@@ -122,15 +128,8 @@ export function useSerialHandlers(deps: {
     serialTerminalQueueRef.current.push(line);
     if (serialTerminalQueueRef.current.length > MAX_TERMINAL_QUEUE_LINES) {
       const dropped = serialTerminalQueueRef.current.length - MAX_TERMINAL_QUEUE_LINES;
-      const summary = createTerminalLine(
-        "system",
-        `RX summary: ${dropped.toLocaleString()} lines folded before UI flush`,
-        "",
-        [],
-        `sl-${Date.now()}-folded`,
-        Date.now(),
-      );
-      serialTerminalQueueRef.current = [summary, ...serialTerminalQueueRef.current.slice(-MAX_TERMINAL_QUEUE_LINES)];
+      serialTerminalQueueRef.current.splice(0, dropped);
+      serialTerminalDroppedRef.current += dropped;
     }
     scheduleSerialUiFlush();
   }
@@ -138,7 +137,8 @@ export function useSerialHandlers(deps: {
     if (serialUiFlushTimerRef.current != null) return;
     const now = performance.now();
     const elapsed = now - lastSerialUiFlushRef.current;
-    const delay = Math.max(0, SERIAL_UI_FLUSH_MS - elapsed);
+    const flushInterval = document.visibilityState === "hidden" ? SERIAL_UI_HIDDEN_FLUSH_MS : SERIAL_UI_FLUSH_MS;
+    const delay = Math.max(0, flushInterval - elapsed);
     serialUiFlushTimerRef.current = window.setTimeout(() => {
       serialUiFlushTimerRef.current = null;
       flushSerialUi();
@@ -148,11 +148,23 @@ export function useSerialHandlers(deps: {
     lastSerialUiFlushRef.current = performance.now();
     const queuedLines = serialTerminalQueueRef.current;
     serialTerminalQueueRef.current = [];
+    const droppedLines = serialTerminalDroppedRef.current;
+    serialTerminalDroppedRef.current = 0;
     const pendingBytes = serialRxBytesPendingRef.current;
     serialRxBytesPendingRef.current = 0;
-    if (queuedLines.length > 0) {
-      totalReceivedRef.current += queuedLines.length;
+    if (queuedLines.length > 0 || droppedLines > 0) {
+      totalReceivedRef.current += queuedLines.length + droppedLines;
       setTotalReceivedLines(totalReceivedRef.current);
+      if (droppedLines > 0) {
+        queuedLines.unshift(createTerminalLine(
+          "system",
+          `RX summary: ${droppedLines.toLocaleString()} lines folded before UI flush`,
+          "",
+          [],
+          `sl-${Date.now()}-folded`,
+          Date.now(),
+        ));
+      }
       setSerialTerminalLines(prev => {
         const next = prev.concat(queuedLines);
         return next.length > MAX_TERMINAL_LINES ? next.slice(-MAX_TERMINAL_LINES) : next;
@@ -176,14 +188,20 @@ export function useSerialHandlers(deps: {
       clearTimeout(telemetryFlushTimerRef.current);
       telemetryFlushTimerRef.current = null;
     }
-    const batch = telemetryQueueRef.current.splice(0, 1024);
+    if (telemetryInFlightRef.current) return;
+    const batch = telemetryQueueRef.current.splice(0, TELEMETRY_BATCH_SIZE);
     if (batch.length === 0) return;
-    void recordTelemetrySamples(batch).catch(() => {});
-    if (telemetryQueueRef.current.length > 0) scheduleTelemetryFlush();
+    telemetryInFlightRef.current = true;
+    void recordTelemetrySamples(batch)
+      .catch(() => {})
+      .finally(() => {
+        telemetryInFlightRef.current = false;
+        if (!disposedRef.current && telemetryQueueRef.current.length > 0) scheduleTelemetryFlush();
+      });
   }
 
   function scheduleTelemetryFlush() {
-    if (telemetryQueueRef.current.length >= 512) {
+    if (telemetryQueueRef.current.length >= TELEMETRY_BATCH_SIZE && !telemetryInFlightRef.current) {
       flushTelemetryQueue();
       return;
     }
@@ -201,6 +219,12 @@ export function useSerialHandlers(deps: {
       raw: point.raw,
       timestampMs: point.t,
     });
+    if (telemetryQueueRef.current.length > MAX_PENDING_TELEMETRY_SAMPLES) {
+      telemetryQueueRef.current.splice(
+        0,
+        telemetryQueueRef.current.length - MAX_PENDING_TELEMETRY_SAMPLES,
+      );
+    }
     scheduleTelemetryFlush();
   }
 
@@ -216,6 +240,7 @@ export function useSerialHandlers(deps: {
   }
   function clearSerialTerminal() {
     serialTerminalQueueRef.current = [];
+    serialTerminalDroppedRef.current = 0;
     setSerialTerminalLines([]);
     totalReceivedRef.current = 0;
     setTotalReceivedLines(0);
@@ -306,6 +331,7 @@ export function useSerialHandlers(deps: {
     streamHistoryRef.current = {};
     serialDecodeBufferRef.current = [];
     serialLineBufferRef.current = "";
+    serialTerminalDroppedRef.current = 0;
     streamHzTimestampsRef.current = {};
     decoderMetricsRef.current = { ...DEFAULT_DECODER_METRICS };
     setStreamDataVersion(v => v + 1);
@@ -351,12 +377,16 @@ export function useSerialHandlers(deps: {
   }, []);
 
   useEffect(() => {
+    disposedRef.current = false;
     return () => {
+      disposedRef.current = true;
       if (serialUiFlushTimerRef.current != null) {
         clearTimeout(serialUiFlushTimerRef.current);
         serialUiFlushTimerRef.current = null;
       }
-      flushTelemetryQueue();
+      if (telemetryFlushTimerRef.current) clearTimeout(telemetryFlushTimerRef.current);
+      telemetryFlushTimerRef.current = null;
+      telemetryQueueRef.current = [];
     };
   }, []);
 

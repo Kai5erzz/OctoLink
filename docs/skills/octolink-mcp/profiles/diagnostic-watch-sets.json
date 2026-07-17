@@ -1,0 +1,110 @@
+{
+  "schemaVersion": 1,
+  "sets": {
+    "bmi088": {
+      "description": "BMI088 identity, initialization, SPI and chip-select evidence.",
+      "signals": [
+        {
+          "id": "accelerometer_id",
+          "label": "BMI088 accelerometer chip ID",
+          "patterns": ["bmi088_accel_chip_id", "accel_chip_id", "bmi088_acc_id", "acc_chip_id"]
+        },
+        {
+          "id": "gyroscope_id",
+          "label": "BMI088 gyroscope chip ID",
+          "patterns": ["bmi088_gyro_chip_id", "gyro_chip_id", "bmi088_gyro_id"]
+        },
+        {
+          "id": "initialization_state",
+          "label": "BMI088 initialization state",
+          "patterns": ["bmi088_init_state", "bmi088_init_status", "bmi088_initialized", "bmi088_error"]
+        },
+        {
+          "id": "spi_state",
+          "label": "BMI088 SPI state",
+          "patterns": ["bmi088_spi_state", "bmi088_spi_status", "bmi088_spi_error", "spi_error_count"]
+        },
+        {
+          "id": "chip_select_state",
+          "label": "BMI088 chip-select state",
+          "patterns": ["bmi088_accel_cs", "bmi088_gyro_cs", "bmi088_cs_state", "imu_cs"]
+        }
+      ]
+    },
+    "can": {
+      "description": "CAN controller state, bus errors and receive/transmit progress.",
+      "signals": [
+        {
+          "id": "controller_state",
+          "label": "CAN controller state",
+          "patterns": ["can_state", "can_status", "can_init_status", "can_initialized"]
+        },
+        {
+          "id": "bus_off_state",
+          "label": "CAN bus-off state",
+          "patterns": ["can_bus_off", "bus_off", "busoff"]
+        },
+        {
+          "id": "error_count",
+          "label": "CAN error count",
+          "patterns": ["can_error_count", "can_error_counter", "can_error", "can_err"]
+        },
+        {
+          "id": "receive_progress",
+          "label": "CAN receive progress",
+          "patterns": ["can_rx_count", "can_receive_count", "can_rx_counter", "can_rx"]
+        },
+        {
+          "id": "transmit_progress",
+          "label": "CAN transmit progress",
+          "patterns": ["can_tx_count", "can_transmit_count", "can_tx_counter", "can_tx"]
+        }
+      ]
+    },
+    "boot": {
+      "description": "Boot phase, reset reason and fault evidence.",
+      "signals": [
+        {
+          "id": "boot_phase",
+          "label": "Boot phase",
+          "patterns": ["boot_phase", "boot_state", "init_phase", "system_init_state"]
+        },
+        {
+          "id": "reset_reason",
+          "label": "Reset reason",
+          "patterns": ["reset_reason", "reset_cause", "rst_reason", "reset_source"]
+        },
+        {
+          "id": "fault_state",
+          "label": "Fault state",
+          "patterns": ["fault_state", "fault_status", "hardfault", "system_fault"]
+        }
+      ]
+    },
+    "rtos": {
+      "description": "RTOS scheduler, current task and tick evidence.",
+      "signals": [
+        {
+          "id": "scheduler_state",
+          "label": "RTOS scheduler state",
+          "patterns": ["xSchedulerRunning", "osKernelState", "scheduler_state"]
+        },
+        {
+          "id": "current_task",
+          "label": "Current RTOS task",
+          "patterns": ["pxCurrentTCB", "current_task", "currentThread"]
+        },
+        {
+          "id": "tick_count",
+          "label": "RTOS tick count",
+          "patterns": ["xTickCount", "os_tick", "tick_count"]
+        },
+        {
+          "id": "task_count",
+          "label": "RTOS task count",
+          "patterns": ["uxCurrentNumberOfTasks", "task_count", "thread_count"]
+        }
+      ]
+    }
+  }
+}

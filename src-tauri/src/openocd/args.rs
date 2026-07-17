@@ -2,8 +2,7 @@ use crate::types::OpenOcdConfig;
 
 pub fn openocd_port_error(port: u16) -> String {
     format!(
-        "Port {} is already occupied. Another OpenOCD process may be running. \
-         Run taskkill /F /IM openocd.exe or stop the existing process first.",
+        "Port {} is already occupied. Inspect debug_preflight for the owning PID/process and release the session from its owning client. OctoLink will not kill an untracked process automatically.",
         port
     )
 }

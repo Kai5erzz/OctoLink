@@ -44,8 +44,6 @@ pub fn start_mcp_server(app: AppHandle, port: Option<u16>) -> McpServerStatus {
         MCP_PORT.store(0, Ordering::Relaxed);
     });
 
-    // Give the listener a moment to bind before reporting status
-    std::thread::sleep(std::time::Duration::from_millis(50));
     get_mcp_status()
 }
 
@@ -55,8 +53,6 @@ pub fn start_mcp_server(app: AppHandle, port: Option<u16>) -> McpServerStatus {
 #[tauri::command]
 pub fn stop_mcp_server() -> McpServerStatus {
     MCP_RUNNING.store(false, Ordering::SeqCst);
-    // Small grace period so the listener thread can exit
-    std::thread::sleep(std::time::Duration::from_millis(60));
     get_mcp_status()
 }
 

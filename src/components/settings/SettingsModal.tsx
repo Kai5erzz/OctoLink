@@ -6,21 +6,10 @@ export type AppLanguage = "zh" | "en";
 export type AppTheme = "light" | "dark";
 export type SettingsTab = "general" | "toolchain" | "openocd" | "agent";
 
-export interface DeviceProfileEntry {
-  label: string;
-  ocdMode: "custom" | "split";
-  interfaceCfg?: string;
-  targetCfg?: string;
-  adapterSpeed?: string;
-  cfgFile?: string;
-}
-
 interface SettingsModalProps {
   settingsTab: SettingsTab;
   language: AppLanguage;
   appTheme: AppTheme;
-  deviceProfile: string;
-  deviceProfiles: Record<string, DeviceProfileEntry>;
   chartMaxPoints: number;
   toolchainBinDir: string;
   gdbExePath: string;
@@ -35,7 +24,6 @@ interface SettingsModalProps {
   onSettingsTabChange: (tab: SettingsTab) => void;
   onLanguageChange: (lang: AppLanguage) => void;
   onAppThemeChange: (theme: AppTheme) => void;
-  onDeviceProfileSelect: (profileKey: string) => void;
   onChartMaxPointsChange: (v: number) => void;
   onToolchainBinDirChange: (v: string) => void;
   onGdbExePathChange: (v: string) => void;
@@ -53,8 +41,6 @@ export function SettingsModal({
   settingsTab,
   language,
   appTheme,
-  deviceProfile,
-  deviceProfiles,
   chartMaxPoints,
   toolchainBinDir,
   gdbExePath,
@@ -69,7 +55,6 @@ export function SettingsModal({
   onSettingsTabChange,
   onLanguageChange,
   onAppThemeChange,
-  onDeviceProfileSelect,
   onChartMaxPointsChange,
   onToolchainBinDirChange,
   onGdbExePathChange,
@@ -142,12 +127,6 @@ export function SettingsModal({
                   <select value={appTheme} onChange={(e) => onAppThemeChange(e.target.value as AppTheme)}>
                     <option value="light">{t.themeLight}</option>
                     <option value="dark">{t.themeDark}</option>
-                  </select>
-                </div>
-                <h3>{t.deviceProfile}</h3>
-                <div className="settings-row">
-                  <select value={deviceProfile} onChange={(e) => onDeviceProfileSelect(e.target.value)}>
-                    {Object.entries(deviceProfiles).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
                   </select>
                 </div>
                 <h3>{language === "zh" ? "最大保留点数" : "Max Retained Points"}</h3>

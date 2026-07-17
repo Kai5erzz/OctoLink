@@ -96,7 +96,7 @@ export interface AgentSnapshot {
 export function buildAgentSnapshot(input: AgentSnapshotInput): AgentSnapshot {
   const {
     profileName, profilePath, profileDirty,
-    elfPath, deviceProfile, ocdCfgFile,
+    elfPath, ocdCfgFile,
     ocdStatus, gdbStatus,
     watchRunning, watchMode, watchInterval, watchVars,
     plotChannelConfig, chartVisibleIds,
@@ -133,7 +133,7 @@ export function buildAgentSnapshot(input: AgentSnapshotInput): AgentSnapshot {
     kind: "octolink.agentSnapshot",
     generatedAt: new Date().toISOString(),
     profile: { name: profileName, path: profilePath, dirty: profileDirty },
-    project: { elfPath, deviceProfile, openocdCfgFile: ocdCfgFile },
+    project: { elfPath, deviceProfile: "custom_cfg", openocdCfgFile: ocdCfgFile },
     target: {
       openocdRunning: ocdStatus.running,
       gdbRunning: gdbStatus.running,

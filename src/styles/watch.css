@@ -774,6 +774,8 @@
 
 .right-rail .watch-sidebar-panel {
   flex: none;
+  width: 100%;
+  min-width: 0;
   min-height: auto;
   max-height: 380px;
   border: 1px solid var(--border);
@@ -806,13 +808,16 @@
 }
 
 .right-rail .watch-bulk-actions {
-  display: flex;
-  justify-content: flex-end;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  justify-content: stretch;
   gap: 6px;
   margin-bottom: 10px;
 }
 
 .right-rail .watch-bulk-actions button {
+  width: 100%;
+  min-width: 0;
   height: 28px;
   padding: 0 10px;
   border: 1px solid var(--border);
@@ -821,6 +826,9 @@
   color: var(--text-soft);
   font-size: 11px;
   font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .right-rail .watch-sidebar-list {
@@ -831,6 +839,8 @@
   overflow-y: auto;
   min-height: 0;
   padding: 1px 4px 1px 1px;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
 }
 
 .watch-compact-item {
@@ -840,6 +850,9 @@
   padding: 10px 11px;
   cursor: pointer;
   transition: border-color 140ms ease, background 140ms ease;
+  min-width: 0;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 160px;
 }
 
 .watch-compact-item.active,
@@ -944,6 +957,8 @@
 }
 
 .watch-compact-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(52px, 1fr));
   gap: 6px;
   margin-top: 8px;
   padding-top: 8px;
@@ -951,10 +966,14 @@
 }
 
 .watch-compact-actions button {
-  flex: 1;
+  width: 100%;
+  min-width: 0;
   background: var(--surface-2);
   color: var(--text-soft);
   padding: 0 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .watch-compact-actions button:hover {
@@ -964,8 +983,7 @@
 
 .watch-compact-actions .watch-usage-badge {
   margin-left: 0;
-  min-width: 72px;
-  flex: none;
+  min-width: 0;
   background: var(--accent-bg);
   color: var(--accent);
 }
@@ -989,6 +1007,14 @@
 
 .right-rail .watch-group-actions {
   gap: 4px;
+  flex: none;
+}
+
+.right-rail .watch-group-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .right-rail .watch-group-action-button {
@@ -997,4 +1023,14 @@
   padding: 0 6px;
   border-radius: 6px;
   font-size: 10px;
+}
+
+@container right-rail (max-width: 340px) {
+  .right-rail .watch-sidebar-toolbar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .watch-compact-write {
+    grid-template-columns: minmax(0, 1fr) 64px;
+  }
 }
