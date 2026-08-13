@@ -1,8 +1,11 @@
 pub mod commands;
 pub mod debug_control;
+pub mod debug_flow;
 pub mod gdb;
 pub mod mcp;
+pub mod octolab;
 pub mod openocd;
+pub mod process;
 pub mod serial;
 pub mod session_control;
 pub mod state;
@@ -25,9 +28,12 @@ pub fn run() {
         .manage(state::init_gdb_state())
         .manage(state::init_offline_symbol_indexer_state())
         .manage(state::init_serial_port_state())
+        .manage(state::init_serial_experiment_state())
+        .manage(state::init_virtual_mcu_state())
         .manage(state::init_debug_inspector_state())
         .manage(state::init_telemetry_history_state())
         .manage(session_control::DebugSessionControlState::default())
+        .manage(debug_flow::DebugFlowState::default())
         .manage(commands::agent::AgentRequestRegistry::default())
         .on_window_event(|window, event| {
             if window.label() == "main" {
@@ -59,6 +65,10 @@ pub fn run() {
             commands::gdb::evaluate_expression,
             commands::gdb::write_gdb_variable,
             commands::pid::pid_write_transaction,
+            commands::octolab::octolab_engine_status,
+            commands::octolab::octolab_run_demo,
+            commands::octolab::octolab_run_serial_import,
+            commands::octolab::octolab_list_runs,
             commands::gdb::batch_evaluate_expressions,
             commands::gdb::continue_target,
             commands::gdb::interrupt_target,
@@ -95,6 +105,16 @@ pub fn run() {
             commands::serial::get_serial_status,
             commands::serial::write_serial,
             commands::serial::clear_serial_counters,
+            commands::serial_experiment::serial_experiment_arm,
+            commands::serial_experiment::serial_experiment_start,
+            commands::serial_experiment::serial_experiment_abort,
+            commands::serial_experiment::serial_experiment_finish,
+            commands::serial_experiment::serial_experiment_status,
+            commands::serial_experiment::serial_experiment_list,
+            commands::virtual_mcu::virtual_mcu_start,
+            commands::virtual_mcu::virtual_mcu_stop,
+            commands::virtual_mcu::virtual_mcu_status,
+            commands::virtual_mcu::virtual_mcu_generate_run_bundles,
             commands::telemetry::record_telemetry_samples,
             commands::telemetry::get_telemetry_history_snapshot,
             commands::session::set_active_workspace_config,

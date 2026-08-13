@@ -1,0 +1,389 @@
+/* OctoLink instrument desk — restrained vintage engineering language. */
+
+:root {
+  --vintage-ink: #302b24;
+  --vintage-rule: #c9bda8;
+  --vintage-paper: #f7f1e5;
+  --vintage-paper-raised: #fcf8ef;
+  --vintage-brass: #9b7144;
+  --vintage-grid: rgba(91, 72, 48, 0.055);
+  --shadow: 0 1px 0 rgba(255, 255, 255, 0.72), 0 2px 5px rgba(58, 43, 25, 0.045);
+  --shadow-lg: 0 12px 30px rgba(58, 43, 25, 0.13);
+}
+
+:root[data-theme="dark"] {
+  --vintage-ink: #e7ddca;
+  --vintage-rule: #50483b;
+  --vintage-paper: #211e19;
+  --vintage-paper-raised: #28231d;
+  --vintage-brass: #bb8c59;
+  --vintage-grid: rgba(220, 200, 164, 0.035);
+}
+
+body {
+  letter-spacing: 0.005em;
+  background-color: var(--bg);
+  background-image:
+    linear-gradient(var(--vintage-grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--vintage-grid) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+button,
+input[type="text"],
+input[type="number"],
+select,
+textarea {
+  border-radius: 3px;
+}
+
+button {
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 20%, transparent);
+}
+
+.app-shell {
+  background: transparent;
+}
+
+.topbar {
+  height: 52px;
+  gap: 16px;
+  padding-left: 15px;
+  border-bottom: 3px double var(--vintage-rule);
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--accent) 5%, transparent), transparent 24%),
+    var(--surface);
+}
+
+.brand {
+  gap: 9px;
+  min-width: 172px;
+}
+
+.brand-title {
+  font-family: "Spectral", Georgia, "Times New Roman", serif;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: 0.7px;
+}
+
+.topbar-drag-spacer { min-width: 8px; }
+
+.brand-subtitle {
+  font-size: 7.5px;
+  letter-spacing: 1.35px;
+}
+
+.octo-pet {
+  width: 25px;
+  height: 25px;
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--border));
+  border-radius: 50%;
+  background: var(--surface-2);
+}
+
+.app-title-icon { width: 17px; height: 17px; }
+
+.menu-bar {
+  gap: 0;
+  font-family: "IBM Plex Sans", system-ui, sans-serif;
+}
+
+.menu-button {
+  height: 29px;
+  padding: 0 9px;
+  border-radius: 2px;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+}
+
+.menu-button:hover,
+.menu-button.active {
+  border-bottom-color: var(--accent);
+  background: transparent;
+  color: var(--text);
+}
+
+.menu-dropdown {
+  top: calc(100% + 7px);
+  padding: 5px;
+  border-radius: 3px;
+  border: 1px solid var(--vintage-rule);
+  box-shadow: var(--shadow-lg);
+}
+
+.menu-dropdown-label {
+  padding: 7px 9px 4px;
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 8px;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+}
+
+.menu-dropdown-item {
+  height: 30px;
+  border-radius: 2px;
+  font-size: 11px;
+}
+
+.profile-name.workspace-title-chip {
+  border-radius: 2px;
+  border-color: var(--vintage-rule);
+  background: var(--surface-2);
+  box-shadow: none;
+}
+
+.workspace-title-prefix {
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 8px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.debug-status-chip {
+  height: 23px;
+  padding: 0 7px;
+  border-radius: 2px;
+  border-color: var(--vintage-rule);
+  background: transparent;
+  font-size: 9px;
+  letter-spacing: 0.025em;
+}
+
+.top-status { gap: 4px; }
+
+.debug-status-chip::before {
+  width: 5px;
+  height: 5px;
+  border-radius: 1px;
+}
+
+.window-control-button { border-radius: 1px; }
+
+.workbench {
+  grid-template-columns: 64px 316px 0 minmax(0, 1fr) 0 380px;
+  background: transparent;
+}
+
+.left-tab-rail {
+  padding: 8px 5px;
+  gap: 3px;
+  border-right: 3px double var(--vintage-rule);
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--accent) 4%, transparent), transparent 36%),
+    var(--surface);
+}
+
+.left-tab-button {
+  width: 52px;
+  height: 50px;
+  padding: 4px 2px 3px;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--muted);
+  box-shadow: none;
+}
+
+.left-tab-button:hover {
+  border-color: var(--border);
+  background: var(--surface-2);
+}
+
+.left-tab-button.active {
+  border-color: var(--vintage-rule);
+  background: var(--surface-2);
+  color: var(--accent);
+}
+
+.left-tab-button.active::before {
+  top: 6px;
+  bottom: 6px;
+  left: -6px;
+  width: 3px;
+  border-radius: 0;
+}
+
+.left-tab-icon {
+  height: 24px;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 18px;
+  line-height: 24px;
+}
+
+.left-tab-label {
+  max-width: 48px;
+  overflow: hidden;
+  font-size: 8px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  line-height: 12px;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.active-side-panel {
+  border-right: 1px solid var(--vintage-rule);
+  background: var(--surface);
+  animation: none;
+}
+
+.side-panel-header {
+  position: relative;
+  padding: 15px 16px 13px;
+  border-bottom: 3px double var(--vintage-rule);
+  background: color-mix(in srgb, var(--surface-2) 72%, transparent);
+}
+
+.side-panel-header::after {
+  content: "OCTOLINK / INSTRUMENT DESK";
+  position: absolute;
+  right: 16px;
+  bottom: 5px;
+  color: var(--muted);
+  font: 500 6.5px/1 "IBM Plex Mono", ui-monospace, monospace;
+  letter-spacing: 0.12em;
+}
+
+.side-panel-title {
+  font-family: "Spectral", Georgia, "Times New Roman", serif;
+  font-size: 18px;
+  letter-spacing: 0.025em;
+}
+
+.side-panel-subtitle {
+  margin-top: 2px;
+  padding-bottom: 7px;
+  font-size: 8.5px;
+  letter-spacing: 0.05em;
+}
+
+.side-panel-body {
+  padding: 13px 13px 22px;
+  background-image: linear-gradient(90deg, transparent 0, transparent calc(100% - 1px), color-mix(in srgb, var(--border) 45%, transparent) calc(100% - 1px));
+}
+
+.panel,
+.side-card-primary,
+.side-collapse,
+.right-dock-section,
+.dashboard-widget {
+  border-color: var(--vintage-rule);
+  border-radius: 3px;
+  box-shadow: none;
+}
+
+.panel-header,
+.right-section-header,
+.dashboard-widget-header {
+  border-bottom-color: var(--vintage-rule);
+}
+
+.side-panel-body .panel,
+.side-card-primary {
+  padding: 11px 12px;
+  background: var(--surface-2);
+}
+
+.side-section-rule span,
+.side-card-title-row,
+.panel-title {
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+}
+
+.side-mini-stat,
+.side-collapse,
+.side-command-preview,
+.side-button-group button,
+.side-inline-button,
+.side-panel-body .browse-button {
+  border-radius: 2px;
+}
+
+.center-stage {
+  position: relative;
+  background:
+    linear-gradient(var(--vintage-grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--vintage-grid) 1px, transparent 1px),
+    var(--bg);
+  background-size: 24px 24px;
+}
+
+.center-stage::before {
+  content: "";
+  position: absolute;
+  z-index: 0;
+  inset: 7px;
+  border: 1px solid color-mix(in srgb, var(--vintage-rule) 70%, transparent);
+  pointer-events: none;
+}
+
+.center-stage > * { position: relative; z-index: 1; }
+
+.right-rail {
+  gap: 7px;
+  padding: 8px;
+  border-left: 3px double var(--vintage-rule);
+  background: var(--surface);
+}
+
+.right-dock-section {
+  padding: 11px;
+  background: var(--surface-2);
+}
+
+.right-section-header h3,
+.dashboard-canvas-header h2,
+.plot-title,
+.panel-header h2 {
+  font-family: "Spectral", Georgia, "Times New Roman", serif;
+  letter-spacing: 0.02em;
+}
+
+.dashboard-canvas-header {
+  min-height: 43px;
+  border-bottom: 3px double var(--vintage-rule);
+  background: var(--surface);
+}
+
+.dashboard-canvas-grid {
+  gap: 8px;
+  padding: 11px;
+  background-size: 24px 24px;
+}
+
+.dashboard-widget { background: var(--surface-2); animation: none; }
+.dashboard-widget.selected { box-shadow: inset 3px 0 0 var(--accent); }
+.dashboard-widget-header { height: 28px; background: var(--surface); }
+.dashboard-widget-type-badge { border-radius: 2px; }
+
+.console-panel,
+.console-tabs,
+.watch-quickbar {
+  border-color: var(--vintage-rule);
+}
+
+.toast-card,
+.modal-card,
+.rename-workspace-modal {
+  border-radius: 4px;
+  border-color: var(--vintage-rule);
+}
+
+@media (max-width: 1180px) {
+  .brand { min-width: auto; }
+  .brand-subtitle { display: none; }
+  .debug-status-chip { padding: 0 5px; font-size: 8px; }
+  .top-status { gap: 3px; }
+}
+
+@media (max-width: 1366px) {
+  .workspace-title-prefix,
+  .workspace-title-chip .profile-edit-icon { display: none; }
+  .profile-name.workspace-title-chip { max-width: 190px; padding-inline: 8px; }
+  .debug-status-chip { max-width: 108px; overflow: hidden; text-overflow: ellipsis; }
+}

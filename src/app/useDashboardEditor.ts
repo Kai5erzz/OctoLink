@@ -119,7 +119,21 @@ export function useDashboardEditor(deps: {
   function closeContextMenu() { setDashboardContextMenu(null); }
   function onDashboardWidgetContext(e: React.MouseEvent, widgetId: string) { openContextMenu(e, "widget", widgetId); }
   function onCanvasContext(e: React.MouseEvent) { openContextMenu(e, "canvas"); }
-  useEffect(() => { const h = () => closeContextMenu(); window.addEventListener("scroll", h, true); window.addEventListener("keydown", (ev) => { if (ev.key === "Escape") { closeContextMenu(); if (!dashboardContextMenu) clearWidgetSelection(); } }); return () => { window.removeEventListener("scroll", h, true); }; }, [dashboardContextMenu]);
+  useEffect(() => {
+    const onScroll = () => closeContextMenu();
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        closeContextMenu();
+        if (!dashboardContextMenu) clearWidgetSelection();
+      }
+    };
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [dashboardContextMenu]);
 
   // ── Arrange helpers ──────────────────────────────────────────────
   function alignSelected(mode: string) {

@@ -14,7 +14,8 @@ use crate::gdb::eval::evaluate_expression_inner;
 use crate::gdb::mi::{send_gdb_mi_command_no_wait, send_gdb_mi_command_wait};
 use crate::gdb::process::get_gdb_status_from_state;
 use crate::gdb::target::{
-    continue_target_inner, interrupt_target_inner, verify_target_halted, wait_for_new_stopped,
+    continue_target_inner, interrupt_target_inner, reset_halt_target_inner, reset_run_target_inner,
+    target_state_has_async_confirmation, wait_for_new_running, wait_for_new_stopped,
 };
 use crate::serial::port::make_serial_status;
 use crate::session_control::DebugSessionControlState;
@@ -35,13 +36,18 @@ use super::protocol::{McpClientContext, Tool, ToolResult};
 
 // GDB/MI command safety
 
-/// Commands that must never be sent through gdb_send_mi_command.
-const BLOCKED_MI_COMMANDS: &[&str] = &[
-    "-gdb-exit",
-    "-exec-run",
-    "-exec-start",
-    "-exec-arguments",
-    "-gdb-set",
+/// Raw MI is intentionally a narrow read-only escape hatch. Dedicated MCP
+/// tools own every operation that can change the target or debugger state.
+const ALLOWED_READ_ONLY_MI_COMMANDS: &[&str] = &[
+    "-break-list",
+    "-data-read-memory-bytes",
+    "-gdb-version",
+    "-stack-info-frame",
+    "-stack-list-frames",
+    "-stack-list-locals",
+    "-stack-list-variables",
+    "-thread-info",
+    "-thread-list-ids",
 ];
 
 fn is_mi_command_safe(command: &str) -> Result<(), String> {
@@ -49,16 +55,18 @@ fn is_mi_command_safe(command: &str) -> Result<(), String> {
     if trimmed.is_empty() {
         return Err("Command is empty".to_string());
     }
-    let lower = trimmed.to_lowercase();
-    for blocked in BLOCKED_MI_COMMANDS {
-        if lower.starts_with(&blocked.to_lowercase()) {
-            return Err(format!(
-                "Command '{}' is blocked for safety. Use dedicated tools for target control.",
-                blocked
-            ));
-        }
+    if command.contains(['\n', '\r', '\0']) {
+        return Err("Raw GDB/MI commands must contain exactly one line.".to_string());
     }
-    Ok(())
+    let lower = trimmed.to_lowercase();
+    if ALLOWED_READ_ONLY_MI_COMMANDS
+        .iter()
+        .any(|allowed| lower == *allowed || lower.starts_with(&format!("{allowed} ")))
+    {
+        Ok(())
+    } else {
+        Err("Raw GDB/MI accepts only the documented read-only allowlist. Use a dedicated MCP tool for target control, writes, console commands, or debugger configuration.".to_string())
+    }
 }
 
 // Helpers
@@ -103,6 +111,16 @@ fn require_confirm(args: &Value, tool_name: &str) -> Result<(), ToolResult> {
 
 fn required_debug_authorization(name: &str, args: &Value) -> Option<&'static str> {
     match name {
+        "debug_flow_start" => Some(
+            if args
+                .get("flow")
+                .is_some_and(crate::debug_flow::flow_requires_halt)
+            {
+                "allow_halt"
+            } else {
+                "observe_only"
+            },
+        ),
         "firmware_flash" => Some("allow_flash"),
         "target_reset_halt"
         | "target_reset_run"
@@ -135,6 +153,16 @@ fn required_debug_authorization(name: &str, args: &Value) -> Option<&'static str
         }
         _ => None,
     }
+}
+
+fn uses_gdb_state_channel(name: &str) -> bool {
+    name.starts_with("gdb_")
+        || name.starts_with("target_")
+        || name.starts_with("debug_")
+        || name.starts_with("read_memory_")
+        || name.starts_with("write_gdb_")
+        || name.starts_with("tuning_")
+        || name == "telemetry_configure_watch_set"
 }
 
 fn ensure_single_line(value: &str, label: &str) -> Result<(), ToolResult> {
@@ -1131,6 +1159,28 @@ fn tuning_trend_tags(metrics: &Value) -> Vec<String> {
     tags
 }
 
+fn telemetry_window_has_numeric_samples(samples: &[TelemetrySample]) -> bool {
+    samples
+        .iter()
+        .any(|sample| sample.value.is_some_and(f64::is_finite))
+}
+
+fn is_expected_confirmation_rejection(event: &crate::state::InspectorTimelineEntry) -> bool {
+    if event.success {
+        return false;
+    }
+    let text = format!(
+        "{} {}",
+        event.summary,
+        event.detail.as_deref().unwrap_or_default()
+    )
+    .to_ascii_lowercase();
+    text.contains("requires \"confirm\": true")
+        || text.contains("requires confirm:true")
+        || text.contains("requires confirm: true")
+        || text.contains("confirm must be true")
+}
+
 fn tuning_improvement(before: &Value, after: &Value) -> Option<bool> {
     if !before
         .get("usable")
@@ -1211,6 +1261,8 @@ pub fn mcp_permission_policy_value() -> Value {
         "firmware_image_identity",
         "debug_job_get",
         "debug_job_list",
+        "debug_flow_validate",
+        "debug_flow_get",
         "telemetry_watch_set_status",
         "telemetry_capture_export",
         "get_backend_status",
@@ -1252,6 +1304,7 @@ pub fn mcp_permission_policy_value() -> Value {
         "telemetry_configure_watch_set",
     ];
     let may_halt = [
+        "debug_flow_start",
         "target_continue",
         "target_step",
         "target_next",
@@ -1277,6 +1330,7 @@ pub fn mcp_permission_policy_value() -> Value {
         "debug_recover_stack",
     ];
     let lease_control = ["debug_session_takeover", "release_debug_lease"];
+    let flow_control = ["debug_flow_cancel"];
     let flash = ["firmware_flash"];
     let serial_tx = [
         "serial_open",
@@ -1292,6 +1346,7 @@ pub fn mcp_permission_policy_value() -> Value {
         ("write_variable", true, write_variable.as_slice()),
         ("reset_target", true, reset_target.as_slice()),
         ("lease_control", true, lease_control.as_slice()),
+        ("flow_control", true, flow_control.as_slice()),
         ("flash", true, flash.as_slice()),
         ("serial_tx", true, serial_tx.as_slice()),
     ] {
@@ -1308,10 +1363,10 @@ pub fn mcp_permission_policy_value() -> Value {
     }
     json!({
         "mode": "confirm_required",
-        "levels": ["readonly", "may_halt", "write_variable", "reset_target", "lease_control", "flash", "serial_tx"],
+        "levels": ["readonly", "may_halt", "write_variable", "reset_target", "lease_control", "flow_control", "flash", "serial_tx"],
         "rules": [
             "readonly tools may run without confirm:true",
-            "MCP calls that alter SWD or target state also require a connection-bound debug lease",
+            "MCP calls that alter SWD or target state also require a connection-bound debug lease; cancelling an already-authorized flow only requires flow ownership",
             "gdb_read_expressions_safe requires allow_halt when haltIfRunning is true (the default)",
             "target motion, writes, reset, recovery, flash, and serial TX require confirm:true",
             "untracked OpenOCD/VS Code port owners are reported and never killed automatically"
@@ -1339,7 +1394,7 @@ pub fn mcp_session_health_value(app: &AppHandle) -> Value {
         .timeline
         .iter()
         .rev()
-        .filter(|event| !event.success)
+        .filter(|event| !event.success && !is_expected_confirmation_rejection(event))
         .take(20)
         .collect();
     let timeout_count = recent_errors
@@ -1374,39 +1429,41 @@ pub fn mcp_session_health_value(app: &AppHandle) -> Value {
         .to_lowercase();
         (text.contains("interrupt") || text.contains("halt")) && text.contains("timeout")
     });
-    let gdb_likely_wedged_base = wedged_hint || recent_halt_failure;
+    let severe_openocd_error = openocd.last_error.as_deref().is_some_and(|error| {
+        let error = error.to_lowercase();
+        [
+            "context restore failed",
+            "aborting resume",
+            "target not halted",
+            "unable to halt",
+            "target failure",
+        ]
+        .iter()
+        .any(|needle| error.contains(needle))
+    });
+    let gdb_likely_wedged = wedged_hint || recent_halt_failure || severe_openocd_error;
 
-    // Probe before deriving health. A stale "running" state often produces
-    // follow-up timeout noise; if a cheap stopped-only GDB query answers, trust
-    // the refreshed stopped state over the old async state cache.
-    let state_probe = if gdb.running && gdb.connected_to_target && gdb.target_state == "running" {
-        Some(crate::gdb::target::probe_target_state_if_running(
-            &gdb_state,
-            Some(app),
-            "health_check",
-        ))
-    } else {
-        None
-    };
-    let gdb_response = if state_probe.as_ref().is_some_and(|p| p.state_changed) {
-        get_gdb_status_from_state(&gdb_state)
-    } else {
-        gdb
-    };
+    // Health is strictly observational. Target state comes only from the last
+    // GDB async execution record; this path must never issue a GDB command.
+    let gdb_response = gdb;
     let target_state_current = gdb_state
         .target_state
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    let state_probe_verified_halted = state_probe
-        .as_ref()
-        .map(|p| p.probe_success && p.state_after == "stopped")
-        .unwrap_or(false);
-    let gdb_likely_wedged = if state_probe_verified_halted {
-        false
-    } else {
-        gdb_likely_wedged_base
-    };
+    let target_state_source = gdb_state
+        .target_state_source
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let target_state_updated_at_ms = *gdb_state
+        .target_state_updated_at_ms
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let stopped_confirmed =
+        target_state_has_async_confirmation(&gdb_state, "stopped", "gdb_async_stopped");
+    let running_confirmed =
+        target_state_has_async_confirmation(&gdb_state, "running", "gdb_async_running");
 
     let health = if !openocd.running || !openocd.gdb_server_ready {
         "needs_openocd"
@@ -1414,18 +1471,20 @@ pub fn mcp_session_health_value(app: &AppHandle) -> Value {
         "needs_gdb"
     } else if gdb_likely_wedged {
         "wedged"
-    } else if target_state_current == "running" {
+    } else if running_confirmed {
         "target_running_limited"
-    } else if timeout_count > 0 {
+    } else if !stopped_confirmed || timeout_count > 0 {
         "degraded"
     } else {
         "ready"
     };
 
-    let can_read_variables =
-        gdb_response.running && gdb_response.connected_to_target && !gdb_likely_wedged;
+    let can_read_variables = gdb_response.running
+        && gdb_response.connected_to_target
+        && !gdb_likely_wedged
+        && stopped_confirmed;
     let can_write_variables = can_read_variables;
-    let safe_sync_gdb = can_read_variables && target_state_current != "running";
+    let safe_sync_gdb = can_read_variables;
     let safe_telemetry_only =
         target_state_current == "running" && recent_telemetry_series_count > 0;
     let gdb_running = gdb_response.running;
@@ -1466,7 +1525,7 @@ pub fn mcp_session_health_value(app: &AppHandle) -> Value {
         }
         _ => json!({}),
     };
-    let mut result = json!({
+    let result = json!({
         "generatedAtMs": generated_at_ms,
         "health": health,
         "mcp": mcp,
@@ -1474,6 +1533,10 @@ pub fn mcp_session_health_value(app: &AppHandle) -> Value {
         "openocd": openocd,
         "serial": serial,
         "targetState": target_state_current,
+        "targetStateSource": target_state_source,
+        "targetStateUpdatedAtMs": target_state_updated_at_ms,
+        "targetStateConfirmed": stopped_confirmed || running_confirmed,
+        "targetStateObservation": "cached_from_last_gdb_async_event",
         "gdbRunning": gdb_running,
         "openocdRunning": openocd_running,
         "mcpRunning": mcp_running,
@@ -1483,6 +1546,7 @@ pub fn mcp_session_health_value(app: &AppHandle) -> Value {
         "safeTelemetryOnly": safe_telemetry_only,
         "recentTelemetrySeriesCount": recent_telemetry_series_count,
         "gdbLikelyWedged": gdb_likely_wedged,
+        "severeOpenOcdError": severe_openocd_error,
         "suggestedWorkflow": suggested_workflow,
         "suggestRecovery": health == "wedged" || health == "needs_gdb",
         "recentGdbTimeouts": timeout_count,
@@ -1506,11 +1570,6 @@ pub fn mcp_session_health_value(app: &AppHandle) -> Value {
             "detail": event.detail,
         })).collect::<Vec<_>>(),
     });
-
-    // Attach state probe result if available
-    if let Some(probe) = state_probe {
-        result["stateProbe"] = serde_json::to_value(&probe).unwrap_or(json!(null));
-    }
 
     result
 }
@@ -1902,9 +1961,7 @@ fn start_target_motion(
 
     match send_gdb_mi_command_no_wait(mi_command, state, Some(app), false) {
         Ok(()) => {
-            if let Ok(mut ts) = state.target_state.lock() {
-                *ts = "running".to_string();
-            }
+            let running_receipt = wait_for_new_running(state, running_seq_before, 1_500);
             let state_after = state
                 .target_state
                 .lock()
@@ -1918,12 +1975,14 @@ fn start_target_motion(
                 .target_stopped_seq
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
+            let confirmed = running_receipt.is_ok();
             Ok(json!({
                 "command": mi_command,
                 "action": action_name,
                 "sent": true,
-                "success": true,
+                "success": confirmed,
                 "commandAccepted": true,
+                "asyncRunningObserved": confirmed,
                 "asyncStopExpected": true,
                 "target_state_before": state_before,
                 "target_state_after": state_after,
@@ -1931,7 +1990,12 @@ fn start_target_motion(
                 "running_seq_after": running_seq_after,
                 "stopped_seq_before": stopped_seq_before,
                 "stopped_seq_after": stopped_seq_after,
-                "message": format!("{} command sent; wait for the next stop event, then call debug_get_session_state.", action_name)
+                "message": if confirmed {
+                    format!("{} confirmed running; wait for the next stop event, then call debug_get_session_state.", action_name)
+                } else {
+                    format!("{} command was sent, but no fresh *running event confirmed motion.", action_name)
+                },
+                "error": running_receipt.err(),
             }))
         }
         Err(e) => {
@@ -2090,6 +2154,54 @@ pub fn tool_definitions() -> Vec<Tool> {
             }),
         },
         Tool {
+            name: "debug_flow_validate".to_string(),
+            description: "Compile and validate an Agent-authored declarative debug flow without touching the MCU. Returns required authorization, bounded worst-case reads, and validation errors. Use before debug_flow_start."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "flow": { "type": "object", "description": "An octolink.debug-flow/v1 document." }
+                },
+                "required": ["flow"]
+            }),
+        },
+        Tool {
+            name: "debug_flow_start".to_string(),
+            description: "Start a validated debug flow as one deterministic local job. The local runner schedules reads and conditions without waiting for Agent responses. The complete flow is authorized up front, bounded by duration/read/audit limits, and requires an observe_only or allow_halt connection lease plus confirm:true."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "flow": { "type": "object", "description": "An octolink.debug-flow/v1 document. Supported actions: read, waitUntil, halt, continue, delay, log." },
+                    "confirm": { "type": "boolean", "description": "Must be true. Confirms execution of the complete bounded flow." }
+                },
+                "required": ["flow", "confirm"]
+            }),
+        },
+        Tool {
+            name: "debug_flow_get".to_string(),
+            description: "Get status and the bounded structured audit log for a debug flow job. Read-only; use debug_job_get for the generic job summary."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": { "jobId": { "type": "string" } },
+                "required": ["jobId"]
+            }),
+        },
+        Tool {
+            name: "debug_flow_cancel".to_string(),
+            description: "Request cancellation of a running debug flow owned by this MCP connection. Cancellation is cooperative and checked during waits and between GDB operations. Requires confirm:true; it does not grant any new target capability."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "jobId": { "type": "string" },
+                    "confirm": { "type": "boolean", "description": "Must be true." }
+                },
+                "required": ["jobId", "confirm"]
+            }),
+        },
+        Tool {
             name: "telemetry_configure_watch_set".to_string(),
             description: "Resolve a named diagnostic set (bmi088, can, boot, rtos) against real DWARF variables, report coverage/missing evidence, and ask the UI to add the matched watches. Requires an allow_halt lease because the UI may start GDB watch polling; no confirm flag is required."
                 .to_string(),
@@ -2104,7 +2216,7 @@ pub fn tool_definitions() -> Vec<Tool> {
         },
         Tool {
             name: "telemetry_watch_set_status".to_string(),
-            description: "Return the main UI receipt for a diagnostic watch-set request so an Agent can distinguish dispatched, applied, rejected, connected and polling states."
+            description: "Return the main UI receipt plus backend sample evidence for a diagnostic watch-set request. UI connected/polling fields only describe configuration; dataReady is true only after OctoLink has cached a real numeric sample for an applied expression."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
@@ -2408,14 +2520,14 @@ pub fn tool_definitions() -> Vec<Tool> {
         },
         Tool {
             name: "gdb_send_mi_command".to_string(),
-            description: "Send a raw GDB/MI command and wait for the response. For advanced debugging. Dangerous commands (-gdb-exit, -exec-run, etc.) are blocked."
+            description: "Send one strictly read-only GDB/MI query and wait for the response. Only a small allowlist of data, stack, thread, breakpoint-list, and version queries is accepted; use dedicated tools for every state-changing operation."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "command": {
                         "type": "string",
-                        "description": "GDB/MI command to send, e.g. '-data-evaluate-expression \"uwTick\"', '-interpreter-exec console \"info registers\"'"
+                        "description": "One allowlisted read-only GDB/MI command, e.g. '-thread-info', '-stack-info-frame', '-break-list', or '-data-read-memory-bytes 0x20000000 16'. Expression evaluation and interpreter console commands are rejected; use dedicated tools instead."
                     },
                     "timeoutMs": {
                         "type": "integer",
@@ -2760,7 +2872,7 @@ pub fn tool_definitions() -> Vec<Tool> {
         // Debug Inspector high-level tools
         Tool {
             name: "debug_get_session_state".to_string(),
-            description: "Returns a snapshot of the Debug Inspector session: target running/stopped status, breakpoint list, recent watched variables, timeline summary, and current source location. Recommended as the first call to understand the current debug context. Read-only, no confirm required."
+            description: "Returns a cache-only snapshot of the Debug Inspector session: last async target state and provenance, breakpoint list, recent watched variables, timeline summary, and current source location. It never sends a GDB command. Recommended as the first call to understand the current debug context. Read-only, no confirm required."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
@@ -2909,7 +3021,7 @@ pub fn tool_definitions() -> Vec<Tool> {
         },
         Tool {
             name: "debug_diagnose_session".to_string(),
-            description: "Returns an agent-oriented diagnostic bundle: target summary, recommendations, recent errors, recent timeline, breakpoint hit summary, and variable-change summary. Read-only, no confirm required."
+            description: "Returns a cache-only agent diagnostic bundle: last async target state and provenance, recommendations, recent errors, recent timeline, breakpoint hits, and variable changes. It never sends a GDB command. Read-only, no confirm required."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
@@ -2928,7 +3040,7 @@ pub fn tool_definitions() -> Vec<Tool> {
         },
         Tool {
             name: "get_mcp_session_health".to_string(),
-            description: "Returns a compact Agent readiness summary before tool calls: GDB/OpenOCD/MCP status, target state, recent timeout/error count, safe read/write flags, gdbLikelyWedged, safeTelemetryOnly, suggestedWorkflow, nextTool, and nextArgs. Use it to decide whether to use telemetry_first, gdb_stopped_read, or recovery. Read-only, no confirm required."
+            description: "Returns a strictly observational Agent readiness summary before tool calls: GDB/OpenOCD/MCP status, last async target state and provenance, severe OpenOCD errors, safe read/write flags, and recommended next action. It never sends a GDB command. Read-only, no confirm required."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
@@ -3197,7 +3309,7 @@ pub fn tool_definitions() -> Vec<Tool> {
         },
         Tool {
             name: "tuning_compare_before_after".to_string(),
-            description: "Compares two telemetry windows or captures by raw key or semantic key and reports whether tuning improved mean, peak, steady-state error, and oscillation. Returns naturalSummary, trendTags, improved, and recommendedNextAction. Read-only, no confirm required."
+            description: "Compares two telemetry windows or captures by raw key or semantic key. Both windows must contain real numeric samples; otherwise it returns success=false, telemetryUsable=false, improved=null, and insufficient_data without gain or stability advice. Read-only, no confirm required."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
@@ -3325,6 +3437,24 @@ pub fn call_tool(
                     job.id, job.kind, job.status, job.stage
                 ));
             }
+        }
+    }
+
+    if uses_gdb_state_channel(name)
+        && !matches!(
+            name,
+            "debug_session_takeover"
+                | "debug_flow_get"
+                | "debug_flow_cancel"
+                | "debug_job_get"
+                | "debug_job_list"
+        )
+    {
+        if let Some(job) = app.state::<DebugSessionControlState>().active_job() {
+            return ToolResult::error(format!(
+                "Debug job {} ({}) owns the GDB/target channel and is {} at stage '{}'. Poll the job or cancel it before issuing another GDB operation.",
+                job.id, job.kind, job.status, job.stage
+            ));
         }
     }
 
@@ -3468,6 +3598,74 @@ pub fn call_tool(
             let jobs = state.list_jobs(extract_opt_usize(args, "limit").unwrap_or(20));
             json_text(json!({ "count": jobs.len(), "jobs": jobs }))
         }
+        "debug_flow_validate" => {
+            let Some(flow) = args.get("flow") else {
+                return ToolResult::error("Missing or invalid 'flow'");
+            };
+            match crate::debug_flow::validate_flow_value(flow) {
+                Ok(compiled) => json_text(json!({
+                    "valid": true,
+                    "compiled": compiled,
+                    "nextTool": "debug_flow_start",
+                })),
+                Err(errors) => json_text(json!({ "valid": false, "errors": errors })),
+            }
+        }
+        "debug_flow_start" => {
+            if let Err(error) = require_confirm(args, name) {
+                return error;
+            }
+            let Some(flow) = args.get("flow") else {
+                return ToolResult::error("Missing or invalid 'flow'");
+            };
+            let compiled = match crate::debug_flow::validate_flow_value(flow) {
+                Ok(compiled) => compiled,
+                Err(errors) => {
+                    return json_text(
+                        json!({ "accepted": false, "valid": false, "errors": errors }),
+                    )
+                }
+            };
+            match crate::debug_flow::start_flow_job(app, context.connection_id.clone(), compiled) {
+                Ok(job) => json_text(json!({
+                    "accepted": true,
+                    "job": job,
+                    "nextTool": "debug_flow_get",
+                    "nextArgs": { "jobId": job.id },
+                })),
+                Err(error) => ToolResult::error(error),
+            }
+        }
+        "debug_flow_get" => {
+            let id = match extract_string_arg(args, "jobId") {
+                Ok(value) => value,
+                Err(error) => return error,
+            };
+            match app
+                .state::<crate::debug_flow::DebugFlowState>()
+                .snapshot(&id)
+            {
+                Some(run) => json_text(json!({ "run": run })),
+                None => ToolResult::error(format!("Debug flow run '{id}' was not found.")),
+            }
+        }
+        "debug_flow_cancel" => {
+            if let Err(error) = require_confirm(args, name) {
+                return error;
+            }
+            let id = match extract_string_arg(args, "jobId") {
+                Ok(value) => value,
+                Err(error) => return error,
+            };
+            let flows = app.state::<crate::debug_flow::DebugFlowState>();
+            let jobs = app.state::<DebugSessionControlState>();
+            match flows.cancel(&id, &context.connection_id, &jobs) {
+                Ok(()) => json_text(
+                    json!({ "success": true, "jobId": id, "message": "Cancellation requested." }),
+                ),
+                Err(error) => ToolResult::error(error),
+            }
+        }
         "telemetry_configure_watch_set" => {
             let sets = match args.get("sets").and_then(Value::as_array) {
                 Some(values) if !values.is_empty() => values
@@ -3493,9 +3691,65 @@ pub fn call_tool(
             };
             let state = app.state::<DebugSessionControlState>();
             let receipt = state.watch_set_receipt(request_id.trim());
+            let telemetry = app.state::<TelemetryHistoryState>();
+            let applied_expressions = receipt
+                .as_ref()
+                .map(|receipt| {
+                    receipt
+                        .added
+                        .iter()
+                        .chain(receipt.already_subscribed.iter())
+                        .collect::<std::collections::HashSet<_>>()
+                })
+                .unwrap_or_default();
+            let applied = receipt.as_ref().is_some_and(|receipt| {
+                receipt.rejected.is_empty() && !applied_expressions.is_empty()
+            });
+            let applied_at_ms = receipt.as_ref().map(|receipt| receipt.timestamp_ms);
+            let matching_samples = if applied_expressions.is_empty() {
+                Vec::new()
+            } else {
+                telemetry
+                    .get_history(Some("gdb"), None, applied_at_ms, 5000)
+                    .into_iter()
+                    .flat_map(|series| series.samples)
+                    .filter(|sample| applied_expressions.contains(&sample.key))
+                    .collect::<Vec<_>>()
+            };
+            let numeric_samples = matching_samples
+                .iter()
+                .filter(|sample| sample.value.is_some_and(f64::is_finite))
+                .collect::<Vec<_>>();
+            let data_ready = applied && !numeric_samples.is_empty();
+            let first_sample_at_ms = numeric_samples
+                .iter()
+                .map(|sample| sample.timestamp_ms)
+                .min();
+            let last_sample_at_ms = numeric_samples
+                .iter()
+                .map(|sample| sample.timestamp_ms)
+                .max();
             json_text(json!({
                 "requestId": request_id,
                 "acknowledged": receipt.is_some(),
+                "applied": applied,
+                "pollingConfigured": receipt.as_ref().is_some_and(|receipt| receipt.polling),
+                "streaming": data_ready,
+                "dataReady": data_ready,
+                "sampleCount": numeric_samples.len(),
+                "firstSampleAtMs": first_sample_at_ms,
+                "lastSampleAtMs": last_sample_at_ms,
+                "evidenceSufficient": data_ready,
+                "evidenceStatus": if data_ready { "samples_received" } else { "insufficient_data" },
+                "next": if receipt.is_none() {
+                    "The main UI has not acknowledged this watch-set request. Poll this tool again."
+                } else if !applied {
+                    "The watch set was not fully applied. Inspect the receipt rejection details before collecting data."
+                } else if !data_ready {
+                    "The watch set is applied, but OctoLink has not cached a numeric sample for it yet. Keep the target/data source active and poll again; do not draw a hardware conclusion from polling=true."
+                } else {
+                    "Real backend samples are available for this applied watch set."
+                },
                 "receipt": receipt,
             }))
         }
@@ -3626,16 +3880,20 @@ pub fn call_tool(
                 .map(|g| g.clone())
                 .unwrap_or_else(|_| "unknown".to_string());
             let mut halted_by_tool = false;
-            if state_before == "running" {
+            if !target_state_has_async_confirmation(&state, "stopped", "gdb_async_stopped") {
                 match interrupt_target_inner(app, &state, false) {
-                    Ok(()) => halted_by_tool = true,
+                    Ok(()) => halted_by_tool = state_before == "running",
                     Err(e) => {
                         let target_state = state
                             .target_state
                             .lock()
                             .map(|g| g.clone())
                             .unwrap_or_else(|_| "unknown".to_string());
-                        if target_state != "stopped" {
+                        if !target_state_has_async_confirmation(
+                            &state,
+                            "stopped",
+                            "gdb_async_stopped",
+                        ) {
                             return json_text(json!({
                                 "success": false,
                                 "verified": false,
@@ -4541,74 +4799,58 @@ pub fn call_tool(
                 Ok(g) => g.clone(),
                 Err(_) => "unknown".to_string(),
             };
+            let stopped_confirmed =
+                target_state_has_async_confirmation(&state, "stopped", "gdb_async_stopped");
             let mut warnings: Vec<String> = Vec::new();
             let mut halted_by_us = false;
-            // If running and haltIfRunning, try to halt
-            if target_state_before == "running" && halt_if_running {
+            // A cached "stopped" string is insufficient: only a GDB async stop
+            // receipt authorizes stopped-only reads.
+            if !stopped_confirmed && halt_if_running {
                 match interrupt_target_inner(app, &state, false) {
                     Ok(()) => {
-                        halted_by_us = true;
+                        halted_by_us = target_state_before == "running";
                     }
                     Err(e) => {
                         let halt_err = format!("Failed to halt running target: {}", e);
                         if !allow_read_while_running {
-                            // Last resort: probe GDB to check if target is actually halted
-                            // despite the missing *stopped event (known OpenOCD/GDB desync).
-                            match verify_target_halted(&state, Some(app), false) {
-                                Ok(true) => {
-                                    // Target is actually halted; proceed with reads
-                                    warnings.push(halt_err.clone());
-                                    warnings.push(
-                                        "verify_target_halted probe succeeded: target is halted despite missing *stopped event."
-                                            .to_string(),
-                                    );
-                                }
-                                _ => {
-                                    // Early return: halt failed and caller opted out of reading while running
-                                    warnings.push(halt_err);
-                                    let target_state_after = match state.target_state.lock() {
-                                        Ok(g) => g.clone(),
-                                        Err(_) => "unknown".to_string(),
-                                    };
-                                    let next_args = json!({
-                                        "query": "yaw",
-                                        "source": "stream",
-                                        "timeWindowMs": 10000
-                                    });
-                                    warnings.push(
-                                        "Do not retry synchronous GDB reads after halt failure. Use telemetry history, or ask for allow_reset before debug_recover_stack/reset."
-                                            .to_string(),
-                                    );
-                                    let result = GdbReadSafeResult {
-                                        target_state_before,
-                                        target_state_after,
-                                        halted: false,
-                                        resumed: false,
-                                        success: false,
-                                        read_attempted: false,
-                                        halt_succeeded: false,
-                                        count,
-                                        chunk_count,
-                                        results: Vec::new(),
-                                        warnings,
-                                        recommended_next_tool: Some(
-                                            "telemetry_find_series".to_string(),
-                                        ),
-                                        recommended_next_args: Some(next_args.clone()),
-                                        next_tool: Some("telemetry_find_series".to_string()),
-                                        next_args: Some(next_args),
-                                        next_reason: Some("The target could not be halted cleanly; telemetry is safer than repeated interrupt/read attempts.".to_string()),
-                                        workflow_hint: Some("telemetry_first; if exact GDB reads are mandatory, ask for allow_reset before one debug_recover_stack call or reset.".to_string()),
-                                        elapsed_ms: timestamp_ms() - start_ts,
-                                    };
-                                    return match serde_json::to_string_pretty(&result) {
-                                        Ok(json) => ToolResult::text(json),
-                                        Err(e) => {
-                                            ToolResult::error(format!("Serialization error: {}", e))
-                                        }
-                                    };
-                                }
-                            }
+                            warnings.push(halt_err);
+                            let target_state_after = match state.target_state.lock() {
+                                Ok(g) => g.clone(),
+                                Err(_) => "unknown".to_string(),
+                            };
+                            let next_args = json!({
+                                "query": "yaw",
+                                "source": "stream",
+                                "timeWindowMs": 10000
+                            });
+                            warnings.push(
+                                "Do not issue a stopped-only probe after halt failure. Use telemetry history, or ask for allow_reset before recovery/reset."
+                                    .to_string(),
+                            );
+                            let result = GdbReadSafeResult {
+                                target_state_before,
+                                target_state_after,
+                                halted: false,
+                                resumed: false,
+                                success: false,
+                                read_attempted: false,
+                                halt_succeeded: false,
+                                count,
+                                chunk_count,
+                                results: Vec::new(),
+                                warnings,
+                                recommended_next_tool: Some("telemetry_find_series".to_string()),
+                                recommended_next_args: Some(next_args.clone()),
+                                next_tool: Some("telemetry_find_series".to_string()),
+                                next_args: Some(next_args),
+                                next_reason: Some("The target could not be halted cleanly; telemetry is safer than repeated interrupt/read attempts.".to_string()),
+                                workflow_hint: Some("telemetry_first; if exact GDB reads are mandatory, ask for allow_reset before one debug_recover_stack call or reset.".to_string()),
+                                elapsed_ms: timestamp_ms() - start_ts,
+                            };
+                            return match serde_json::to_string_pretty(&result) {
+                                Ok(json) => ToolResult::text(json),
+                                Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
+                            };
                         }
                         // allow_read_while_running == true: degrade gracefully
                         warnings.push(halt_err);
@@ -4618,6 +4860,14 @@ pub fn call_tool(
                         );
                     }
                 }
+            } else if !stopped_confirmed && !allow_read_while_running {
+                return json_text(json!({
+                    "success": false,
+                    "readAttempted": false,
+                    "targetStateBefore": target_state_before,
+                    "error": "Target is not confirmed stopped and haltIfRunning is false.",
+                    "nextSuggestion": "Use telemetry, or retry with haltIfRunning:true under allow_halt authorization."
+                }));
             }
             // Evaluate expressions in chunks
             let mut results: Vec<WatchExpressionResult> = Vec::with_capacity(count);
@@ -4656,7 +4906,8 @@ pub fn call_tool(
                 Ok(g) => g.clone(),
                 Err(_) => "unknown".to_string(),
             };
-            let halt_succeeded = target_state_before != "running" || halted_by_us;
+            let halt_succeeded =
+                target_state_has_async_confirmation(&state, "stopped", "gdb_async_stopped");
             let result = GdbReadSafeResult {
                 target_state_before,
                 target_state_after,
@@ -4884,24 +5135,15 @@ pub fn call_tool(
                 .lock()
                 .map(|g| g.clone())
                 .unwrap_or_else(|_| "unknown".to_string());
-            if state_before == "stopped" {
-                return json_text(json!({
-                    "sent": false,
-                    "command": "-exec-interrupt --all",
-                    "success": true,
-                    "target_state_before": state_before,
-                    "target_state_after": "stopped",
-                    "message": "Target is already stopped."
-                }));
-            }
-            match send_gdb_mi_command_no_wait("-exec-interrupt --all", &state, Some(app), false) {
+            match interrupt_target_inner(app, &state, false) {
                 Ok(()) => json_text(json!({
                     "sent": true,
                     "command": "-exec-interrupt --all",
                     "success": true,
-                    "async": true,
+                    "asyncStopObserved": true,
                     "target_state_before": state_before,
-                    "message": "Interrupt request sent asynchronously. Call debug_get_session_state shortly; source/PC will update when GDB emits *stopped."
+                    "target_state_after": "stopped",
+                    "message": "Target halt confirmed by a GDB *stopped event."
                 })),
                 Err(e) => json_text(json!({
                     "sent": false,
@@ -4909,7 +5151,7 @@ pub fn call_tool(
                     "success": false,
                     "target_state_before": state_before,
                     "error": e,
-                    "next_suggestion": "Call gdb_health_check. If responsive=false, request allow_reset and call debug_recover_stack once."
+                    "next_suggestion": "No fresh *stopped event confirmed the halt. Call gdb_health_check; do not perform stopped-only reads."
                 })),
             }
         }
@@ -4929,39 +5171,28 @@ pub fn call_tool(
                 .lock()
                 .map(|g| g.clone())
                 .unwrap_or_else(|_| "unknown".to_string());
-            let escaped = escape_mi_string("monitor reset halt");
-            let cmd_body = format!("-interpreter-exec console \"{}\"", escaped);
-            let send_result = send_gdb_mi_command_no_wait(&cmd_body, &state, Some(app), false);
-            if let Err(e) = send_result {
-                return json_text(json!({
-                    "sent": false,
+            match reset_halt_target_inner(app, &state, false) {
+                Ok(seq) => json_text(json!({
+                    "sent": true,
+                    "command": "monitor reset halt",
+                    "success": true,
+                    "asyncStopObserved": true,
+                    "stoppedSeq": seq,
+                    "target_state_before": state_before,
+                    "target_state_after": "stopped",
+                    "message": "Reset halt confirmed by a fresh GDB *stopped event."
+                })),
+                Err(e) => json_text(json!({
+                    "sent": true,
                     "command": "monitor reset halt",
                     "success": false,
+                    "asyncStopObserved": false,
                     "target_state_before": state_before,
+                    "target_state_after": state.target_state.lock().map(|g| g.clone()).unwrap_or_else(|_| "unknown".to_string()),
                     "error": e,
-                    "next_suggestion": "Call gdb_health_check. If responsive=false, request allow_reset and call debug_recover_stack once."
-                }));
+                    "next_suggestion": "The reset-halt was not confirmed. Call gdb_health_check; do not perform stopped-only reads."
+                })),
             }
-            if let Ok(mut ts) = state.target_state.lock() {
-                *ts = "stopped".to_string();
-            }
-
-            let state_after = state
-                .target_state
-                .lock()
-                .map(|g| g.clone())
-                .unwrap_or_else(|_| "unknown".to_string());
-            json_text(json!({
-                "sent": true,
-                "command": "monitor reset halt",
-                "success": true,
-                "async": true,
-                "asyncStopObserved": false,
-                "target_state_before": state_before,
-                "target_state_after": state_after,
-                "message": "Reset halt request sent asynchronously. Call debug_get_session_state shortly; source/PC will update when GDB emits *stopped.",
-                "next_suggestion": "Call debug_get_session_state after a short delay. If GDB stops responding, request allow_reset and call debug_recover_stack once."
-            }))
         }
 
         // target_reset_run
@@ -4974,27 +5205,22 @@ pub fn call_tool(
                 Ok(g) => g,
                 Err(e) => return ToolResult::error(e.to_string()),
             };
-            let escaped = escape_mi_string("monitor reset run");
-            let cmd_body = format!("-interpreter-exec console \"{}\"", escaped);
-            match send_gdb_mi_command_no_wait(&cmd_body, &state, Some(app), false) {
-                Ok(()) => {
-                    if let Ok(mut ts) = state.target_state.lock() {
-                        *ts = "running".to_string();
-                    }
-                    json_text(json!({
-                        "sent": true,
-                        "command": "monitor reset run",
-                        "success": true,
-                        "async": true,
-                        "message": "Reset run request sent asynchronously."
-                    }))
-                }
+            match reset_run_target_inner(app, &state, false) {
+                Ok(seq) => json_text(json!({
+                    "sent": true,
+                    "command": "monitor reset run",
+                    "success": true,
+                    "asyncRunningObserved": true,
+                    "runningSeq": seq,
+                    "message": "Reset run confirmed by a fresh GDB *running event."
+                })),
                 Err(e) => json_text(json!({
-                    "sent": false,
+                    "sent": true,
                     "command": "monitor reset run",
                     "success": false,
+                    "asyncRunningObserved": false,
                     "error": e,
-                    "next_suggestion": "Call gdb_health_check. If responsive=false, request allow_reset and call debug_recover_stack once."
+                    "next_suggestion": "Reset-run was not confirmed; inspect cached session state and OpenOCD health."
                 })),
             }
         }
@@ -5052,55 +5278,16 @@ pub fn call_tool(
                 .lock()
                 .map(|g| g.clone())
                 .unwrap_or_else(|_| "unknown".to_string());
-            let console_cmd = format!("set var {} = {}", expr, val);
-            let escaped = escape_mi_string(&console_cmd);
-            let command_body = format!("-interpreter-exec console \"{}\"", escaped);
-            if target_state == "running" {
-                return match send_gdb_mi_command_no_wait(&command_body, &state, Some(app), false) {
-                    Ok(()) => json_text(json!({
-                        "expression": expr,
-                        "requested_value": val,
-                        "success": true,
-                        "verified": false,
-                        "target_state": target_state,
-                        "write_raw_response": "set var sent asynchronously while target is running",
-                        "read_raw_response": "",
-                        "read_back_value": null,
-                        "message": "Variable write was sent while target is running. Read-back verification is skipped to avoid halting or wedging GDB."
-                    })),
-                    Err(e) => json_text(json!({
-                        "expression": expr,
-                        "requested_value": val,
-                        "success": false,
-                        "verified": false,
-                        "target_state": target_state,
-                        "error": e,
-                        "next_suggestion": "Check gdb_health_check. If GDB is wedged, request allow_reset and call debug_recover_stack once."
-                    })),
-                };
-            }
-            if target_state == "running" {
-                // Probe GDB to check if target is actually halted despite missing *stopped event
-                match verify_target_halted(&state, Some(app), false) {
-                    Ok(true) => {
-                        // Target is actually halted allow write to proceed
-                    }
-                    _ => {
-                        let result = json!({
-                            "expression": expr,
-                            "requested_value": val,
-                            "success": false,
-                            "verified": false,
-                            "target_state": target_state,
-                            "error": "Target is running; refusing to write a GDB variable because the command is likely to timeout or produce an unsafe partial state.",
-                            "next_suggestion": "Halt the target first. For normal inspection use gdb_read_expressions_safe; for a deliberate reset-halt call target_reset_halt with confirm:true, then retry write_gdb_variable."
-                        });
-                        return match serde_json::to_string_pretty(&result) {
-                            Ok(json) => ToolResult::text(json),
-                            Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
-                        };
-                    }
-                }
+            if !target_state_has_async_confirmation(&state, "stopped", "gdb_async_stopped") {
+                return json_text(json!({
+                    "expression": expr,
+                    "requested_value": val,
+                    "success": false,
+                    "verified": false,
+                    "target_state": target_state,
+                    "error": "Target is not confirmed stopped; refusing an unverified asynchronous variable write.",
+                    "next_suggestion": "Halt the target first and wait for a fresh *stopped event, then retry."
+                }));
             }
             let console_cmd = format!("set var {} = {}", expr, val);
             let escaped = escape_mi_string(&console_cmd);
@@ -5197,7 +5384,8 @@ pub fn call_tool(
                         "message": if success { "Breakpoint list retrieved" } else { "Failed to list breakpoints" }
                     });
                     match serde_json::to_string_pretty(&result) {
-                        Ok(json) => ToolResult::text(json),
+                        Ok(json) if success => ToolResult::text(json),
+                        Ok(json) => ToolResult::error(json),
                         Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
                     }
                 }
@@ -5347,7 +5535,8 @@ pub fn call_tool(
                         "message": message
                     });
                     match serde_json::to_string_pretty(&result) {
-                        Ok(json) => ToolResult::text(json),
+                        Ok(json) if success => ToolResult::text(json),
+                        Ok(json) => ToolResult::error(json),
                         Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
                     }
                 }
@@ -5357,7 +5546,7 @@ pub fn call_tool(
                         .lock()
                         .map(|g| g.clone())
                         .unwrap_or_else(|_| "unknown".to_string());
-                    json_text(json!({
+                    ToolResult::error(json!({
                         "command": command_body,
                         "success": false,
                         "location": location,
@@ -5366,7 +5555,7 @@ pub fn call_tool(
                         "haltedByTool": halted_by_tool,
                         "error": e,
                         "nextSuggestion": "Call gdb_health_check. If responsive=false, request allow_reset and call debug_recover_stack once."
-                    }))
+                    }).to_string())
                 }
             }
         }
@@ -6093,26 +6282,19 @@ pub fn call_tool(
         "debug_get_session_state" => {
             let inspector = app.state::<DebugInspectorState>();
             let gdb_state = app.state::<GdbProcessState>();
-            // Sync target summary first (best-effort)
-            crate::commands::inspector::sync_frame_after_control(app);
-            let mut snapshot = inspector.snapshot();
-
-            // Probe: if snapshot shows target running, try a cheap verify
-            let state_probe = if snapshot.target.target_state == "running" {
-                let probe = crate::gdb::target::probe_target_state_if_running(
-                    &gdb_state,
-                    Some(app),
-                    "session_state",
-                );
-                if probe.state_changed {
-                    // Re-sync and re-read snapshot after state correction
-                    crate::commands::inspector::sync_frame_after_control(app);
-                    snapshot = inspector.snapshot();
-                }
-                Some(probe)
-            } else {
-                None
-            };
+            // Cache-only snapshot. This readonly tool must not send a GDB
+            // command, because stopped-only queries can alter a running target
+            // on some remote stubs.
+            let snapshot = inspector.snapshot();
+            let target_state_source = gdb_state
+                .target_state_source
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let target_state_updated_at_ms = *gdb_state
+                .target_state_updated_at_ms
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
 
             // Build a compact summary for the agent
             let timeline_summary: Vec<Value> = snapshot
@@ -6142,10 +6324,13 @@ pub fn call_tool(
             let can_inspect_variable =
                 snapshot.target.gdb_running && snapshot.target.target_state == "stopped";
 
-            let mut result = json!({
+            let result = json!({
                 "target": {
                     "gdbRunning": snapshot.target.gdb_running,
                     "targetState": snapshot.target.target_state,
+                    "targetStateSource": target_state_source,
+                    "targetStateUpdatedAtMs": target_state_updated_at_ms,
+                    "observationMode": "cached_from_last_gdb_async_event",
                     "connected": snapshot.target.connected,
                     "pc": snapshot.target.pc,
                     "currentFunction": snapshot.target.current_function,
@@ -6179,9 +6364,6 @@ pub fn call_tool(
                 "generatedAtMs": snapshot.generated_at_ms,
                 "recommendations": recommendations,
             });
-            if let Some(probe) = state_probe {
-                result["stateProbe"] = serde_json::to_value(&probe).unwrap_or(json!(null));
-            }
             match serde_json::to_string_pretty(&result) {
                 Ok(json) => ToolResult::text(json),
                 Err(e) => ToolResult::error(format!("Serialization error: {}", e)),
@@ -6205,7 +6387,6 @@ pub fn call_tool(
         // debug_export_session_report
         "debug_export_session_report" => {
             let inspector = app.state::<DebugInspectorState>();
-            crate::commands::inspector::sync_frame_after_control(app);
             let snapshot = inspector.snapshot();
             ToolResult::text(debug_session_report_markdown_with_context(&snapshot, app))
         }
@@ -6362,24 +6543,16 @@ pub fn call_tool(
         "debug_diagnose_session" => {
             let inspector = app.state::<DebugInspectorState>();
             let gdb_state = app.state::<GdbProcessState>();
-            crate::commands::inspector::sync_frame_after_control(app);
-            let mut snapshot = inspector.snapshot();
-
-            // Probe: if snapshot shows target running, try a cheap verify
-            let state_probe = if snapshot.target.target_state == "running" {
-                let probe = crate::gdb::target::probe_target_state_if_running(
-                    &gdb_state,
-                    Some(app),
-                    "session_state",
-                );
-                if probe.state_changed {
-                    crate::commands::inspector::sync_frame_after_control(app);
-                    snapshot = inspector.snapshot();
-                }
-                Some(probe)
-            } else {
-                None
-            };
+            let snapshot = inspector.snapshot();
+            let target_state_source = gdb_state
+                .target_state_source
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let target_state_updated_at_ms = *gdb_state
+                .target_state_updated_at_ms
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
 
             let timeline_limit = extract_opt_usize(args, "timelineLimit")
                 .unwrap_or(20)
@@ -6416,7 +6589,7 @@ pub fn call_tool(
                 .timeline
                 .iter()
                 .rev()
-                .filter(|e| !e.success)
+                .filter(|e| !e.success && !is_expected_confirmation_rejection(e))
                 .take(10)
                 .map(|e| {
                     json!({
@@ -6468,10 +6641,13 @@ pub fn call_tool(
                 })
                 .collect();
 
-            let mut result = json!({
+            let result = json!({
                 "target": {
                     "gdbRunning": snapshot.target.gdb_running,
                     "targetState": snapshot.target.target_state,
+                    "targetStateSource": target_state_source,
+                    "targetStateUpdatedAtMs": target_state_updated_at_ms,
+                    "observationMode": "cached_from_last_gdb_async_event",
                     "connected": snapshot.target.connected,
                     "pc": snapshot.target.pc,
                     "currentFunction": snapshot.target.current_function,
@@ -6496,9 +6672,6 @@ pub fn call_tool(
                 "recentTimeline": recent_timeline,
                 "nextReportTool": "debug_export_session_report",
             });
-            if let Some(probe) = state_probe {
-                result["stateProbe"] = serde_json::to_value(&probe).unwrap_or(json!(null));
-            }
             json_text(result)
         }
 
@@ -7238,8 +7411,34 @@ pub fn call_tool(
                     .cloned()
                     .collect::<Vec<_>>();
             }
+            let before_has_numeric = telemetry_window_has_numeric_samples(&before_samples);
+            let after_has_numeric = telemetry_window_has_numeric_samples(&after_samples);
             let before_metrics = tuning_metrics(&before_samples, target_value);
             let after_metrics = tuning_metrics(&after_samples, target_value);
+            if !before_has_numeric || !after_has_numeric {
+                let missing_windows = [
+                    (!before_has_numeric).then_some("before"),
+                    (!after_has_numeric).then_some("after"),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>();
+                return json_text(json!({
+                    "success": false,
+                    "telemetryUsable": false,
+                    "evidenceStatus": "insufficient_data",
+                    "missingNumericWindows": missing_windows,
+                    "beforeSummary": telemetry_sample_stats(&before_samples, timestamp_ms()),
+                    "afterSummary": telemetry_sample_stats(&after_samples, timestamp_ms()),
+                    "beforeMetrics": before_metrics,
+                    "afterMetrics": after_metrics,
+                    "improved": Value::Null,
+                    "trendTags": ["insufficient_data"],
+                    "naturalSummary": "A before/after decision was not made because at least one comparison window contains no numeric telemetry samples.",
+                    "recommendedNextAction": "Collect real numeric samples for both before and after windows, then run this comparison again.",
+                    "recommendation": "Insufficient data. No gain, stability, or mechanical diagnosis is justified from these windows."
+                }));
+            }
             let improved = tuning_improvement(&before_metrics, &after_metrics);
             let natural_summary = tuning_natural_summary(
                 "before/after telemetry comparison",
@@ -7249,6 +7448,8 @@ pub fn call_tool(
             let recommended_next_action = tuning_recommended_action(&after_metrics, improved);
             json_text(json!({
                 "success": true,
+                "telemetryUsable": true,
+                "evidenceStatus": "numeric_samples_available",
                 "beforeSummary": telemetry_sample_stats(&before_samples, timestamp_ms()),
                 "afterSummary": telemetry_sample_stats(&after_samples, timestamp_ms()),
                 "beforeMetrics": before_metrics,
@@ -7494,7 +7695,7 @@ fn build_recommendations(
         .timeline
         .iter()
         .rev()
-        .filter(|e| !e.success)
+        .filter(|e| !e.success && !is_expected_confirmation_rejection(e))
         .take(5)
         .map(|e| {
             json!({
@@ -7519,9 +7720,9 @@ fn build_recommendations(
         )
     } else if target_state == "running" {
         (
-            "Target state says running. Call get_mcp_session_health or debug_get_session_state first — these probe the target and may detect it is actually halted. If still running, use target_interrupt to halt.",
-            "get_mcp_session_health",
-            json!({}),
+            "The last GDB async event says the target is running. Use cached telemetry, or call target_interrupt under allow_halt before stopped-only inspection.",
+            "telemetry_find_series",
+            json!({ "source": "stream", "timeWindowMs": 10000 }),
         )
     } else if target_state == "stopped" {
         // Target is halted; suggest inspection
@@ -7555,7 +7756,7 @@ fn build_recommendations(
         "recommendedAction": recommended_action,
         "recommendedTool": recommended_tool,
         "recommendedArgs": recommended_args,
-        "considerStateProbe": target_state == "running",
+        "considerTargetInterrupt": target_state == "running",
     })
 }
 
@@ -8158,10 +8359,12 @@ mod tests {
         let rec = build_recommendations(&snapshot, "target running");
         assert_eq!(rec["mcpReady"], true);
         assert_eq!(rec["targetState"], "running");
-        // Now recommends probing first to catch stale state
-        assert_eq!(rec["recommendedTool"], "get_mcp_session_health");
-        assert_eq!(rec["considerStateProbe"], true);
-        assert!(rec["recommendedAction"].as_str().unwrap().contains("probe"));
+        assert_eq!(rec["recommendedTool"], "telemetry_find_series");
+        assert_eq!(rec["considerTargetInterrupt"], true);
+        assert!(rec["recommendedAction"]
+            .as_str()
+            .unwrap()
+            .contains("async event"));
     }
 
     #[test]
@@ -8311,6 +8514,85 @@ mod tests {
             required_debug_authorization("debug_preflight", &no_args),
             None
         );
+    }
+
+    #[test]
+    fn raw_mi_is_a_positive_read_only_allowlist() {
+        assert!(is_mi_command_safe("-stack-info-frame").is_ok());
+        assert!(is_mi_command_safe("-thread-info").is_ok());
+        for command in [
+            "-exec-continue",
+            "-exec-interrupt",
+            "-data-write-memory-bytes 0x20000000 00",
+            "-interpreter-exec console \"set var x=1\"",
+            "-data-evaluate-expression \"x=1\"",
+            "-stack-info-frame\n-exec-continue",
+        ] {
+            assert!(is_mi_command_safe(command).is_err(), "{command}");
+        }
+    }
+
+    #[test]
+    fn raw_mi_schema_examples_match_the_allowlist() {
+        let tool = tool_definitions()
+            .into_iter()
+            .find(|tool| tool.name == "gdb_send_mi_command")
+            .expect("raw MI tool should be advertised");
+        let description = tool.input_schema["properties"]["command"]["description"]
+            .as_str()
+            .expect("command description should be text");
+        assert!(description.contains("-thread-info"));
+        assert!(!description.contains("-data-evaluate-expression"));
+        assert!(!description.contains("-interpreter-exec"));
+    }
+
+    #[test]
+    fn tuning_numeric_evidence_gate_rejects_empty_or_text_only_windows() {
+        assert!(!telemetry_window_has_numeric_samples(&[]));
+        let text_only = TelemetrySample {
+            timestamp_ms: 1,
+            source: "stream".to_string(),
+            key: "status".to_string(),
+            label: None,
+            value: None,
+            text: Some("ok".to_string()),
+            raw: Some("ok".to_string()),
+        };
+        assert!(!telemetry_window_has_numeric_samples(&[text_only]));
+        let numeric = TelemetrySample {
+            timestamp_ms: 2,
+            source: "stream".to_string(),
+            key: "speed".to_string(),
+            label: None,
+            value: Some(12.0),
+            text: Some("12".to_string()),
+            raw: None,
+        };
+        assert!(telemetry_window_has_numeric_samples(&[numeric]));
+    }
+
+    #[test]
+    fn expected_confirm_rejection_is_not_a_runtime_error() {
+        let event = InspectorTimelineEntry {
+            id: 1,
+            timestamp_ms: 1,
+            event_type: "mcp_tool_call".to_string(),
+            tool_name: "target_continue".to_string(),
+            summary: "FAIL target_continue".to_string(),
+            detail: Some("This operation requires \"confirm\": true in arguments.".to_string()),
+            success: false,
+            file: None,
+            line: None,
+        };
+        assert!(is_expected_confirmation_rejection(&event));
+    }
+
+    #[test]
+    fn gdb_channel_classification_covers_raw_and_target_tools() {
+        assert!(uses_gdb_state_channel("gdb_send_mi_command"));
+        assert!(uses_gdb_state_channel("target_continue"));
+        assert!(uses_gdb_state_channel("read_memory_bytes"));
+        assert!(!uses_gdb_state_channel("serial_write"));
     }
 
     #[test]

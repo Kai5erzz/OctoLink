@@ -1,8 +1,8 @@
 use std::io::{BufRead, BufReader, Write};
-use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::process::no_window_command;
 use crate::state::OfflineSymbolIndexerState;
 use crate::utils::mi::parse_token_result;
 
@@ -51,7 +51,7 @@ pub fn run_offline_gdb_batch_out(
             .join(" ")
     );
 
-    let mut cmd = Command::new(gdb_exe);
+    let mut cmd = no_window_command(gdb_exe);
     cmd.arg("-q").arg("-nx").arg("--batch").arg(elf_path);
     for ex in gdb_commands {
         cmd.arg("-ex").arg(ex);

@@ -1,10 +1,14 @@
 use std::io::Write;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 use crate::gdb::eval::{batch_evaluate_expressions_inner, evaluate_expression_inner};
-use crate::gdb::mi::{send_gdb_mi_command_no_wait, send_gdb_mi_command_wait};
+use crate::gdb::mi::send_gdb_mi_command_wait;
 use crate::gdb::process::{get_gdb_status_from_state, start_gdb_process, stop_gdb_process};
-use crate::gdb::target::{continue_target_inner, interrupt_target_inner};
+use crate::gdb::target::{
+    continue_target_inner, interrupt_target_inner, reset_halt_target_inner, reset_run_target_inner,
+    target_state_has_async_confirmation,
+};
+use crate::session_control::DebugSessionControlState;
 use crate::state::GdbProcessState;
 use crate::types::{
     BatchEvaluateResult, ConnectGdbResult, EvaluateExpressionRequest, EvaluateExpressionResult,
@@ -20,12 +24,27 @@ pub fn start_gdb(
     app: AppHandle,
     state: tauri::State<'_, GdbProcessState>,
 ) -> Result<GdbStatus, String> {
+    reject_during_debug_job(&app, "start GDB")?;
     start_gdb_process(&config, &app, &state)
 }
 
 #[tauri::command]
-pub fn stop_gdb(state: tauri::State<'_, GdbProcessState>) -> Result<GdbStatus, String> {
+pub fn stop_gdb(
+    app: AppHandle,
+    state: tauri::State<'_, GdbProcessState>,
+) -> Result<GdbStatus, String> {
+    reject_during_debug_job(&app, "stop GDB")?;
     stop_gdb_process(&state)
+}
+
+fn reject_during_debug_job(app: &AppHandle, operation: &str) -> Result<(), String> {
+    if let Some(job) = app.state::<DebugSessionControlState>().active_job() {
+        return Err(format!(
+            "Cannot {operation} while debug job {} ({}) is {}. Cancel or finish that job first.",
+            job.id, job.kind, job.status
+        ));
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -36,8 +55,11 @@ pub fn get_gdb_status(state: tauri::State<'_, GdbProcessState>) -> GdbStatus {
 #[tauri::command]
 pub fn send_gdb_mi_command(
     command: String,
+    app: AppHandle,
     state: tauri::State<'_, GdbProcessState>,
 ) -> Result<GdbCommandResult, String> {
+    reject_during_debug_job(&app, "send a raw GDB command")?;
+    let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
     {
         let mut guard = state.child.lock().map_err(|e| e.to_string())?;
         if let Some(child) = guard.as_mut() {
@@ -102,6 +124,7 @@ pub fn query_gdb_mi_command(
     app: AppHandle,
     state: tauri::State<'_, GdbProcessState>,
 ) -> Result<String, String> {
+    reject_during_debug_job(&app, "query GDB")?;
     is_inspector_query_allowed(&command)?;
     let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
     let timeout = timeout_ms.unwrap_or(2500).clamp(100, 15000);
@@ -115,6 +138,7 @@ pub fn connect_gdb_to_openocd(
     app: AppHandle,
     state: tauri::State<'_, GdbProcessState>,
 ) -> Result<ConnectGdbResult, String> {
+    reject_during_debug_job(&app, "connect GDB")?;
     let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
     let cmd_body = "-target-select extended-remote localhost:3333";
     let timeout_ms: u64 = 8000;
@@ -134,30 +158,14 @@ pub fn connect_gdb_to_openocd(
 
             let mut post_connect_note: Option<String> = None;
             if connected {
-                let reset_cmd = "-interpreter-exec console \"monitor reset run\"";
-                let reset = crate::gdb::mi::send_gdb_mi_command_no_wait(
-                    reset_cmd,
-                    &state,
-                    Some(&app),
-                    true,
-                );
-                if let Ok(mut ts) = state.target_state.lock() {
-                    *ts = "running".to_string();
-                }
-                if let Ok(mut ls) = state.last_stop_reason.lock() {
-                    *ls = None;
-                }
-                match reset {
-                    Ok(()) => {
-                        if let Ok(mut seq) = state.target_running_seq.lock() {
-                            *seq += 1;
-                        }
+                match reset_run_target_inner(&app, &state, true) {
+                    Ok(seq) => {
                         post_connect_note =
-                            Some("reset-run command sent asynchronously".to_string());
+                            Some(format!("reset-run confirmed by GDB async event seq={seq}"));
                     }
                     Err(e) => {
                         post_connect_note =
-                            Some(format!("connected, but reset-run could not be sent: {}", e));
+                            Some(format!("connected, but reset-run was not confirmed: {}", e));
                     }
                 }
             }
@@ -258,6 +266,7 @@ pub fn evaluate_expression(
     app: AppHandle,
     state: tauri::State<'_, GdbProcessState>,
 ) -> Result<EvaluateExpressionResult, String> {
+    reject_during_debug_job(&app, "evaluate an expression")?;
     let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
     let timeout = request.timeout_ms.unwrap_or(2000);
     Ok(evaluate_expression_inner(
@@ -275,6 +284,7 @@ pub fn write_gdb_variable(
     app: AppHandle,
     state: tauri::State<'_, GdbProcessState>,
 ) -> Result<WriteGdbVariableResult, String> {
+    reject_during_debug_job(&app, "write a variable")?;
     let expression = request.expression.trim().to_string();
     let value = request.value.trim().to_string();
     if expression.is_empty() {
@@ -314,34 +324,19 @@ pub fn write_gdb_variable(
         .map(|g| g.clone())
         .unwrap_or_else(|_| "unknown".to_string());
 
-    if target_state == "running" {
-        match send_gdb_mi_command_no_wait(&command_body, &state, Some(&app), true) {
-            Ok(()) => {
-                return Ok(WriteGdbVariableResult {
-                    expression,
-                    requested_value: value,
-                    success: true,
-                    verified: false,
-                    read_back_value: None,
-                    write_raw_response: "set var sent asynchronously while target is running"
-                        .to_string(),
-                    read_raw_response: String::new(),
-                    error: None,
-                });
-            }
-            Err(e) => {
-                return Ok(WriteGdbVariableResult {
-                    expression,
-                    requested_value: value,
-                    success: false,
-                    verified: false,
-                    read_back_value: None,
-                    write_raw_response: String::new(),
-                    read_raw_response: String::new(),
-                    error: Some(e),
-                });
-            }
-        }
+    if !target_state_has_async_confirmation(&state, "stopped", "gdb_async_stopped") {
+        return Ok(WriteGdbVariableResult {
+            expression,
+            requested_value: value,
+            success: false,
+            verified: false,
+            read_back_value: None,
+            write_raw_response: String::new(),
+            read_raw_response: String::new(),
+            error: Some(format!(
+                "Target is not confirmed stopped (cached state: '{target_state}'); halt and wait for a fresh *stopped event before writing."
+            )),
+        });
     }
 
     let write_result = send_gdb_mi_command_wait(&command_body, timeout, &state, Some(&app), true);
@@ -399,6 +394,7 @@ pub fn batch_evaluate_expressions(
     app: AppHandle,
     state: tauri::State<'_, GdbProcessState>,
 ) -> Result<BatchEvaluateResult, String> {
+    reject_during_debug_job(&app, "poll expressions")?;
     let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
 
     {
@@ -433,6 +429,7 @@ pub fn continue_target(
     app: AppHandle,
     state: tauri::State<'_, GdbProcessState>,
 ) -> Result<GdbCommandResult, String> {
+    reject_during_debug_job(&app, "continue the target")?;
     let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
     continue_target_inner(&app, &state, true)?;
     Ok(GdbCommandResult {
@@ -447,6 +444,7 @@ pub fn interrupt_target(
     app: AppHandle,
     state: tauri::State<'_, GdbProcessState>,
 ) -> Result<GdbCommandResult, String> {
+    reject_during_debug_job(&app, "interrupt the target")?;
     let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
     interrupt_target_inner(&app, &state, true)?;
     Ok(GdbCommandResult {
@@ -461,18 +459,13 @@ pub fn reset_halt_target(
     app: AppHandle,
     state: tauri::State<'_, GdbProcessState>,
 ) -> Result<GdbCommandResult, String> {
+    reject_during_debug_job(&app, "reset-halt the target")?;
     let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
-    let escaped = escape_mi_string("monitor reset halt");
-    let cmd_body = format!("-interpreter-exec console \"{}\"", escaped);
-    send_gdb_mi_command_no_wait(&cmd_body, &state, Some(&app), true)?;
-    if let Ok(mut ts) = state.target_state.lock() {
-        *ts = "stopped".to_string();
-    }
+    let seq = reset_halt_target_inner(&app, &state, true)?;
     Ok(GdbCommandResult {
         sent: true,
         command: "monitor reset halt".to_string(),
-        message: "Reset halt sent asynchronously; waiting for GDB/OpenOCD stopped event."
-            .to_string(),
+        message: format!("Reset halt confirmed by GDB async stop event seq={seq}."),
     })
 }
 
@@ -481,16 +474,12 @@ pub fn reset_run_target(
     app: AppHandle,
     state: tauri::State<'_, GdbProcessState>,
 ) -> Result<GdbCommandResult, String> {
+    reject_during_debug_job(&app, "reset-run the target")?;
     let _lock = state.command_lock.lock().map_err(|e| e.to_string())?;
-    let escaped = escape_mi_string("monitor reset run");
-    let cmd_body = format!("-interpreter-exec console \"{}\"", escaped);
-    send_gdb_mi_command_no_wait(&cmd_body, &state, Some(&app), true)?;
-    if let Ok(mut ts) = state.target_state.lock() {
-        *ts = "running".to_string();
-    }
+    let seq = reset_run_target_inner(&app, &state, true)?;
     Ok(GdbCommandResult {
         sent: true,
         command: "monitor reset run".to_string(),
-        message: "Reset run sent asynchronously; waiting for target state updates.".to_string(),
+        message: format!("Reset run confirmed by GDB async running event seq={seq}."),
     })
 }

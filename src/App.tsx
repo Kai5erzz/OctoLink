@@ -10,6 +10,7 @@ import "./styles/serial.css";
 import "./styles/modals.css";
 import "./styles/plot.css";
 import "./styles/layout.css";
+import "./styles/vintage.css";
 import { TopBarHost } from "./components/layout/TopBarHost";
 import LeftTabRail from "./components/layout/LeftTabRail";
 
@@ -83,7 +84,6 @@ import { writeGdbVariable, openAgentDebugInspector, openPidTunerWindow, safeList
 // ── Extracted components ────────────────────────────────────────────────────
 
 import { setBindingResolver } from "./components/dashboard/widgets";
-import { WatchSidebarPanel } from "./components/variables/WatchSidebarPanel";
 import { ConsolePanelHost } from "./components/console/ConsolePanelHost";
 import { DataSourcePanel } from "./components/data/DataSourcePanel";
 import { MultiSelectionInspector } from "./components/dashboard/MultiSelectionInspector";
@@ -92,6 +92,7 @@ import { WidgetInspectorPanel } from "./components/dashboard/WidgetInspectorPane
 import { ClassicPlotPanel } from "./components/plot/ClassicPlotPanel";
 import { WatchQuickBar } from "./components/variables/WatchQuickBar";
 import { openOctoPet } from "./app/tauriApi";
+import { OctoLabWorkbench } from "./octolab/OctoLabWorkbench";
 
 // ── App Component ───────────────────────────────────────────────────────────
 
@@ -1067,6 +1068,18 @@ function App() {
 
   const ocdOk = ocdStatus.running && ocdStatus.gdb_server_ready;
   const gdbOk = gdbStatus.running && gdbStatus.connected_to_target;
+  const isAgentWorkspace = activeLeftTab === "agent";
+  const isDedicatedWorkspace = isAgentWorkspace;
+  // Watch controls belong to the Watch task panel. Keeping the same controls
+  // permanently above every workspace duplicated navigation and reduced the
+  // usable canvas height.
+  const showWatchQuickBar = false;
+  const showActiveSidePanel = true;
+  const showContextRail = !isDedicatedWorkspace && dashboardMode === "dashboard" && selectedWidgetIds.length > 0;
+  const showCenterConsole = !isDedicatedWorkspace;
+  const workbenchColumns = isDedicatedWorkspace
+      ? `64px ${renderedWorkspaceLayout.leftWidth}px 0 minmax(0, 1fr) 0 0`
+      : `64px ${renderedWorkspaceLayout.leftWidth}px 0 minmax(0, 1fr) 0 ${showContextRail ? renderedWorkspaceLayout.rightWidth : 0}px`;
   const isDeviceConnected = ocdStatus.running && gdbStatus.running && gdbStatus.connected_to_target;
 
   // ── Stream binding resolver ────────────────────────────────────────────
@@ -1206,7 +1219,7 @@ function App() {
       <div className={`startup-content ${startupIntroActive ? "startup-content-hidden" : "startup-content-ready"}`}>
 
       {/* ── Watch Quick Controls ──────────────────────────────────── */}
-      <WatchQuickBar
+      {showWatchQuickBar && <WatchQuickBar
         language={language}
         t={t as Record<string, string>}
         watchRunning={watchRunning}
@@ -1227,7 +1240,7 @@ function App() {
         onStartWatch={startWatchPolling}
         onStopWatch={stopWatchPolling}
         onClearWatch={clearWatch}
-      />
+      />}
 
       {profileMessage && (
         <div className={`profile-toast profile-toast-${profileMessage.type}`}>
@@ -1235,13 +1248,13 @@ function App() {
         </div>
       )}
 
-      <div className="workbench" style={{ gridTemplateColumns: `52px ${renderedWorkspaceLayout.leftWidth}px 0 minmax(0, 1fr) 0 ${renderedWorkspaceLayout.rightWidth}px` }}>
+      <div className="workbench" style={{ gridTemplateColumns: workbenchColumns }}>
 
         {/* ════════════ LEFT TAB RAIL ════════════ */}
         <LeftTabRail activeLeftTab={activeLeftTab} onTabChange={setActiveLeftTab} language={language} />
 
         {/* ════════════ ACTIVE SIDE PANEL ════════════ */}
-        <SidePanelContent
+        {showActiveSidePanel && <SidePanelContent
           activeLeftTab={activeLeftTab}
           language={language}
           t={t as I18nDict}
@@ -1394,15 +1407,25 @@ function App() {
               serialPortName,
             },
           }}
-        />
+        />}
 
         {/* Resizer: side panel | main */}
-        <div className="workspace-resizer vertical" onPointerDown={handleWsResizerDown("left")} />
+        {showActiveSidePanel && <div className="workspace-resizer vertical left-divider" onPointerDown={handleWsResizerDown("left")} />}
 
         {/* ═══════════════════ CENTER STAGE ═══════════════════ */}
-        <main className="center-stage" style={{ gridTemplateRows: `minmax(0, 1fr) 0 ${showLogs ? Math.max(120, renderedWorkspaceLayout.consoleHeight) : 38}px` }}>
+        <main className="center-stage" style={{ gridColumn: 4, gridTemplateRows: `minmax(0, 1fr) 0 ${showCenterConsole ? (showLogs ? Math.max(120, renderedWorkspaceLayout.consoleHeight) : 38) : 0}px` }}>
 
-          {dashboardMode === "dashboard" ? (<>
+          {activeLeftTab === "octolab" ? (
+            <OctoLabWorkbench
+              language={language}
+              workspacePath={currentWorkspacePath}
+              serialStatus={serialStatus}
+              streamVariables={streamVariables}
+              streamHistory={streamHistoryRef.current}
+              streamDataVersion={_streamDataVersion}
+              onPrepareSerialDecoder={() => setSerialDecoderMode("octolink_binary")}
+            />
+          ) : dashboardMode === "dashboard" ? (<>
             <DashboardCanvasPanel
               dashboardCanvas={dashboardCanvas}
               dashboardGridRef={dashboardGridRef}
@@ -1448,7 +1471,7 @@ function App() {
               }}
               onVariableWrite={writeDashboardVariable}
             />
-          {consolePanel}
+          {showCenterConsole && consolePanel}
           </>) : (<>
           {/* ── Live Plot ──────────────────────────────────────── */}
           <ClassicPlotPanel
@@ -1503,15 +1526,15 @@ function App() {
             watchMode={watchMode}
           />
 
-          {consolePanel}
+          {showCenterConsole && consolePanel}
             </>)}
         </main>
 
         {/* Resizer: center | right */}
-        <div className="workspace-resizer vertical" onPointerDown={handleWsResizerDown("right")} />
+        {showContextRail && <div className="workspace-resizer vertical right-divider" onPointerDown={handleWsResizerDown("right")} />}
 
         {/* ═══════════════════ RIGHT RAIL ═══════════════════ */}
-        <aside className="right-rail">
+        {showContextRail && <aside className="right-rail">
 
           {/* ── Multi-Selection Inspector ──────────────────────────── */}
           {dashboardMode === "dashboard" && selectedWidgetIds.length > 1 && (
@@ -1555,43 +1578,6 @@ function App() {
             onRenameStreamVariable={updateStreamVariableBinding}
           />
 
-          {/* ── Watch Variables ──────────────────────────────────── */}
-          <WatchSidebarPanel
-            watchVars={watchVars}
-            selectedWatchId={selectedWatchId}
-            watchFilter={watchFilter}
-            watchGroupMode={watchGroupMode}
-            watchWriteDrafts={watchWriteDrafts}
-            watchWriteStatus={watchWriteStatus}
-            gdbStatus={gdbStatus}
-            language={language}
-            chartVisibleIds={chartVisibleIds}
-            plotChannelConfig={plotChannelConfig}
-            dashboardWidgets={dashboardCanvas.widgets}
-            t={t as I18nDict}
-            onSetSelectedWatchId={setSelectedWatchId}
-            onSetWatchFilter={setWatchFilter}
-            onSetWatchGroupMode={(mode) => { setWatchGroupMode(mode); }}
-            onSetWatchWriteDrafts={setWatchWriteDrafts}
-            onUpdatePlotChannelConfig={updatePlotChannelConfig}
-            onRemoveWatch={removeWatch}
-            onBindToWidget={(expr, vt) => {
-              if (!selectedWidgetId) {
-                setProfileMessage({ type: "info", text: language === "zh" ? "请先选择一个组件" : "Select a widget first" });
-                setDashboardMode("dashboard");
-                return;
-              }
-              bindExpressionToWidget(selectedWidgetId, expr, { valueType: vt });
-            }}
-            onCopyVariableName={copyVariableName}
-            onWriteWatchVariable={writeWatchVariable}
-            onBeginExpressionPointerDrag={beginExpressionPointerDrag}
-            onSetMultiWidgetSelection={setMultiWidgetSelection}
-            onSetDashboardMode={setDashboardMode}
-            onSetGroupPlotVisible={setGroupPlotVisible}
-            onClearAllValues={clearAllWatchValues}
-          />
-
           {/* ── Widget Config Panel (dashboard mode) ───────────── */}
           {dashboardMode === "dashboard" && selectedWidgetId && (() => {
             const widget = dashboardCanvas.widgets.find(w => w.id === selectedWidgetId);
@@ -1620,7 +1606,7 @@ function App() {
               />
             );
           })()}
-        </aside>
+        </aside>}
       </div>
 
       {/* ── All modals, overlays, and floating UI ──────────────── */}

@@ -1,13 +1,14 @@
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
 use crate::openocd::args::{build_openocd_args, openocd_port_error, resolve_openocd_exe};
 use crate::openocd::parser::{parse_openocd_line, OpenOcdParserState};
 use crate::openocd::process::make_stopped_status;
+use crate::process::no_window_command;
 use crate::state::OpenOcdProcessState;
 use crate::types::{
     OpenOcdCfgFileLists, OpenOcdConfig, OpenOcdLogEvent, OpenOcdPreset, OpenOcdStatus,
@@ -185,7 +186,7 @@ pub fn start_openocd_inner(
         },
     );
 
-    let mut child = Command::new(&exe)
+    let mut child = no_window_command(&exe)
         .args(&args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -520,7 +521,7 @@ pub fn flash_with_openocd(
         },
     );
 
-    let output = Command::new(&exe)
+    let output = no_window_command(&exe)
         .args(&args)
         .output()
         .map_err(|e| format!("Failed to run openocd flash ({}): {}", exe, e))?;

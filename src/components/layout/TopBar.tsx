@@ -1,8 +1,8 @@
 import type { OpenOcdStatus, GdbStatus } from "../../types/gdb";
 import type { LogTab } from "../../types/serial";
+import type { LeftWorkbenchTab } from "../../app/workspaceUtils";
 
 type TopMenu = "file" | "view" | "variables" | "tools" | "settings" | null;
-type LeftWorkbenchTab = "device" | "agent" | "variables" | "watch" | "widgets" | "stream";
 type LayoutPreset = string;
 
 interface TopBarProps {

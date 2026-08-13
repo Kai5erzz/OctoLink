@@ -2,7 +2,10 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
 use crate::gdb::eval::batch_evaluate_expressions_inner;
-use crate::gdb::target::{continue_target_inner, emit_watch_step, interrupt_target_inner};
+use crate::gdb::target::{
+    continue_target_inner, emit_watch_step, interrupt_target_inner,
+    target_state_has_async_confirmation,
+};
 use crate::state::GdbProcessState;
 use crate::types::{GdbLogEvent, WatchPollRequest, WatchPollResult};
 use crate::utils::process::check_child_alive;
@@ -116,10 +119,19 @@ pub fn watch_poll(
 
     let result = match request.mode.as_str() {
         "halted_snapshot" => {
-            if target_state_before != "stopped" {
-                warning = Some(
-                    "Target is not stopped; GDB expression reads may fail or be stale.".to_string(),
-                );
+            if !target_state_has_async_confirmation(&state, "stopped", "gdb_async_stopped") {
+                return Ok(build_result!(
+                    &request.mode,
+                    target_state_before,
+                    false,
+                    None,
+                    None,
+                    Some(
+                        "Target is not confirmed stopped; refusing stopped-only snapshot."
+                            .to_string()
+                    ),
+                    steps
+                ));
             }
             steps.push("batch_read".to_string());
             let batch =
@@ -246,18 +258,33 @@ pub fn watch_poll(
             )
         }
         "halt_read_resume" => {
-            if target_state_before == "running" {
-                let _ = interrupt_target_inner(&app, &state, false);
+            let was_running = target_state_before == "running";
+            if !target_state_has_async_confirmation(&state, "stopped", "gdb_async_stopped") {
+                if let Err(error) = interrupt_target_inner(&app, &state, false) {
+                    return Ok(build_result!(
+                        &request.mode,
+                        target_state_before,
+                        false,
+                        None,
+                        None,
+                        Some(format!("Halt failed: {error}")),
+                        steps
+                    ));
+                }
                 steps.push("interrupted".to_string());
             }
             steps.push("batch_read".to_string());
             let batch =
                 batch_evaluate_expressions_inner(&request.expressions, timeout, &state, Some(&app));
             steps.push("batch_read_done".to_string());
-            if target_state_before == "running" {
-                let _ = continue_target_inner(&app, &state, false);
-                resumed = true;
-                steps.push("resumed".to_string());
+            if was_running {
+                match continue_target_inner(&app, &state, false) {
+                    Ok(()) => {
+                        resumed = true;
+                        steps.push("resumed".to_string());
+                    }
+                    Err(error) => warning = Some(format!("Resume failed: {error}")),
+                }
             }
             steps.push("poll_done".to_string());
             build_result!(

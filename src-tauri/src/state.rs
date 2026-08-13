@@ -1,6 +1,8 @@
 use std::collections::{HashMap, VecDeque};
+use std::fs::File;
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
@@ -332,10 +334,11 @@ pub struct TelemetryCaptureSession {
     pub samples: Vec<TelemetrySample>,
 }
 
+#[derive(Clone)]
 pub struct TelemetryHistoryState {
-    pub series: Mutex<HashMap<String, VecDeque<TelemetrySample>>>,
-    pub captures: Mutex<HashMap<String, TelemetryCaptureSession>>,
-    pub next_capture_id: Mutex<u64>,
+    pub series: Arc<Mutex<HashMap<String, VecDeque<TelemetrySample>>>>,
+    pub captures: Arc<Mutex<HashMap<String, TelemetryCaptureSession>>>,
+    pub next_capture_id: Arc<Mutex<u64>>,
 }
 
 fn telemetry_series_id(source: &str, key: &str) -> String {
@@ -627,9 +630,9 @@ impl TelemetryHistoryState {
 
 pub fn init_telemetry_history_state() -> TelemetryHistoryState {
     TelemetryHistoryState {
-        series: Mutex::new(HashMap::new()),
-        captures: Mutex::new(HashMap::new()),
-        next_capture_id: Mutex::new(1),
+        series: Arc::new(Mutex::new(HashMap::new())),
+        captures: Arc::new(Mutex::new(HashMap::new())),
+        next_capture_id: Arc::new(Mutex::new(1)),
     }
 }
 
@@ -660,6 +663,12 @@ pub struct GdbProcessState {
     pub last_config: Mutex<Option<GdbConfig>>,
     pub connected_to_target: Arc<Mutex<bool>>,
     pub target_state: Arc<Mutex<String>>,
+    /// Provenance for `target_state`. Only `gdb_async_running` and
+    /// `gdb_async_stopped` are confirmations from GDB; command-pending and
+    /// lifecycle values must not be used as proof that a stopped-only read is
+    /// safe.
+    pub target_state_source: Arc<Mutex<String>>,
+    pub target_state_updated_at_ms: Arc<Mutex<Option<u128>>>,
     pub last_stop_reason: Arc<Mutex<Option<String>>>,
     pub last_exit_code: Mutex<Option<i32>>,
     pub next_token: Mutex<u64>,
@@ -695,6 +704,55 @@ pub struct SerialPortState {
     pub last_error: Arc<Mutex<Option<String>>>,
 }
 
+/// Lifecycle state for the opt-in virtual MCU source.  It is deliberately
+/// independent from `SerialPortState`: starting a simulator must never claim
+/// or close a real serial device.
+pub struct VirtualMcuState {
+    pub running: Arc<AtomicBool>,
+    pub generation: Arc<AtomicU64>,
+    pub session_id: Mutex<Option<String>>,
+    pub seed: Mutex<Option<u64>>,
+    pub sample_period_ms: Mutex<u64>,
+    pub emitted_samples: Arc<Mutex<u64>>,
+    pub last_error: Arc<Mutex<Option<String>>>,
+}
+
+/// Capture-only lifecycle for a physical serial experiment.  This state never
+/// owns a serial writer, so it cannot issue hardware commands or be confused
+/// with the virtual MCU source.
+pub struct SerialExperimentState {
+    pub session: Mutex<Option<SerialExperimentSession>>,
+    pub raw_file: Mutex<Option<File>>,
+    pub capture_file: Mutex<Option<File>>,
+    /// Incomplete OctoLink frames retained across arbitrary serial read chunk
+    /// boundaries so binary MCU sequence/timestamp metadata is observable.
+    pub binary_frame_buffer: Mutex<Vec<u8>>,
+}
+
+pub struct SerialExperimentSession {
+    pub phase: String,
+    pub run_id: String,
+    pub run_dir: PathBuf,
+    pub port_name: String,
+    pub experiment_name: Option<String>,
+    pub experiment_role: String,
+    pub armed_at_ms: u128,
+    pub started_at_ms: Option<u128>,
+    pub finished_at_ms: Option<u128>,
+    pub abort_reason: Option<String>,
+    pub received_chunks: u64,
+    pub received_bytes: u64,
+    pub mcu_timestamp_count: u64,
+    pub first_mcu_timestamp_ms: Option<u64>,
+    pub last_mcu_timestamp_ms: Option<u64>,
+    pub mcu_sequence_count: u64,
+    pub first_mcu_sequence: Option<u64>,
+    pub last_mcu_sequence: Option<u64>,
+    pub dropped_sequence_count: u64,
+    pub out_of_order_sequence_count: u64,
+    pub last_error: Option<String>,
+}
+
 pub fn init_openocd_state() -> OpenOcdProcessState {
     OpenOcdProcessState {
         child: Mutex::new(None),
@@ -722,6 +780,8 @@ pub fn init_gdb_state() -> GdbProcessState {
         last_config: Mutex::new(None),
         connected_to_target: Arc::new(Mutex::new(false)),
         target_state: Arc::new(Mutex::new("unknown".to_string())),
+        target_state_source: Arc::new(Mutex::new("lifecycle".to_string())),
+        target_state_updated_at_ms: Arc::new(Mutex::new(None)),
         last_stop_reason: Arc::new(Mutex::new(None)),
         last_exit_code: Mutex::new(None),
         next_token: Mutex::new(1001),
@@ -767,6 +827,27 @@ pub fn init_serial_port_state() -> SerialPortState {
         rx_bytes: Arc::new(Mutex::new(0)),
         tx_bytes: Arc::new(Mutex::new(0)),
         last_error: Arc::new(Mutex::new(None)),
+    }
+}
+
+pub fn init_virtual_mcu_state() -> VirtualMcuState {
+    VirtualMcuState {
+        running: Arc::new(AtomicBool::new(false)),
+        generation: Arc::new(AtomicU64::new(0)),
+        session_id: Mutex::new(None),
+        seed: Mutex::new(None),
+        sample_period_ms: Mutex::new(20),
+        emitted_samples: Arc::new(Mutex::new(0)),
+        last_error: Arc::new(Mutex::new(None)),
+    }
+}
+
+pub fn init_serial_experiment_state() -> SerialExperimentState {
+    SerialExperimentState {
+        session: Mutex::new(None),
+        raw_file: Mutex::new(None),
+        capture_file: Mutex::new(None),
+        binary_frame_buffer: Mutex::new(Vec::new()),
     }
 }
 

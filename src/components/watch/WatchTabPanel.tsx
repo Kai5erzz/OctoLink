@@ -209,7 +209,7 @@ export function WatchTabPanel({
             })()}
           </>
         ) : (
-          <p className="watch-hint">{t.selectFromRight}</p>
+          <p className="watch-hint">{t.addWatch}</p>
         )}
       </div>
 

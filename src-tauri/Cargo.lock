@@ -2402,7 +2402,7 @@ dependencies = [
 
 [[package]]
 name = "octolink"
-version = "0.1.8"
+version = "0.2.6"
 dependencies = [
  "gimli",
  "object",
@@ -4117,6 +4117,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",

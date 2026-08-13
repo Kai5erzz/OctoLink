@@ -2,7 +2,7 @@ use std::io::{Read, Write};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::serial::port::{
     make_serial_status, map_data_bits, map_flow_control, map_parity, map_stop_bits,
@@ -142,13 +142,21 @@ pub fn open_serial_inner(
                 if let Ok(mut rx) = rx_bytes.lock() {
                     *rx += bytes.len() as u64;
                 }
+                let received_at_ms = timestamp_ms();
+                let experiment = app.state::<crate::state::SerialExperimentState>();
+                crate::serial::experiment::record_serial_bytes(
+                    &experiment,
+                    port_name,
+                    &bytes,
+                    received_at_ms,
+                );
                 let _ = app.emit(
                     "serial-rx",
                     SerialRxEvent {
                         port_name: port_name.to_string(),
                         bytes,
                         text_lossy,
-                        timestamp_ms: timestamp_ms(),
+                        timestamp_ms: received_at_ms,
                     },
                 );
                 buf.clear();

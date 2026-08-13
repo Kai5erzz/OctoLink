@@ -1,7 +1,8 @@
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use tauri::AppHandle;
 
+use crate::process::no_window_command;
 use crate::state::OfflineSymbolIndexerState;
 use crate::symbols::offline_gdb::send_offline_mi_command;
 use crate::symbols::offline_gdb::start_offline_gdb_reader;
@@ -44,7 +45,7 @@ pub fn start_offline_symbol_indexer(
         return Err("ELF path is required".to_string());
     }
 
-    let mut child = Command::new(&gdb_exe)
+    let mut child = no_window_command(&gdb_exe)
         .args(&["-q", "-nx", "--interpreter=mi2", &elf])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

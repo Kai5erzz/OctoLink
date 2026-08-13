@@ -1,6 +1,6 @@
 use serde_json::json;
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -8,6 +8,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::gdb::mi::send_gdb_mi_command_wait;
+use crate::process::no_window_command;
 use crate::state::{
     DebugInspectorState, GdbProcessState, InspectorBreakpointInfo, InspectorTargetSummary,
 };
@@ -20,6 +21,19 @@ use crate::utils::time::timestamp_ms;
 #[derive(Clone, serde::Serialize)]
 struct InspectorChangesPayload {
     changes: Vec<String>,
+}
+
+fn async_execution_state(line: &str) -> Option<&'static str> {
+    let record = line
+        .trim_start()
+        .trim_start_matches(|ch: char| ch.is_ascii_digit());
+    if record.starts_with("*running") {
+        Some("running")
+    } else if record.starts_with("*stopped") {
+        Some("stopped")
+    } else {
+        None
+    }
 }
 
 fn extract_mi_value(raw: &str, key: &str) -> Option<String> {
@@ -261,7 +275,7 @@ pub fn start_gdb_process(
         .map(|p| p.trim().to_string())
         .unwrap_or_else(|| "arm-none-eabi-gdb".to_string());
 
-    let mut child = Command::new(&gdb_exe)
+    let mut child = no_window_command(&gdb_exe)
         .args(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -304,6 +318,20 @@ pub fn start_gdb_process(
         let mut ts = state.target_state.lock().map_err(|e| e.to_string())?;
         *ts = "unknown".to_string();
     }
+    {
+        let mut source = state
+            .target_state_source
+            .lock()
+            .map_err(|e| e.to_string())?;
+        *source = "lifecycle".to_string();
+    }
+    {
+        let mut updated = state
+            .target_state_updated_at_ms
+            .lock()
+            .map_err(|e| e.to_string())?;
+        *updated = Some(timestamp_ms());
+    }
 
     {
         let mut ls = state.last_stop_reason.lock().map_err(|e| e.to_string())?;
@@ -330,6 +358,8 @@ pub fn start_gdb_process(
     let accumulators_for_thread = state.pending_accumulators.clone();
     let connected_for_thread = Arc::clone(&state.connected_to_target);
     let target_state_for_thread = Arc::clone(&state.target_state);
+    let target_state_source_for_thread = Arc::clone(&state.target_state_source);
+    let target_state_updated_at_for_thread = Arc::clone(&state.target_state_updated_at_ms);
     let last_stop_reason_for_thread = Arc::clone(&state.last_stop_reason);
     let running_seq_for_thread = Arc::clone(&state.target_running_seq);
     let stopped_seq_for_thread = Arc::clone(&state.target_stopped_seq);
@@ -391,9 +421,16 @@ pub fn start_gdb_process(
                             }
                         }
 
-                        if line_str.contains("*running") || line_str.contains("^running") {
+                        let async_state = async_execution_state(line_str);
+                        if async_state == Some("running") {
                             if let Ok(mut ts) = target_state_for_thread.lock() {
                                 *ts = "running".to_string();
+                            }
+                            if let Ok(mut source) = target_state_source_for_thread.lock() {
+                                *source = "gdb_async_running".to_string();
+                            }
+                            if let Ok(mut updated) = target_state_updated_at_for_thread.lock() {
+                                *updated = Some(timestamp_ms());
                             }
                             if let Ok(mut ls) = last_stop_reason_for_thread.lock() {
                                 *ls = None;
@@ -418,9 +455,15 @@ pub fn start_gdb_process(
                                 *seq += 1;
                             }
                         }
-                        if line_str.contains("*stopped") || line_str.contains("stopped-threads") {
+                        if async_state == Some("stopped") {
                             if let Ok(mut ts) = target_state_for_thread.lock() {
                                 *ts = "stopped".to_string();
+                            }
+                            if let Ok(mut source) = target_state_source_for_thread.lock() {
+                                *source = "gdb_async_stopped".to_string();
+                            }
+                            if let Ok(mut updated) = target_state_updated_at_for_thread.lock() {
+                                *updated = Some(timestamp_ms());
                             }
                             if let Ok(mut ls) = last_stop_reason_for_thread.lock() {
                                 *ls = Some(line_str.trim().to_string());
@@ -441,16 +484,6 @@ pub fn start_gdb_process(
                                     ],
                                 },
                             );
-                        }
-                        if line_str.contains("target halted")
-                            || line_str.contains("@\"target halted")
-                            || line_str.contains("halted")
-                        {
-                            if let Ok(mut ts) = target_state_for_thread.lock() {
-                                if *ts != "stopped" {
-                                    *ts = "stopped".to_string();
-                                }
-                            }
                         }
                         if line_str.starts_with("=breakpoint-modified")
                             || line_str.starts_with("=breakpoint-created")
@@ -721,5 +754,32 @@ pub fn get_gdb_status_from_state(state: &GdbProcessState) -> GdbStatus {
             last_exit_code: *ec,
             message: "GDB is not running".to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::async_execution_state;
+
+    #[test]
+    fn execution_state_accepts_only_async_records() {
+        assert_eq!(
+            async_execution_state("*running,thread-id=\"all\""),
+            Some("running")
+        );
+        assert_eq!(
+            async_execution_state("1007*stopped,reason=\"breakpoint-hit\""),
+            Some("stopped")
+        );
+        assert_eq!(async_execution_state("1008^running"), None);
+        assert_eq!(
+            async_execution_state("@\"target halted due to debug-request\""),
+            None
+        );
+        assert_eq!(async_execution_state("monitor: CPU halted"), None);
+        assert_eq!(
+            async_execution_state("thread-info,stopped-threads=\"all\""),
+            None
+        );
     }
 }

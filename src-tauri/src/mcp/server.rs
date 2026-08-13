@@ -39,6 +39,19 @@ fn inspector_result_preview(result: &ToolResult) -> Cow<'_, str> {
     ))
 }
 
+fn tool_result_succeeded(result: &ToolResult) -> bool {
+    if result.is_error == Some(true) {
+        return false;
+    }
+    let Some(text) = result.content.first().map(|content| content.text.as_str()) else {
+        return true;
+    };
+    serde_json::from_str::<serde_json::Value>(text)
+        .ok()
+        .and_then(|value| value.get("success").and_then(|success| success.as_bool()))
+        .unwrap_or(true)
+}
+
 /// Runs the MCP TCP server on `127.0.0.1:port`.
 /// Each accepted connection is handled on its own thread so that the accept loop
 /// can immediately return to accepting new connections (concurrent clients).
@@ -278,7 +291,7 @@ fn handle_tools_call(
     let result = tools::call_tool(name, app, arguments, context);
 
     // Record the tool call in the Debug Inspector timeline (best-effort, never fails)
-    let success = result.is_error != Some(true);
+    let success = tool_result_succeeded(&result);
     let result_preview = inspector_result_preview(&result);
     let args_value = arguments.cloned().unwrap_or_else(|| json!({}));
     crate::commands::inspector::record_mcp_tool_event(
@@ -313,5 +326,16 @@ mod tests {
         let preview = inspector_result_preview(&result);
         assert!(preview.ends_with("...[inspector preview truncated]"));
         assert!(preview.len() < INSPECTOR_RESULT_PREVIEW_BYTES + 64);
+    }
+
+    #[test]
+    fn business_failure_is_recorded_as_failed_timeline_event() {
+        assert!(!tool_result_succeeded(&ToolResult::text(
+            r#"{"success":false,"error":"target running"}"#
+        )));
+        assert!(tool_result_succeeded(&ToolResult::text(
+            r#"{"success":true}"#
+        )));
+        assert!(!tool_result_succeeded(&ToolResult::error("denied")));
     }
 }

@@ -1,8 +1,9 @@
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use tauri::AppHandle;
 
 use crate::gdb::mi::send_gdb_mi_command_wait;
 use crate::gdb::watch_display::{extract_gdb_console_text, parse_display_line};
+use crate::process::no_window_command;
 use crate::state::GdbProcessState;
 use crate::symbols::elf::classify_nm_type;
 use crate::symbols::nm::{resolve_nm_exe_path, resolve_nm_path};
@@ -256,7 +257,7 @@ pub fn list_elf_symbols(request: ListElfSymbolsRequest) -> Result<ListElfSymbols
     ];
     let cmd_str = format!("{} {}", nm_exe, args.join(" "));
 
-    let output = Command::new(&nm_exe)
+    let output = no_window_command(&nm_exe)
         .args(&args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1986,7 +1987,7 @@ pub fn offline_nm_list_variables(
     if !std::path::Path::new(&req.elf_path).exists() {
         return Err(format!("ELF not found: {}", req.elf_path));
     }
-    let mut cmd = Command::new(&nm_exe);
+    let mut cmd = no_window_command(&nm_exe);
     cmd.arg("-S")
         .arg("--defined-only")
         .arg("--demangle")

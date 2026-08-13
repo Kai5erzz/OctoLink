@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
 use crate::gdb::eval::{evaluate_expression_inner, set_gdb_variable_inner};
-use crate::gdb::target::{continue_target_inner, interrupt_target_inner};
+use crate::gdb::target::{
+    continue_target_inner, interrupt_target_inner, target_state_has_async_confirmation,
+};
 use crate::state::GdbProcessState;
 use crate::utils::process::check_child_alive;
 
@@ -80,13 +82,8 @@ pub fn pid_write_transaction(
     let should_resume = target_state_before == "running";
     let timeout_ms = request.timeout_ms.unwrap_or(2500).clamp(500, 10_000);
 
-    if should_resume {
+    if !target_state_has_async_confirmation(&state, "stopped", "gdb_async_stopped") {
         interrupt_target_inner(&app, &state, true)?;
-    } else if target_state_before != "stopped" {
-        return Err(format!(
-            "Target state is '{}'; connect and halt the target before writing PID gains",
-            target_state_before
-        ));
     }
 
     let mut entries = request

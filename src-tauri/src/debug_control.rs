@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
@@ -13,6 +13,7 @@ use crate::commands::openocd::{get_openocd_status_inner, start_openocd_inner, st
 use crate::gdb::mi::send_gdb_mi_command_wait;
 use crate::gdb::process::{get_gdb_status_from_state, start_gdb_process, stop_gdb_process};
 use crate::gdb::target::interrupt_target_inner;
+use crate::process::no_window_command;
 use crate::session_control::{
     display_command, effective_openocd_config, inspect_debug_ports, ActiveWorkspaceConfig,
     CaptureTraceContext, DebugJob, DebugSessionControlState, FirmwareIdentity, LastFlashRecord,
@@ -1220,10 +1221,15 @@ pub fn configure_diagnostic_watch_set(
         "appliedToUi": applied_to_ui,
         "uiReceipt": ui_receipt,
         "mappingCoverageSufficient": mapping_coverage_sufficient,
+        "pollingConfigured": ui_receipt.as_ref().is_some_and(|receipt| receipt.polling),
+        "streaming": false,
+        "dataReady": false,
+        "sampleCount": 0,
+        "evidenceStatus": "insufficient_data",
         "evidenceSufficient": false,
-        "nextTool": if applied_to_ui { Value::Null } else { json!("telemetry_watch_set_status") },
+        "nextTool": "telemetry_watch_set_status",
         "next": if applied_to_ui {
-            "Collect telemetry samples before drawing a hardware conclusion."
+            "The watch set is applied in the UI, but that does not prove data arrived. Poll telemetry_watch_set_status until dataReady=true before drawing a hardware conclusion."
         } else {
             "The main UI has not confirmed the watch set. Poll telemetry_watch_set_status with requestId before collecting samples."
         },
@@ -1420,12 +1426,12 @@ fn command_is_available(executable: &str) -> bool {
         return path.is_file();
     }
     #[cfg(windows)]
-    return Command::new("where")
+    return no_window_command("where")
         .arg(executable)
         .output()
         .is_ok_and(|output| output.status.success());
     #[cfg(not(windows))]
-    return Command::new("sh")
+    return no_window_command("sh")
         .args([
             "-c",
             &format!("command -v '{}'", executable.replace('\'', "'\\''")),
@@ -1470,7 +1476,7 @@ fn run_command_capture(
     args: &[String],
     timeout_ms: u64,
 ) -> Result<CommandCapture, String> {
-    let mut child = Command::new(executable)
+    let mut child = no_window_command(executable)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

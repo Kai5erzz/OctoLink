@@ -1,0 +1,923 @@
+.octolab-workbench {
+  container: octolab / inline-size;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 22px 26px 34px;
+  color: var(--text);
+  background:
+    linear-gradient(color-mix(in srgb, var(--border) 18%, transparent) 1px, transparent 1px),
+    linear-gradient(90deg, color-mix(in srgb, var(--border) 18%, transparent) 1px, transparent 1px),
+    var(--bg);
+  background-size: 28px 28px;
+}
+
+.octolab-hero,
+.octolab-control-bar,
+.octolab-card-heading,
+.octolab-history-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+}
+
+.octolab-hero { min-height: 64px; margin-bottom: 14px; }
+.octolab-hero h1 { margin: 4px 0 3px; font-size: clamp(21px, 2vw, 27px); line-height: 1.15; letter-spacing: -.02em; }
+.octolab-hero p { margin: 0; color: var(--muted); font-size: 11px; }
+.octolab-eyebrow,
+.octolab-card-kicker {
+  color: var(--accent);
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .14em;
+}
+
+.octolab-engine-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+}
+.octolab-engine-pill span { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.octolab-engine-pill.ready { color: var(--success); border-color: color-mix(in srgb, var(--success) 40%, var(--border)); }
+.octolab-engine-pill.ready span { background: var(--success); box-shadow: 0 0 0 4px color-mix(in srgb, var(--success) 16%, transparent); }
+.octolab-engine-pill.offline { color: var(--danger); }
+.octolab-engine-pill.offline span { background: var(--danger); }
+
+.octolab-hero-status { display: flex; align-items: center; gap: 8px; }
+.octolab-version-chip {
+  display: grid;
+  place-items: center;
+  min-width: 34px;
+  height: 30px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font: 750 10px/1 "IBM Plex Mono", ui-monospace, monospace;
+}
+
+.octolab-workflow {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  overflow: hidden;
+  margin-bottom: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  box-shadow: 0 6px 18px rgba(70, 54, 33, .035);
+}
+.octolab-workflow-step {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 58px;
+  padding: 10px 13px;
+  color: var(--muted);
+}
+.octolab-workflow-step:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 13px;
+  right: 0;
+  bottom: 13px;
+  width: 1px;
+  background: var(--border);
+}
+.octolab-workflow-step > span {
+  display: grid;
+  place-items: center;
+  width: 25px;
+  height: 25px;
+  flex: 0 0 auto;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--surface-3);
+  font: 750 10px/1 "IBM Plex Mono", ui-monospace, monospace;
+}
+.octolab-workflow-step > div { display: grid; min-width: 0; gap: 2px; }
+.octolab-workflow-step strong { overflow: hidden; color: var(--text); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.octolab-workflow-step small { overflow: hidden; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.octolab-workflow-step.ready,
+.octolab-workflow-step.active { background: color-mix(in srgb, var(--accent-bg) 42%, var(--surface-2)); color: var(--accent); }
+.octolab-workflow-step.ready > span,
+.octolab-workflow-step.active > span { border-color: color-mix(in srgb, var(--accent) 54%, var(--border)); background: var(--accent); color: #fff; }
+.octolab-workflow-step.complete { color: var(--success); }
+.octolab-workflow-step.complete > span { border-color: color-mix(in srgb, var(--success) 48%, var(--border)); background: var(--success-bg); color: var(--success); }
+
+.octolab-launch-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(250px, 292px);
+  align-items: start;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.octolab-launch-panel,
+.octolab-run-config {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  box-shadow: 0 8px 24px rgba(70, 54, 33, .045);
+}
+.octolab-launch-panel { display: grid; align-content: start; gap: 13px; padding: 17px 18px; }
+.octolab-run-config { display: grid; align-content: start; gap: 12px; padding: 15px; }
+.octolab-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.octolab-section-heading h2 { margin: 3px 0 0; font-size: 15px; line-height: 1.2; }
+.octolab-section-heading.compact h2 { font-size: 14px; }
+.octolab-source-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.octolab-source-tabs button {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  min-height: 48px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-3);
+  color: var(--muted);
+  text-align: left;
+  cursor: pointer;
+}
+.octolab-source-tabs button:hover { border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); }
+.octolab-source-tabs button.active { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); background: var(--accent-bg); color: var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }
+.octolab-source-tabs button > span { display: grid; place-items: center; width: 25px; height: 25px; border-radius: 6px; background: var(--surface); color: inherit; font: 800 9px/1 "IBM Plex Mono", ui-monospace, monospace; }
+.octolab-source-tabs button > div { display: grid; min-width: 0; gap: 2px; }
+.octolab-source-tabs strong,
+.octolab-source-tabs small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.octolab-source-tabs strong { color: var(--text); font-size: 10px; }
+.octolab-source-tabs small { font-size: 8px; }
+.octolab-source-choice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 72px;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--border));
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--accent-bg) 34%, var(--surface-3));
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.octolab-source-choice.compact-source { min-height: 58px; padding-block: 9px; }
+.octolab-source-choice.physical.available { border-color: color-mix(in srgb, var(--success) 42%, var(--border)); box-shadow: inset 3px 0 0 var(--success); }
+.octolab-source-choice.physical.unavailable { border-color: var(--border); background: var(--surface-3); box-shadow: inset 3px 0 0 var(--muted); }
+.octolab-source-choice.physical .octolab-source-icon { background: var(--text); }
+.octolab-source-icon {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 9px;
+  background: var(--accent);
+  color: #fff;
+  font: 800 13px/1 "IBM Plex Mono", ui-monospace, monospace;
+}
+.octolab-source-copy { display: grid; min-width: 0; gap: 4px; }
+.octolab-source-copy strong { font-size: 12px; }
+.octolab-source-copy span { color: var(--muted); font-size: 10px; line-height: 1.45; }
+.octolab-source-tag { padding: 5px 7px; border-radius: 999px; background: var(--surface); color: var(--accent); font-size: 9px; font-weight: 700; }
+.octolab-launch-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.octolab-primary-action { min-width: 170px; min-height: 38px; padding-inline: 17px; box-shadow: 0 6px 14px color-mix(in srgb, var(--accent) 18%, transparent); }
+.octolab-primary-action > span { margin-right: 7px; font-size: 9px; }
+.octolab-launch-actions .octolab-secondary-button { min-height: 38px; }
+.octolab-danger-button { min-height: 38px; padding: 0 15px; border: 1px solid color-mix(in srgb, var(--danger) 55%, var(--border)); border-radius: 8px; background: color-mix(in srgb, var(--danger) 8%, var(--surface)); color: var(--danger); font-size: 11px; font-weight: 700; cursor: pointer; }
+.octolab-danger-button:disabled { cursor: not-allowed; opacity: .55; }
+.octolab-safety-ack { display: grid; gap: 7px; padding: 10px 11px; border: 1px solid color-mix(in srgb, var(--warning) 35%, var(--border)); border-radius: 8px; background: color-mix(in srgb, var(--warning) 6%, var(--surface-3)); }
+.octolab-safety-ack label { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 8px; color: var(--muted); font-size: 9px; line-height: 1.45; cursor: pointer; }
+.octolab-safety-ack input { width: 13px; height: 13px; margin: 1px 0 0; accent-color: var(--accent); }
+.octolab-capture-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.octolab-capture-stats > div { display: grid; gap: 4px; min-width: 0; padding: 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface-3); }
+.octolab-capture-stats span { overflow: hidden; color: var(--muted); font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }
+.octolab-capture-stats strong { overflow: hidden; font: 700 11px/1.2 "IBM Plex Mono", ui-monospace, monospace; text-overflow: ellipsis; white-space: nowrap; }
+
+.octolab-seed-field { display: grid; gap: 5px; color: var(--muted); font-size: 10px; font-weight: 700; }
+.octolab-seed-field input {
+  width: 100%;
+  height: 34px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  font: 650 11px/1 "IBM Plex Mono", ui-monospace, monospace;
+}
+.octolab-seed-field input:focus { outline: 2px solid color-mix(in srgb, var(--accent) 18%, transparent); border-color: var(--accent); }
+.octolab-seed-field input[aria-invalid="true"] { border-color: var(--danger); }
+.octolab-seed-field small { font-size: 9px; font-weight: 400; line-height: 1.4; }
+.octolab-config-list { display: grid; gap: 1px; overflow: hidden; margin: 0; border: 1px solid var(--border); border-radius: 7px; background: var(--border); }
+.octolab-config-list > div { display: flex; justify-content: space-between; gap: 10px; padding: 8px 9px; background: var(--surface-3); }
+.octolab-config-list dt { color: var(--muted); font-size: 9px; }
+.octolab-config-list dd { overflow: hidden; margin: 0; color: var(--text); font: 650 9px/1.2 "IBM Plex Mono", ui-monospace, monospace; text-overflow: ellipsis; white-space: nowrap; }
+.octolab-run-config .octolab-diagnostic { display: grid; gap: 5px; margin: 0; padding: 10px; border-radius: 7px; font-size: 10px; }
+.octolab-run-config .octolab-diagnostic > div { display: flex; align-items: center; gap: 6px; }
+.octolab-run-config .octolab-diagnostic > div > span { width: 6px; height: 6px; border-radius: 50%; background: var(--danger); }
+.octolab-run-config .octolab-diagnostic p { margin: 0; color: var(--muted); font-size: 9px; line-height: 1.45; }
+.octolab-text-button { justify-self: start; padding: 0; border: 0; background: transparent; color: var(--danger); font-size: 9px; font-weight: 700; cursor: pointer; }
+.octolab-config-more { border-top: 1px solid var(--border); }
+.octolab-config-more > summary { padding-top: 10px; color: var(--muted); cursor: pointer; font-size: 9px; list-style: none; }
+.octolab-config-more > summary::after { content: "+"; float: right; color: var(--accent); }
+.octolab-config-more[open] > summary::after { content: "−"; }
+.octolab-config-more > summary::-webkit-details-marker { display: none; }
+.octolab-config-more > div { display: grid; gap: 7px; margin-top: 9px; color: var(--muted); font-size: 9px; }
+.octolab-config-more code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.octolab-config-more .octolab-secondary-button { width: 100%; }
+.octolab-capture-boundary { display: grid; gap: 4px; padding: 9px 10px; border-left: 3px solid var(--warning); background: color-mix(in srgb, var(--warning) 7%, var(--surface-3)); }
+.octolab-capture-boundary strong { color: var(--warning); font-size: 9px; }
+.octolab-capture-boundary span { color: var(--muted); font-size: 9px; line-height: 1.45; }
+
+.octolab-role-field { display: grid; gap: 6px; color: var(--muted); font-size: 10px; font-weight: 700; }
+.octolab-role-field > small { font-size: 9px; font-weight: 400; line-height: 1.4; }
+.octolab-role-switch { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.octolab-role-switch button {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-3);
+  color: var(--muted);
+  text-align: left;
+  cursor: pointer;
+}
+.octolab-role-switch button:hover:not(:disabled) { border-color: color-mix(in srgb, var(--accent) 38%, var(--border)); }
+.octolab-role-switch button.active { border-color: color-mix(in srgb, var(--accent) 58%, var(--border)); background: var(--accent-bg); box-shadow: inset 0 -2px 0 var(--accent); }
+.octolab-role-switch button:disabled { cursor: not-allowed; opacity: .68; }
+.octolab-role-switch strong { overflow: hidden; color: var(--text); font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.octolab-role-switch small { font-size: 8px; font-weight: 400; }
+
+.octolab-physical-runs {
+  display: grid;
+  gap: 14px;
+  margin-bottom: 14px;
+  padding: 17px 18px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  box-shadow: 0 8px 24px rgba(70, 54, 33, .045);
+}
+.octolab-physical-runs-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; }
+.octolab-physical-runs-heading h2 { margin: 3px 0 5px; font-size: 15px; }
+.octolab-physical-runs-heading p { max-width: 700px; margin: 0; color: var(--muted); font-size: 10px; line-height: 1.5; }
+.octolab-physical-runs-heading .octolab-secondary-button { flex: 0 0 auto; }
+.octolab-run-pair-grid { display: grid; grid-template-columns: minmax(0, 1fr) 44px minmax(0, 1fr); align-items: stretch; gap: 8px; }
+.octolab-run-column { min-width: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-3); }
+.octolab-run-column-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 55px; padding: 9px 11px; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--surface) 56%, var(--surface-3)); }
+.octolab-run-column-heading > div { display: flex; align-items: center; min-width: 0; gap: 9px; }
+.octolab-run-column-heading > div > span { display: grid; place-items: center; width: 26px; height: 26px; flex: 0 0 auto; border-radius: 6px; background: var(--accent-bg); color: var(--accent); font: 750 9px/1 "IBM Plex Mono", ui-monospace, monospace; }
+.octolab-run-column-heading > div > div { display: grid; min-width: 0; gap: 2px; }
+.octolab-run-column-heading strong,
+.octolab-run-column-heading small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.octolab-run-column-heading strong { font-size: 10px; }
+.octolab-run-column-heading small { color: var(--muted); font-size: 8px; }
+.octolab-run-column-heading b { flex: 0 0 auto; padding: 4px 6px; border-radius: 999px; background: var(--success-bg); color: var(--success); font: 700 8px/1 "IBM Plex Mono", ui-monospace, monospace; }
+.octolab-run-list { display: grid; gap: 5px; max-height: 238px; overflow-y: auto; padding: 7px; }
+.octolab-run-list-empty { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 9px; min-height: 68px; padding: 10px; border: 1px dashed var(--border); border-radius: 7px; color: var(--muted); }
+.octolab-run-list-empty > span { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--surface); color: var(--accent); font-size: 16px; }
+.octolab-run-list-empty p { margin: 0; font-size: 9px; line-height: 1.45; }
+.octolab-run-item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 9px; width: 100%; min-width: 0; min-height: 52px; padding: 8px 9px; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--text); text-align: left; cursor: pointer; }
+.octolab-run-item:hover:not(:disabled) { border-color: var(--border); background: var(--surface); }
+.octolab-run-item.selected { border-color: color-mix(in srgb, var(--accent) 58%, var(--border)); background: var(--accent-bg); box-shadow: inset 3px 0 0 var(--accent); }
+.octolab-run-item:disabled { cursor: not-allowed; opacity: .66; }
+.octolab-run-radio { width: 13px; height: 13px; border: 1px solid var(--border-strong); border-radius: 50%; background: var(--surface); }
+.octolab-run-item.selected .octolab-run-radio { border: 4px solid var(--accent); }
+.octolab-run-copy { display: grid; min-width: 0; gap: 4px; }
+.octolab-run-copy strong,
+.octolab-run-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.octolab-run-copy strong { font-size: 10px; }
+.octolab-run-copy small { color: var(--muted); font: 8px/1.2 "IBM Plex Mono", ui-monospace, monospace; }
+.octolab-run-integrity { flex: 0 0 auto; padding: 4px 6px; border-radius: 999px; font-size: 8px; font-weight: 700; }
+.octolab-run-integrity.verified { background: var(--success-bg); color: var(--success); }
+.octolab-run-integrity.warning { background: color-mix(in srgb, var(--warning) 11%, transparent); color: var(--warning); }
+.octolab-pair-connector { display: grid; place-content: center; justify-items: center; gap: 5px; color: var(--accent); }
+.octolab-pair-connector > span { display: grid; place-items: center; width: 28px; height: 28px; border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border)); border-radius: 50%; background: var(--accent-bg); font-size: 13px; }
+.octolab-pair-connector small { color: var(--muted); font: 700 7px/1 "IBM Plex Mono", ui-monospace, monospace; writing-mode: vertical-rl; }
+.octolab-pair-action { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding-top: 12px; border-top: 1px solid var(--border); }
+.octolab-pair-action > div { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 9px; min-width: 0; }
+.octolab-pair-action > div > span { display: grid; place-items: center; width: 27px; height: 27px; border-radius: 50%; background: var(--surface-3); color: var(--muted); font: 750 10px/1 "IBM Plex Mono", ui-monospace, monospace; }
+.octolab-pair-action > div.ready > span { background: var(--success-bg); color: var(--success); }
+.octolab-pair-action p { display: grid; gap: 3px; margin: 0; }
+.octolab-pair-action strong { font-size: 10px; }
+.octolab-pair-action small { color: var(--muted); font-size: 9px; font-weight: 400; line-height: 1.4; }
+.octolab-pair-action .octolab-run-button { flex: 0 0 auto; }
+.octolab-run-library-error { margin: -5px 0 0; }
+
+.octolab-empty-stage {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(180px, .6fr);
+  align-items: center;
+  gap: 18px;
+  min-height: 118px;
+  padding: 18px 20px;
+  border: 1px dashed color-mix(in srgb, var(--border) 85%, var(--accent));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-2) 88%, transparent);
+}
+.octolab-empty-mark { display: grid; place-items: center; width: 54px; height: 54px; border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border)); border-radius: 12px; background: var(--accent-bg); color: var(--accent); }
+.octolab-empty-mark span { font: 800 27px/1 Georgia, serif; transform: rotate(-8deg); }
+.octolab-empty-stage h2 { margin: 3px 0 5px; font-size: 14px; }
+.octolab-empty-stage p { max-width: 580px; margin: 0; color: var(--muted); font-size: 10px; line-height: 1.55; }
+.octolab-empty-preview { display: grid; gap: 6px; }
+.octolab-empty-preview span { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 9px; }
+.octolab-empty-preview i { width: 6px; height: 6px; border-radius: 50%; background: var(--border-strong); }
+
+.octolab-virtual-mcu { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px 18px; align-items: center; margin-bottom: 16px; padding: 14px 16px; border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border)); border-radius: 12px; background: var(--surface-2); }
+.octolab-virtual-mcu > div:first-child { display: grid; gap: 4px; }
+.octolab-virtual-mcu strong { font-size: 13px; }
+.octolab-virtual-mcu small { color: var(--muted); font-size: 11px; }
+.octolab-virtual-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.octolab-virtual-state { padding: 5px 8px; border-radius: 999px; background: var(--surface-3); color: var(--muted); font: 700 10px/1 "IBM Plex Mono", monospace; }
+.octolab-virtual-state.running { color: var(--success); background: color-mix(in srgb, var(--success) 14%, transparent); }
+.octolab-serial-progress { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.octolab-serial-progress span { min-width: 0; padding: 7px 9px; border-radius: 7px; background: var(--surface-3); color: var(--muted); font: 700 9px/1.2 "IBM Plex Mono", monospace; text-align: center; }
+.octolab-serial-progress span.active { background: var(--accent-bg); color: var(--accent); }
+.octolab-serial-progress span.complete { background: var(--success-bg); color: var(--success); }
+.octolab-virtual-error, .octolab-virtual-bundles { grid-column: 1 / -1; overflow-wrap: anywhere; margin: -3px 0 0; font: 10px/1.45 "IBM Plex Mono", monospace; }
+.octolab-virtual-error { color: var(--danger); }
+.octolab-virtual-bundles { color: var(--muted); }
+
+.octolab-phase-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  overflow: hidden;
+  margin-bottom: 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--border);
+}
+.octolab-phase { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 11px 13px; background: var(--surface-2); color: var(--muted); }
+.octolab-phase > span { display: grid; place-items: center; width: 24px; height: 24px; flex: 0 0 auto; border: 1px solid var(--border); border-radius: 50%; font: 700 11px/1 "IBM Plex Mono", monospace; }
+.octolab-phase div { display: grid; min-width: 0; }
+.octolab-phase strong { overflow: hidden; color: inherit; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.octolab-phase small { margin-top: 2px; font-size: 10px; }
+.octolab-phase.complete { color: var(--success); }
+.octolab-phase.active { color: var(--accent); background: var(--accent-bg); }
+.octolab-phase.active > span { border-color: var(--accent); animation: octolab-pulse 1s ease-in-out infinite alternate; }
+
+.octolab-diagnostic,
+.octolab-run-error {
+  margin-bottom: 14px;
+  padding: 13px 15px;
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--border));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--danger) 8%, var(--surface-2));
+  color: var(--danger);
+  font-size: 12px;
+}
+.octolab-diagnostic p { margin: 5px 0; color: var(--text); }
+.octolab-diagnostic ul { margin: 8px 0 10px; padding-left: 20px; color: var(--muted); }
+.octolab-run-error { display: flex; gap: 10px; }
+.octolab-run-error span { color: var(--text); }
+
+.octolab-control-bar {
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+.octolab-control-bar label { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 11px; font-weight: 700; }
+.octolab-seed-control { display: grid; gap: 4px; }
+.octolab-seed-error { max-width: 240px; color: var(--danger); font-size: 9px; line-height: 1.3; }
+.octolab-control-bar input { width: 126px; height: 34px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); font-family: "IBM Plex Mono", monospace; }
+.octolab-control-bar input[aria-invalid="true"] { border-color: var(--danger); box-shadow: 0 0 0 2px color-mix(in srgb, var(--danger) 10%, transparent); }
+.octolab-run-button,
+.octolab-secondary-button {
+  min-height: 34px;
+  padding: 0 15px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--accent);
+  color: white;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.octolab-run-button:disabled { border-color: var(--border); background: var(--surface-3); color: var(--muted); cursor: not-allowed; }
+.octolab-secondary-button { border-color: var(--border); background: var(--surface); color: var(--text); }
+.octolab-secondary-button:disabled { color: var(--muted); cursor: not-allowed; opacity: .7; }
+.octolab-runtime-meta { display: grid; gap: 2px; margin-left: auto; color: var(--muted); font-size: 10px; text-align: right; }
+
+.octolab-content-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(210px, 260px); align-items: start; gap: 14px; }
+.octolab-results { display: grid; gap: 14px; min-width: 0; }
+.octolab-card,
+.octolab-history { min-width: 0; padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); box-shadow: var(--shadow); }
+.octolab-card-heading { align-items: flex-start; margin-bottom: 13px; }
+.octolab-card-heading h2,
+.octolab-history-heading h2 { margin: 3px 0 0; font-size: 16px; }
+.octolab-verdict { padding: 7px 10px; border-radius: 7px; font: 800 11px/1 "IBM Plex Mono", monospace; }
+.octolab-verdict.pass { background: color-mix(in srgb, var(--success) 15%, transparent); color: var(--success); }
+.octolab-verdict.fail { background: color-mix(in srgb, var(--danger) 13%, transparent); color: var(--danger); }
+.octolab-verdict.unknown { background: var(--surface-3); color: var(--muted); }
+.octolab-summary-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 0; }
+.octolab-summary-grid div { min-width: 0; padding: 10px; border-radius: 8px; background: var(--surface-3); }
+.octolab-summary-grid dt { margin-bottom: 4px; color: var(--muted); font-size: 10px; }
+.octolab-summary-grid dd { overflow: hidden; margin: 0; font-family: "IBM Plex Mono", monospace; font-size: 11px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+
+.octolab-table-wrap { overflow-x: auto; }
+.octolab-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.octolab-table th { padding: 7px 9px; border-bottom: 1px solid var(--border); color: var(--muted); font-size: 10px; text-align: right; }
+.octolab-table th:first-child,
+.octolab-table td:first-child { text-align: left; }
+.octolab-table td { padding: 9px; border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent); font-family: "IBM Plex Mono", monospace; text-align: right; }
+.octolab-table tbody tr:last-child td { border-bottom: 0; }
+.octolab-empty-cell { padding: 20px !important; color: var(--muted); text-align: center !important; }
+.octolab-fit-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+.octolab-fit-card { display: grid; gap: 4px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; }
+.octolab-fit-card span { color: var(--muted); font-size: 10px; }
+.octolab-fit-card strong { font: 700 16px/1.2 "IBM Plex Mono", monospace; }
+.octolab-improvement { padding: 6px 9px; border-radius: 7px; background: var(--accent-bg); color: var(--accent); font: 700 11px/1 "IBM Plex Mono", monospace; }
+.octolab-pid-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+.octolab-pid-grid > div { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; padding: 9px 10px; border-radius: 8px; background: var(--surface-3); }
+.octolab-pid-grid span { margin-right: auto; color: var(--muted); font-size: 10px; }
+.octolab-pid-grid strong { font: 600 10px/1 "IBM Plex Mono", monospace; }
+
+.octolab-run-dir { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 8px; align-items: start; margin-bottom: 9px; color: var(--muted); font-size: 11px; }
+.octolab-run-dir code,
+.octolab-artifact-list code { overflow-wrap: anywhere; color: var(--text); font-size: 10px; }
+.octolab-artifact-list { display: grid; gap: 1px; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--border); }
+.octolab-artifact-list > div { display: grid; grid-template-columns: minmax(100px, .35fr) minmax(0, 1fr); gap: 8px; padding: 8px 10px; background: var(--surface-3); }
+.octolab-artifact-list span { color: var(--muted); font-size: 10px; }
+.octolab-artifact-list p { margin: 0; padding: 14px; background: var(--surface-3); color: var(--muted); font-size: 11px; }
+
+.octolab-plot-stack { display: grid; gap: 10px; }
+.octolab-plot-panel { min-width: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-3); }
+.octolab-plot-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 38px; padding: 8px 11px 4px; }
+.octolab-plot-heading > strong { font-size: 11px; }
+.octolab-plot-legend { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 9px; color: var(--muted); font-size: 9px; }
+.octolab-plot-legend span { display: flex; align-items: center; gap: 4px; }
+.octolab-plot-legend i { width: 12px; height: 2px; border-radius: 2px; }
+.octolab-line-plot { display: block; width: 100%; height: clamp(150px, 23cqi, 220px); min-height: 150px; }
+.octolab-line-plot text { fill: var(--muted); font: 9px "IBM Plex Mono", ui-monospace, monospace; }
+.octolab-plot-grid { stroke: color-mix(in srgb, var(--border) 82%, transparent); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.octolab-plot-grid.vertical { stroke-dasharray: 2 4; }
+.octolab-plot-empty,
+.octolab-compatible-empty { padding: 22px 14px; color: var(--muted); font-size: 11px; line-height: 1.55; text-align: center; }
+.octolab-compatible-empty { border: 1px dashed var(--border); border-radius: 8px; background: var(--surface-3); }
+
+.octolab-robustness-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.octolab-robustness-grid > div { display: grid; min-width: 0; min-height: 82px; align-content: center; gap: 4px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-3); }
+.octolab-robustness-grid span { overflow: hidden; color: var(--muted); font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.octolab-robustness-grid strong { overflow: hidden; font: 700 16px/1.2 "IBM Plex Mono", monospace; text-overflow: ellipsis; white-space: nowrap; }
+.octolab-robustness-grid small { overflow: hidden; color: var(--muted); font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }
+.octolab-robustness-grid .safe strong { color: var(--success); }
+.octolab-robustness-grid .unsafe strong { color: var(--danger); }
+
+.octolab-history { position: sticky; top: 0; padding: 12px; }
+.octolab-history-heading { margin: 2px 3px 11px; }
+.octolab-history-heading button { width: 28px; height: 28px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface-3); color: var(--text); cursor: pointer; }
+.octolab-history-list { display: grid; gap: 5px; max-height: 520px; overflow-y: auto; }
+.octolab-history-item { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; align-items: center; gap: 8px; width: 100%; padding: 9px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--text); text-align: left; cursor: pointer; }
+.octolab-history-item:hover { background: var(--surface-3); }
+.octolab-history-item.selected { border-color: var(--accent); background: var(--accent-bg); }
+.octolab-history-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+.octolab-history-dot.pass { background: var(--success); }
+.octolab-history-dot.fail { background: var(--danger); }
+.octolab-history-item > span:nth-child(2) { display: grid; min-width: 0; }
+.octolab-history-item strong { overflow: hidden; font: 650 10px/1.25 "IBM Plex Mono", monospace; text-overflow: ellipsis; white-space: nowrap; }
+.octolab-history-item small { overflow: hidden; margin-top: 3px; color: var(--muted); font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.octolab-history-item em { color: var(--muted); font: normal 9px/1 "IBM Plex Mono", monospace; }
+.octolab-history-empty,
+.octolab-history-error { padding: 14px 5px; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.octolab-history-error { color: var(--danger); }
+
+.octolab-side-intro { display: grid; gap: 14px; padding: 13px; }
+.octolab-side-state { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-2); box-shadow: inset 3px 0 0 var(--accent); }
+.octolab-side-state > div { display: grid; gap: 3px; }
+.octolab-side-state span,
+.octolab-side-label,
+.octolab-side-next > span { color: var(--muted); font: 700 8px/1 "IBM Plex Mono", ui-monospace, monospace; letter-spacing: .12em; }
+.octolab-side-state strong { font-size: 11px; }
+.octolab-side-state em { padding: 4px 6px; border-radius: 999px; background: var(--success-bg); color: var(--success); font: normal 700 8px/1 "IBM Plex Mono", ui-monospace, monospace; }
+.octolab-side-label { padding: 0 2px; }
+.octolab-side-flow { display: grid; gap: 0; margin: -4px 0 0; padding: 0; list-style: none; }
+.octolab-side-flow li { position: relative; display: grid; grid-template-columns: 27px minmax(0, 1fr); gap: 9px; min-height: 50px; padding: 5px 2px; }
+.octolab-side-flow li:not(:last-child)::after { content: ""; position: absolute; top: 32px; bottom: -3px; left: 14px; width: 1px; background: var(--border); }
+.octolab-side-flow li > span { display: grid; place-items: center; width: 27px; height: 27px; border: 1px solid var(--border); border-radius: 50%; background: var(--surface-3); color: var(--accent); font: 700 8px/1 "IBM Plex Mono", ui-monospace, monospace; }
+.octolab-side-flow li > div { display: grid; align-content: start; gap: 3px; padding-top: 2px; }
+.octolab-side-flow strong { color: var(--text); font-size: 11px; }
+.octolab-side-flow small { color: var(--muted); font-size: 9px; line-height: 1.35; }
+.octolab-side-next { display: grid; gap: 5px; padding: 11px 12px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.octolab-side-next strong { font-size: 11px; }
+.octolab-side-next small { color: var(--muted); font-size: 9px; line-height: 1.45; }
+
+/* ── Control Lab: the left panel is the experiment console ─────────── */
+.octolab-control-sidebar-host { min-height: 100%; }
+.octolab-control-sidebar { display: grid; align-content: start; gap: 12px; padding-bottom: 4px; }
+.octolab-side-engine-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 11px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-2);
+}
+.octolab-side-engine-line > div { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px; min-width: 0; }
+.octolab-side-engine-line > div > div { display: grid; min-width: 0; gap: 2px; }
+.octolab-side-engine-line strong { font-size: 10px; }
+.octolab-side-engine-line small { overflow: hidden; color: var(--muted); font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }
+.octolab-side-engine-line > button { display: grid; place-items: center; width: 27px; height: 27px; flex: 0 0 auto; border: 1px solid var(--border); border-radius: 7px; background: var(--surface-3); color: var(--text); cursor: pointer; }
+.octolab-side-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--danger); box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 12%, transparent); }
+.octolab-side-dot.ready { background: var(--success); box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 14%, transparent); }
+
+.octolab-side-section { display: grid; gap: 9px; padding: 0 2px; }
+.octolab-side-section > header { display: grid; grid-template-columns: 24px minmax(0, 1fr); align-items: center; gap: 8px; }
+.octolab-side-section > header > span { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; background: var(--accent-bg); color: var(--accent); font: 750 8px/1 "IBM Plex Mono", ui-monospace, monospace; }
+.octolab-side-section > header > div { display: grid; min-width: 0; gap: 2px; }
+.octolab-side-section > header strong { font-size: 10px; }
+.octolab-side-section > header small { color: var(--muted); font-size: 8px; }
+
+.octolab-side-source-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.octolab-side-source-tabs > button { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 7px; min-width: 0; min-height: 48px; padding: 7px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); color: var(--muted); text-align: left; cursor: pointer; }
+.octolab-side-source-tabs > button:hover { border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); }
+.octolab-side-source-tabs > button.active { border-color: color-mix(in srgb, var(--accent) 58%, var(--border)); background: var(--accent-bg); box-shadow: inset 0 -2px 0 var(--accent); color: var(--accent); }
+.octolab-side-source-tabs > button > span { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; background: var(--surface); color: inherit; font: 800 9px/1 "IBM Plex Mono", ui-monospace, monospace; }
+.octolab-side-source-tabs > button > div { display: grid; min-width: 0; gap: 2px; }
+.octolab-side-source-tabs strong,
+.octolab-side-source-tabs small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.octolab-side-source-tabs strong { color: var(--text); font-size: 9px; }
+.octolab-side-source-tabs small { font-size: 8px; }
+
+.octolab-side-field { display: grid; gap: 5px; color: var(--muted); font-size: 9px; font-weight: 700; }
+.octolab-side-field input { width: 100%; height: 34px; box-sizing: border-box; padding: 0 9px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); color: var(--text); font: 650 10px/1 "IBM Plex Mono", ui-monospace, monospace; }
+.octolab-side-field input:focus { outline: 2px solid color-mix(in srgb, var(--accent) 16%, transparent); border-color: var(--accent); }
+.octolab-side-field input[aria-invalid="true"] { border-color: var(--danger); }
+.octolab-side-field small { font-size: 8px; font-weight: 400; line-height: 1.35; }
+.octolab-side-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+.octolab-side-facts span { overflow: hidden; padding: 6px 3px; border-radius: 6px; background: var(--surface-3); color: var(--muted); font: 700 7px/1 "IBM Plex Mono", ui-monospace, monospace; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
+
+.octolab-side-action-section { display: grid; gap: 7px; padding-top: 1px; }
+.octolab-side-primary,
+.octolab-side-secondary,
+.octolab-side-danger { width: 100%; min-height: 36px; padding: 0 10px; border: 1px solid var(--accent); border-radius: 8px; background: var(--accent); color: #fff; font-size: 10px; font-weight: 750; cursor: pointer; }
+.octolab-side-primary > span { margin-right: 6px; font-size: 8px; }
+.octolab-side-secondary { border-color: var(--border); background: var(--surface-2); color: var(--text); }
+.octolab-side-danger { border-color: color-mix(in srgb, var(--danger) 55%, var(--border)); background: color-mix(in srgb, var(--danger) 8%, var(--surface)); color: var(--danger); }
+.octolab-side-primary:disabled,
+.octolab-side-secondary:disabled,
+.octolab-side-danger:disabled { cursor: not-allowed; opacity: .55; }
+.octolab-side-progress { display: flex; align-items: center; gap: 7px; padding: 7px 9px; border-radius: 7px; background: var(--accent-bg); color: var(--accent); font-size: 9px; font-weight: 700; }
+.octolab-side-progress i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: octolab-pulse 1s ease-in-out infinite alternate; }
+.octolab-side-note,
+.octolab-side-error { margin: 0; overflow-wrap: anywhere; font-size: 8px; line-height: 1.4; }
+.octolab-side-note { color: var(--success); }
+.octolab-side-error { color: var(--danger); }
+.octolab-side-advanced { border-top: 1px solid var(--border); }
+.octolab-side-advanced > summary { padding: 10px 2px 0; color: var(--muted); cursor: pointer; font-size: 8px; list-style: none; }
+.octolab-side-advanced > summary::after { content: "+"; float: right; color: var(--accent); }
+.octolab-side-advanced[open] > summary::after { content: "−"; }
+.octolab-side-advanced > summary::-webkit-details-marker { display: none; }
+.octolab-side-advanced > div { display: grid; gap: 6px; margin-top: 8px; }
+.octolab-side-advanced small { overflow: hidden; color: var(--muted); font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }
+
+.octolab-side-port { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px; padding: 8px 9px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface-2); }
+.octolab-side-port > span { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+.octolab-side-port.ready > span { background: var(--success); }
+.octolab-side-port > div { display: grid; min-width: 0; gap: 2px; }
+.octolab-side-port strong,
+.octolab-side-port small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.octolab-side-port strong { font-size: 9px; }
+.octolab-side-port small { color: var(--muted); font-size: 8px; }
+.octolab-side-role button { padding: 8px; }
+.octolab-side-safety { display: grid; gap: 7px; padding: 9px; border: 1px solid color-mix(in srgb, var(--warning) 32%, var(--border)); border-radius: 8px; background: color-mix(in srgb, var(--warning) 6%, var(--surface-2)); }
+.octolab-side-safety > strong { color: var(--warning); font-size: 9px; }
+.octolab-side-safety label { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 7px; color: var(--muted); font-size: 8px; line-height: 1.4; cursor: pointer; }
+.octolab-side-safety input { width: 13px; height: 13px; margin: 0; accent-color: var(--accent); }
+.octolab-side-capture-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
+.octolab-side-capture-stats > div { display: grid; gap: 3px; min-width: 0; padding: 7px; border-radius: 7px; background: var(--surface-3); }
+.octolab-side-capture-stats span { color: var(--muted); font-size: 7px; }
+.octolab-side-capture-stats strong { overflow: hidden; font: 700 9px/1.2 "IBM Plex Mono", ui-monospace, monospace; text-overflow: ellipsis; white-space: nowrap; }
+.octolab-side-history { border-top: 1px solid var(--border); }
+.octolab-side-history > summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 2px 0; cursor: pointer; list-style: none; }
+.octolab-side-history > summary::-webkit-details-marker { display: none; }
+.octolab-side-history > summary > span { display: grid; gap: 2px; }
+.octolab-side-history > summary strong { font-size: 9px; }
+.octolab-side-history > summary small { color: var(--muted); font-size: 8px; }
+.octolab-side-history > summary b { color: var(--accent); font: 700 11px/1 "IBM Plex Mono", ui-monospace, monospace; }
+.octolab-side-history[open] > summary b { transform: rotate(45deg); }
+.octolab-side-history-body { display: grid; gap: 7px; margin-top: 8px; }
+.octolab-side-history .octolab-history-list { max-height: 260px; }
+.octolab-side-history .octolab-history-item { grid-template-columns: 7px minmax(0, 1fr) auto; padding: 7px; }
+.octolab-side-history .octolab-history-empty { padding: 8px 2px; font-size: 8px; }
+.octolab-side-boundary { display: grid; gap: 4px; padding: 9px 10px; border-left: 3px solid var(--warning); background: color-mix(in srgb, var(--warning) 6%, var(--surface-2)); }
+.octolab-side-boundary strong { color: var(--warning); font-size: 8px; }
+.octolab-side-boundary span { color: var(--muted); font-size: 8px; line-height: 1.4; }
+
+.octolab-central-legacy { display: none !important; }
+.octolab-content-grid { grid-template-columns: minmax(0, 1fr); }
+.octolab-content-grid > .octolab-history { display: none; }
+.octolab-focus-strip {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  min-height: 86px;
+  margin-bottom: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  box-shadow: 0 8px 24px rgba(70, 54, 33, .04);
+}
+.octolab-focus-strip.physical { box-shadow: inset 3px 0 0 var(--text), 0 8px 24px rgba(70, 54, 33, .04); }
+.octolab-focus-symbol { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 10px; background: var(--accent); color: #fff; font: 800 13px/1 "IBM Plex Mono", ui-monospace, monospace; }
+.octolab-focus-strip.physical .octolab-focus-symbol { background: var(--text); }
+.octolab-focus-copy { display: grid; min-width: 0; gap: 3px; }
+.octolab-focus-copy h2 { overflow: hidden; margin: 0; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
+.octolab-focus-copy p { margin: 0; color: var(--muted); font-size: 9px; line-height: 1.45; }
+.octolab-focus-meta { display: grid; grid-template-columns: repeat(2, minmax(70px, 1fr)); gap: 6px; }
+.octolab-focus-meta > div { display: grid; gap: 4px; padding: 8px 10px; border-radius: 7px; background: var(--surface-3); text-align: right; }
+.octolab-focus-meta span { color: var(--muted); font: 700 7px/1 "IBM Plex Mono", ui-monospace, monospace; }
+.octolab-focus-meta strong { font: 750 13px/1.1 "IBM Plex Mono", ui-monospace, monospace; }
+
+@container active-side-panel (max-width: 250px) {
+  .octolab-side-source-tabs,
+  .octolab-side-role { grid-template-columns: minmax(0, 1fr); }
+  .octolab-side-facts { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* ── Conclusion-first V1 workspace ──────────────────────────────────── */
+.octolab-workbench > * { width: min(1180px, 100%); margin-inline: auto; }
+.octolab-start-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 16px;
+  padding: 16px 18px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--accent-bg) 42%, var(--surface-2));
+}
+.octolab-start-copy { display: grid; min-width: 0; gap: 4px; }
+.octolab-start-copy strong { color: var(--text); font-size: 14px; }
+.octolab-start-copy span { color: var(--muted); font-size: 11px; line-height: 1.5; }
+.octolab-start-card .octolab-run-button,
+.octolab-start-card .octolab-secondary-button { min-height: 40px; padding-inline: 18px; }
+.octolab-run-options { position: relative; }
+.octolab-run-options > summary {
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  font-size: 11px;
+  list-style: none;
+}
+.octolab-run-options > summary::-webkit-details-marker { display: none; }
+.octolab-run-options[open] > summary { border-color: var(--accent); color: var(--accent); }
+.octolab-run-options > div {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 40;
+  display: grid;
+  gap: 12px;
+  width: min(420px, 75vw);
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 0 16px 42px rgba(70, 54, 33, .16);
+}
+.octolab-run-options .octolab-seed-control label { display: grid; gap: 6px; color: var(--muted); font-size: 10px; }
+.octolab-run-options .octolab-runtime-meta { margin: 0; text-align: left; }
+.octolab-running-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding: 12px 15px;
+  border: 1px solid var(--accent-soft);
+  border-radius: 10px;
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 650;
+}
+.octolab-running-banner i { width: 10px; height: 10px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: octolab-spin .75s linear infinite; }
+@keyframes octolab-spin { to { transform: rotate(360deg); } }
+
+.octolab-outcome-grid div { min-height: 88px; padding: 13px; }
+.octolab-outcome-grid dd { margin-top: 5px; font-size: 20px; }
+.octolab-outcome-grid dd.safe { color: var(--success); }
+.octolab-outcome-grid dd.unsafe { color: var(--danger); }
+.octolab-outcome-grid small { display: block; margin-top: 5px; color: var(--muted); font-size: 9px; }
+.octolab-completion-strip { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 11px; }
+.octolab-completion-strip span { padding: 5px 8px; border-radius: 999px; background: var(--success-bg); color: var(--success); font-size: 9px; font-weight: 700; }
+.octolab-model-only-warning { display: grid; gap: 5px; padding: 13px 15px; border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--border)); border-radius: 10px; background: color-mix(in srgb, var(--warning) 8%, var(--surface-2)); color: var(--text); }
+.octolab-model-only-warning strong { color: var(--warning); font-size: 12px; }
+.octolab-model-only-warning span { color: var(--muted); font-size: 11px; line-height: 1.55; }
+
+.octolab-detail-card { padding: 0; overflow: hidden; }
+.octolab-detail-card > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 54px;
+  padding: 0 16px;
+  color: var(--text);
+  cursor: pointer;
+  list-style: none;
+}
+.octolab-detail-card > summary::-webkit-details-marker { display: none; }
+.octolab-detail-card > summary:hover { background: var(--surface-3); }
+.octolab-detail-card > summary span { display: flex; align-items: center; gap: 12px; font-size: 12px; font-weight: 700; }
+.octolab-detail-card > summary b { color: var(--accent); font: 750 9px/1 "IBM Plex Mono", monospace; letter-spacing: .1em; }
+.octolab-detail-card > summary i { max-width: 48%; overflow: hidden; color: var(--muted); font: normal 10px/1.2 "IBM Plex Mono", monospace; text-overflow: ellipsis; white-space: nowrap; }
+.octolab-detail-card[open] > summary { border-bottom: 1px solid var(--border); }
+.octolab-detail-body { padding: 16px; }
+
+.octolab-inline-details { overflow: hidden; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-3); }
+.octolab-inline-details > summary { min-height: 40px; padding: 0 12px; display: flex; align-items: center; color: var(--muted); cursor: pointer; font-size: 10px; font-weight: 700; list-style: none; }
+.octolab-inline-details > summary::-webkit-details-marker { display: none; }
+.octolab-inline-details[open] > summary { border-bottom: 1px solid var(--border); color: var(--text); }
+.octolab-inline-details .octolab-plot-panel { border: 0; border-radius: 0; }
+.octolab-robustness-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 9px; }
+.octolab-robustness-summary > div { display: grid; gap: 5px; min-height: 76px; align-content: center; padding: 11px 13px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-3); }
+.octolab-robustness-summary span { color: var(--muted); font-size: 9px; }
+.octolab-robustness-summary strong { font: 750 18px/1.2 "IBM Plex Mono", monospace; }
+.octolab-robustness-summary .safe strong { color: var(--success); }
+.octolab-robustness-summary .unsafe strong { color: var(--danger); }
+.octolab-robustness-details .octolab-robustness-grid { padding: 10px; }
+.octolab-evidence-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.octolab-evidence-grid > div { display: grid; min-width: 0; gap: 5px; padding: 12px 13px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-3); }
+.octolab-evidence-grid span { color: var(--muted); font-size: 9px; }
+.octolab-evidence-grid strong { font-size: 12px; }
+.octolab-evidence-grid .verified strong { color: var(--success); }
+.octolab-evidence-grid .unverified strong { color: var(--warning); }
+.octolab-evidence-grid code { overflow: hidden; color: var(--muted); font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.octolab-evidence-note { padding: 10px 12px; border-radius: 8px; background: var(--accent-bg); color: var(--muted); font-size: 10px; line-height: 1.55; }
+
+@keyframes octolab-pulse { to { box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 14%, transparent); } }
+
+@media (max-width: 1050px) {
+  .octolab-content-grid { grid-template-columns: minmax(0, 1fr); }
+  .octolab-history { position: static; }
+  .octolab-history-list { max-height: 240px; }
+}
+
+@container octolab (max-width: 850px) {
+  .octolab-launch-grid { grid-template-columns: minmax(0, 1fr); }
+  .octolab-run-config { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+  .octolab-run-config .octolab-section-heading,
+  .octolab-run-config .octolab-config-more { grid-column: 1 / -1; }
+  .octolab-content-grid { grid-template-columns: minmax(0, 1fr); }
+  .octolab-history { position: static; }
+  .octolab-history-list { max-height: 240px; }
+  .octolab-run-pair-grid { grid-template-columns: minmax(0, 1fr); }
+  .octolab-pair-connector { grid-template-columns: auto auto; min-height: 30px; }
+  .octolab-pair-connector > span { transform: rotate(90deg); }
+  .octolab-pair-connector small { writing-mode: horizontal-tb; }
+}
+
+@container octolab (max-width: 620px) {
+  .octolab-hero { align-items: flex-start; }
+  .octolab-hero-status { flex-direction: column; align-items: flex-end; }
+  .octolab-workflow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .octolab-workflow-step:nth-child(2)::after { display: none; }
+  .octolab-workflow-step:nth-child(-n + 2) { border-bottom: 1px solid var(--border); }
+  .octolab-source-choice { grid-template-columns: auto minmax(0, 1fr); }
+  .octolab-source-tag { grid-column: 2; justify-self: start; }
+  .octolab-run-config { grid-template-columns: minmax(0, 1fr); }
+  .octolab-run-config .octolab-section-heading,
+  .octolab-run-config .octolab-config-more { grid-column: auto; }
+  .octolab-empty-stage { grid-template-columns: auto minmax(0, 1fr); }
+  .octolab-empty-preview { grid-column: 1 / -1; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .octolab-capture-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .octolab-virtual-mcu { grid-template-columns: minmax(0, 1fr); }
+  .octolab-virtual-actions { justify-content: flex-start; }
+  .octolab-serial-progress { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .octolab-summary-grid,
+  .octolab-fit-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .octolab-runtime-meta { width: 100%; margin-left: 0; text-align: left; }
+  .octolab-robustness-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .octolab-plot-heading { align-items: flex-start; flex-direction: column; gap: 4px; }
+  .octolab-plot-legend { justify-content: flex-start; }
+  .octolab-start-card { grid-template-columns: minmax(0, 1fr); }
+  .octolab-start-card .octolab-run-button { width: 100%; }
+  .octolab-run-options > summary { justify-content: center; }
+  .octolab-run-options > div { left: 0; right: auto; width: min(420px, calc(100cqi - 28px)); }
+  .octolab-robustness-summary { grid-template-columns: minmax(0, 1fr); }
+  .octolab-evidence-grid { grid-template-columns: minmax(0, 1fr); }
+  .octolab-physical-runs-heading,
+  .octolab-pair-action { align-items: stretch; flex-direction: column; }
+  .octolab-physical-runs-heading .octolab-secondary-button,
+  .octolab-pair-action .octolab-run-button { width: 100%; }
+  .octolab-run-item { grid-template-columns: auto minmax(0, 1fr); }
+  .octolab-run-integrity { grid-column: 2; justify-self: start; }
+  .octolab-focus-strip { grid-template-columns: auto minmax(0, 1fr); }
+  .octolab-focus-meta { grid-column: 1 / -1; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .octolab-focus-meta > div { text-align: left; }
+}
+
+@media (max-width: 760px) {
+  .octolab-workbench { padding: 14px; }
+  .octolab-phase-strip,
+  .octolab-summary-grid,
+  .octolab-fit-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .octolab-runtime-meta { width: 100%; margin-left: 0; text-align: left; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .octolab-phase.active > span { animation: none; }
+}
+
+/* ── Unified typography ────────────────────────────────────────────────
+ * Keep Control Lab on a small, predictable type scale. Descriptive text
+ * uses the application sans face; monospace is reserved for measured data,
+ * paths and identifiers.
+ */
+.octolab-workbench,
+.octolab-control-sidebar {
+  --octolab-type-hero: 24px;
+  --octolab-type-title: 16px;
+  --octolab-type-body: 12px;
+  --octolab-type-copy: 11px;
+  --octolab-type-meta: 10px;
+  --octolab-type-metric: 20px;
+  font-family: "IBM Plex Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: var(--octolab-type-body);
+}
+
+.octolab-workbench :is(span, small, p, label, summary, dt, th),
+.octolab-control-sidebar :is(span, small, p, label, summary) {
+  font-family: inherit;
+  font-size: var(--octolab-type-copy);
+  letter-spacing: 0;
+}
+
+.octolab-workbench :is(button, input, select, textarea, strong, td, dd),
+.octolab-control-sidebar :is(button, input, select, textarea, strong) {
+  font-size: var(--octolab-type-body);
+  letter-spacing: 0;
+}
+
+.octolab-workbench h1 { font-size: var(--octolab-type-hero); }
+.octolab-workbench h2,
+.octolab-physical-runs-heading h2,
+.octolab-history-heading h2,
+.octolab-focus-copy h2,
+.octolab-empty-stage h2 { font-size: var(--octolab-type-title); }
+
+.octolab-eyebrow,
+.octolab-card-kicker,
+.octolab-version-chip,
+.octolab-source-tag,
+.octolab-run-integrity,
+.octolab-completion-strip span,
+.octolab-detail-card > summary b,
+.octolab-side-facts span,
+.octolab-side-capture-stats span,
+.octolab-side-history > summary small {
+  font-family: inherit;
+  font-size: var(--octolab-type-meta);
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.octolab-summary-grid dd,
+.octolab-table td,
+.octolab-control-bar input,
+.octolab-artifact-list code,
+.octolab-evidence-grid code,
+.octolab-run-dir code {
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: var(--octolab-type-body);
+}
+
+.octolab-outcome-grid dd { font-size: var(--octolab-type-metric); }
+
+.octolab-side-section > header > span,
+.octolab-side-section > header small,
+.octolab-side-source-tabs > button > span,
+.octolab-side-history > summary strong,
+.octolab-side-history .octolab-history-empty {
+  font-family: inherit;
+  font-size: var(--octolab-type-meta);
+  letter-spacing: 0;
+}

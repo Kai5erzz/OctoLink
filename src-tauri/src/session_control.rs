@@ -6,11 +6,11 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use crate::openocd::args::{build_openocd_args, resolve_openocd_exe};
+use crate::process::no_window_command;
 use crate::types::OpenOcdConfig;
 use crate::utils::time::timestamp_ms;
 
@@ -695,21 +695,32 @@ pub fn resolve_config_file_identities(config: &OpenOcdConfig) -> Vec<ConfigFileI
         .collect()
     };
 
-    let mut queue: VecDeque<(String, PathBuf)> = arguments
+    let search_dirs = openocd_script_search_dirs(config);
+    let mut queue: VecDeque<ConfigIdentityCandidate> = arguments
         .into_iter()
         .filter(|argument| !argument.trim().is_empty())
         .map(|argument| {
             let resolved = resolve_cfg_path(config.scripts_dir.as_deref(), &argument);
-            (argument, resolved)
+            ConfigIdentityCandidate::Resolved(argument, resolved)
         })
         .collect();
     let mut visited = HashSet::new();
     let mut identities = Vec::new();
 
-    while let Some((argument, path)) = queue.pop_front() {
+    while let Some(candidate) = queue.pop_front() {
         if identities.len() >= 256 {
             break;
         }
+        let (argument, path) = match candidate {
+            ConfigIdentityCandidate::Resolved(argument, path) => (argument, path),
+            ConfigIdentityCandidate::UnresolvedFind(argument) => {
+                let key = format!("openocd-find:{}", argument.to_ascii_lowercase());
+                if visited.insert(key) {
+                    identities.push(unresolved_find_identity(&argument, &search_dirs));
+                }
+                continue;
+            }
+        };
         let key = path
             .canonicalize()
             .unwrap_or_else(|_| path.clone())
@@ -721,19 +732,50 @@ pub fn resolve_config_file_identities(config: &OpenOcdConfig) -> Vec<ConfigFileI
         let identity = config_file_identity(&argument, &path);
         if identity.exists {
             if let Ok(text) = fs::read_to_string(&path) {
-                for include in extract_cfg_includes(&text) {
-                    let include_path = resolve_cfg_include_path(
-                        config.scripts_dir.as_deref(),
-                        path.parent(),
-                        &include,
-                    );
-                    queue.push_back((include, include_path));
+                for include in extract_cfg_include_directives(&text) {
+                    let candidate = match include.kind {
+                        CfgIncludeKind::Find => search_dirs
+                            .iter()
+                            .map(|root| root.join(&include.argument))
+                            .find(|candidate| candidate.is_file())
+                            .map(|resolved| {
+                                ConfigIdentityCandidate::Resolved(
+                                    include.argument.clone(),
+                                    resolved,
+                                )
+                            })
+                            .unwrap_or_else(|| {
+                                ConfigIdentityCandidate::UnresolvedFind(include.argument.clone())
+                            }),
+                        CfgIncludeKind::Relative => ConfigIdentityCandidate::Resolved(
+                            include.argument.clone(),
+                            resolve_relative_cfg_include_path(path.parent(), &include.argument),
+                        ),
+                    };
+                    queue.push_back(candidate);
                 }
             }
         }
         identities.push(identity);
     }
     identities
+}
+
+enum ConfigIdentityCandidate {
+    Resolved(String, PathBuf),
+    UnresolvedFind(String),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CfgIncludeKind {
+    Find,
+    Relative,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct CfgIncludeDirective {
+    argument: String,
+    kind: CfgIncludeKind,
 }
 
 fn resolve_cfg_path(scripts_dir: Option<&str>, argument: &str) -> PathBuf {
@@ -748,31 +790,126 @@ fn resolve_cfg_path(scripts_dir: Option<&str>, argument: &str) -> PathBuf {
         .unwrap_or(path)
 }
 
-fn resolve_cfg_include_path(
-    scripts_dir: Option<&str>,
-    parent: Option<&Path>,
-    include: &str,
-) -> PathBuf {
+fn resolve_relative_cfg_include_path(parent: Option<&Path>, include: &str) -> PathBuf {
     let include_path = PathBuf::from(include);
     if include_path.is_absolute() {
         return include_path;
     }
-    let script_candidate = scripts_dir
-        .filter(|value| !value.trim().is_empty())
-        .map(PathBuf::from)
-        .map(|root| root.join(&include_path));
-    let parent_candidate = parent.map(|root| root.join(&include_path));
-    script_candidate
-        .iter()
-        .chain(parent_candidate.iter())
-        .find(|candidate| candidate.is_file())
-        .cloned()
-        .or(script_candidate)
-        .or(parent_candidate)
+    parent
+        .map(|root| root.join(&include_path))
         .unwrap_or(include_path)
 }
 
+fn openocd_script_search_dirs(config: &OpenOcdConfig) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+
+    let args = build_openocd_args(config);
+    let mut index = 0;
+    while index < args.len() {
+        if matches!(args[index].as_str(), "-s" | "--search") {
+            if let Some(path) = args.get(index + 1) {
+                push_unique_search_dir(&mut dirs, PathBuf::from(path));
+            }
+            index += 2;
+        } else {
+            index += 1;
+        }
+    }
+
+    if let Some(paths) = std::env::var_os("OPENOCD_SCRIPTS") {
+        for path in std::env::split_paths(&paths) {
+            push_unique_search_dir(&mut dirs, path);
+        }
+    }
+
+    #[cfg(windows)]
+    if let Some(app_data) = std::env::var_os("APPDATA") {
+        push_unique_search_dir(&mut dirs, PathBuf::from(app_data).join("OpenOCD"));
+    }
+    #[cfg(not(windows))]
+    if let Some(home) = std::env::var_os("HOME") {
+        push_unique_search_dir(&mut dirs, PathBuf::from(home).join(".openocd"));
+    }
+
+    if let Some(executable) = resolve_executable_path(&resolve_openocd_exe(config)) {
+        if let Some(bin_dir) = executable.parent() {
+            let data_dir = bin_dir.join("..").join("share").join("openocd");
+            push_unique_search_dir(&mut dirs, data_dir.join("site"));
+            push_unique_search_dir(&mut dirs, data_dir.join("scripts"));
+        }
+    }
+
+    dirs
+}
+
+fn resolve_executable_path(executable: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(executable);
+    if path.is_file() {
+        return Some(path.canonicalize().unwrap_or(path));
+    }
+    if path.components().count() > 1 {
+        return None;
+    }
+    let path_env = std::env::var_os("PATH")?;
+    let names = if cfg!(windows) && path.extension().is_none() {
+        vec![format!("{executable}.exe"), executable.to_string()]
+    } else {
+        vec![executable.to_string()]
+    };
+    std::env::split_paths(&path_env)
+        .flat_map(|root| names.iter().map(move |name| root.join(name)))
+        .find(|candidate| candidate.is_file())
+        .map(|candidate| candidate.canonicalize().unwrap_or(candidate))
+}
+
+fn push_unique_search_dir(dirs: &mut Vec<PathBuf>, path: PathBuf) {
+    let path = path.canonicalize().unwrap_or(path);
+    if !dirs.iter().any(|existing| paths_equal(existing, &path)) {
+        dirs.push(path);
+    }
+}
+
+fn paths_equal(left: &Path, right: &Path) -> bool {
+    if cfg!(windows) {
+        left.to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
+    } else {
+        left == right
+    }
+}
+
+fn unresolved_find_identity(argument: &str, search_dirs: &[PathBuf]) -> ConfigFileIdentity {
+    let searched = if search_dirs.is_empty() {
+        "no OpenOCD script search directories were discoverable".to_string()
+    } else {
+        search_dirs
+            .iter()
+            .map(|path| path.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    ConfigFileIdentity {
+        argument: argument.to_string(),
+        resolved_path: format!("[find {argument}]"),
+        exists: false,
+        size: None,
+        modified_at_ms: None,
+        sha256: None,
+        expected_dpidr: None,
+        error: Some(format!(
+            "OpenOCD [find] could not resolve this file in its script search directories: {searched}"
+        )),
+    }
+}
+
 pub fn extract_cfg_includes(text: &str) -> Vec<String> {
+    extract_cfg_include_directives(text)
+        .into_iter()
+        .map(|include| include.argument)
+        .collect()
+}
+
+fn extract_cfg_include_directives(text: &str) -> Vec<CfgIncludeDirective> {
     let mut includes = Vec::new();
     for raw_line in text.lines() {
         let line = raw_line.split('#').next().unwrap_or_default().trim();
@@ -781,13 +918,16 @@ pub fn extract_cfg_includes(text: &str) -> Vec<String> {
         }
         let rest = line["source".len()..].trim();
         let lower = rest.to_ascii_lowercase();
-        let candidate = if let Some(find_start) = lower.find("[find") {
+        let (candidate, kind) = if let Some(find_start) = lower.find("[find") {
             let value_start = find_start + "[find".len();
-            rest[value_start..]
-                .find(']')
-                .map(|end| &rest[value_start..value_start + end])
+            (
+                rest[value_start..]
+                    .find(']')
+                    .map(|end| &rest[value_start..value_start + end]),
+                CfgIncludeKind::Find,
+            )
         } else {
-            rest.split_whitespace().next()
+            (rest.split_whitespace().next(), CfgIncludeKind::Relative)
         };
         let Some(candidate) = candidate else {
             continue;
@@ -796,7 +936,10 @@ pub fn extract_cfg_includes(text: &str) -> Vec<String> {
             .trim()
             .trim_matches(|character| matches!(character, '"' | '\'' | '{' | '}' | '[' | ']'));
         if !candidate.is_empty() && !candidate.contains(['$', '[', ']']) {
-            includes.push(candidate.to_string());
+            includes.push(CfgIncludeDirective {
+                argument: candidate.to_string(),
+                kind,
+            });
         }
     }
     includes
@@ -982,12 +1125,12 @@ fn port_owner_from_netstat(output: &str, port: u16, tracked_openocd_pid: Option<
 
 fn netstat_output() -> Result<String, String> {
     #[cfg(windows)]
-    let output = Command::new("netstat")
+    let output = no_window_command("netstat")
         .args(["-ano", "-p", "tcp"])
         .output()
         .map_err(|error| format!("Failed to inspect TCP listeners with netstat: {error}"))?;
     #[cfg(not(windows))]
-    let output = Command::new("sh")
+    let output = no_window_command("sh")
         .args(["-c", "netstat -lntp 2>/dev/null"])
         .output()
         .map_err(|error| format!("Failed to inspect TCP listeners with netstat: {error}"))?;
@@ -1037,7 +1180,7 @@ fn parse_netstat_listener(text: &str, port: u16) -> Option<NetstatListener> {
 fn process_name_for_pid(pid: u32) -> Option<String> {
     #[cfg(windows)]
     {
-        let output = Command::new("tasklist")
+        let output = no_window_command("tasklist")
             .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
             .output()
             .ok()?;
@@ -1053,7 +1196,7 @@ fn process_name_for_pid(pid: u32) -> Option<String> {
     }
     #[cfg(not(windows))]
     {
-        let output = Command::new("ps")
+        let output = no_window_command("ps")
             .args(["-p", &pid.to_string(), "-o", "comm="])
             .output()
             .ok()?;
@@ -1139,7 +1282,7 @@ fn git_identity(path: &Path) -> (Option<String>, Option<String>, Option<bool>) {
     let root = command_stdout("git", &["-C", &workdir, "rev-parse", "--show-toplevel"]);
     let commit = command_stdout("git", &["-C", &workdir, "rev-parse", "HEAD"]);
     let dirty = root.as_ref().map(|_| {
-        Command::new("git")
+        no_window_command("git")
             .args(["-C", &workdir, "status", "--porcelain"])
             .output()
             .ok()
@@ -1150,7 +1293,7 @@ fn git_identity(path: &Path) -> (Option<String>, Option<String>, Option<bool>) {
 }
 
 fn command_stdout(command: &str, args: &[&str]) -> Option<String> {
-    let output = Command::new(command).args(args).output().ok()?;
+    let output = no_window_command(command).args(args).output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -1269,12 +1412,187 @@ mod tests {
 
         let identities = resolve_config_file_identities(&config);
         assert_eq!(identities.len(), 2);
+        assert!(identities.iter().all(|identity| identity.sha256.is_some()));
         assert_eq!(
             identities
                 .iter()
                 .find_map(|identity| identity.expected_dpidr.clone()),
             Some("0x0BC11477".to_string())
         );
+
+        let initial_hash = effective_openocd_config(&config).config_hash;
+        fs::write(target_dir.join("device.cfg"), "set DAP_SWD_ID 0x6BA02477\n").unwrap();
+        let changed = effective_openocd_config(&config);
+        assert_ne!(changed.config_hash, initial_hash);
+        assert_eq!(changed.expected_dpidr, Some("0x6BA02477".to_string()));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recursively_resolves_relative_source_from_found_cfg_parent() {
+        let root = temp_test_dir("octolink-find-relative-recursion");
+        let project_dir = root.join("project");
+        let scripts_dir = root.join("openocd-scripts");
+        let target_dir = scripts_dir.join("target").join("vendor");
+        fs::create_dir_all(&project_dir).unwrap();
+        fs::create_dir_all(&target_dir).unwrap();
+        fs::write(
+            project_dir.join("board.cfg"),
+            "source [find target/vendor/device.cfg]\n",
+        )
+        .unwrap();
+        fs::write(target_dir.join("device.cfg"), "source \"memory.cfg\"\n").unwrap();
+        fs::write(target_dir.join("memory.cfg"), "set FLASH_SIZE 0x20000\n").unwrap();
+        let mut config = openocd_config("custom");
+        config.scripts_dir = Some(scripts_dir.to_string_lossy().to_string());
+        config.cfg_files = Some(vec![project_dir
+            .join("board.cfg")
+            .to_string_lossy()
+            .to_string()]);
+
+        let identities = resolve_config_file_identities(&config);
+
+        assert_eq!(identities.len(), 3);
+        let memory = identities
+            .iter()
+            .find(|identity| identity.argument == "memory.cfg")
+            .unwrap();
+        assert!(memory.exists);
+        assert!(Path::new(&memory.resolved_path).starts_with(target_dir.canonicalize().unwrap()));
+        assert!(memory.sha256.is_some());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn find_include_uses_openocd_search_dir_not_custom_cfg_parent() {
+        let root = temp_test_dir("octolink-find-search");
+        let project_dir = root.join("project");
+        let scripts_dir = root.join("openocd-scripts");
+        fs::create_dir_all(&project_dir).unwrap();
+        fs::create_dir_all(scripts_dir.join("interface")).unwrap();
+        fs::write(
+            project_dir.join("board.cfg"),
+            "source [find interface/cmsis-dap.cfg]\n",
+        )
+        .unwrap();
+        fs::write(
+            scripts_dir.join("interface").join("cmsis-dap.cfg"),
+            "adapter driver cmsis-dap\n",
+        )
+        .unwrap();
+        let mut config = openocd_config("custom");
+        config.scripts_dir = Some(scripts_dir.to_string_lossy().to_string());
+        config.cfg_files = Some(vec![project_dir
+            .join("board.cfg")
+            .to_string_lossy()
+            .to_string()]);
+
+        let identities = resolve_config_file_identities(&config);
+
+        assert_eq!(identities.len(), 2);
+        let included = identities
+            .iter()
+            .find(|identity| identity.argument == "interface/cmsis-dap.cfg")
+            .unwrap();
+        assert!(included.exists);
+        assert!(Path::new(&included.resolved_path).starts_with(scripts_dir.canonicalize().unwrap()));
+        assert!(
+            !Path::new(&included.resolved_path).starts_with(project_dir.canonicalize().unwrap())
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn relative_source_stays_relative_to_current_cfg() {
+        let root = temp_test_dir("octolink-relative-source");
+        let project_dir = root.join("project");
+        let scripts_dir = root.join("openocd-scripts");
+        fs::create_dir_all(project_dir.join("board")).unwrap();
+        fs::create_dir_all(scripts_dir.join("board")).unwrap();
+        fs::write(project_dir.join("root.cfg"), "source \"board/local.cfg\"\n").unwrap();
+        fs::write(project_dir.join("board").join("local.cfg"), "set LOCAL 1\n").unwrap();
+        fs::write(scripts_dir.join("board").join("local.cfg"), "set LOCAL 0\n").unwrap();
+        let mut config = openocd_config("custom");
+        config.scripts_dir = Some(scripts_dir.to_string_lossy().to_string());
+        config.cfg_files = Some(vec![project_dir
+            .join("root.cfg")
+            .to_string_lossy()
+            .to_string()]);
+
+        let identities = resolve_config_file_identities(&config);
+
+        assert_eq!(identities.len(), 2);
+        let included = identities
+            .iter()
+            .find(|identity| identity.argument == "board/local.cfg")
+            .unwrap();
+        assert!(Path::new(&included.resolved_path).starts_with(project_dir.canonicalize().unwrap()));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn unresolved_find_does_not_claim_custom_cfg_parent() {
+        let root = temp_test_dir("octolink-unresolved-find");
+        let project_dir = root.join("project");
+        let scripts_dir = root.join("openocd-scripts");
+        fs::create_dir_all(&project_dir).unwrap();
+        fs::create_dir_all(&scripts_dir).unwrap();
+        fs::write(
+            project_dir.join("root.cfg"),
+            "source [find target/missing.cfg]\n",
+        )
+        .unwrap();
+        let mut config = openocd_config("custom");
+        config.scripts_dir = Some(scripts_dir.to_string_lossy().to_string());
+        config.cfg_files = Some(vec![project_dir
+            .join("root.cfg")
+            .to_string_lossy()
+            .to_string()]);
+
+        let identities = resolve_config_file_identities(&config);
+
+        assert_eq!(identities.len(), 2);
+        let missing = identities
+            .iter()
+            .find(|identity| identity.argument == "target/missing.cfg")
+            .unwrap();
+        assert!(!missing.exists);
+        assert_eq!(missing.resolved_path, "[find target/missing.cfg]");
+        assert!(!missing
+            .resolved_path
+            .contains(&project_dir.to_string_lossy()[..]));
+        assert!(missing
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("script search directories")));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn discovers_scripts_next_to_openocd_installation() {
+        let root = temp_test_dir("octolink-install-scripts");
+        let bin_dir = root.join("bin");
+        let scripts_dir = root.join("share").join("openocd").join("scripts");
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::create_dir_all(scripts_dir.join("target")).unwrap();
+        fs::write(bin_dir.join("openocd.exe"), b"test executable").unwrap();
+        fs::write(scripts_dir.join("target").join("device.cfg"), "set ID 1\n").unwrap();
+        let cfg = root.join("board.cfg");
+        fs::write(&cfg, "source [find target/device.cfg]\n").unwrap();
+        let mut config = openocd_config("custom");
+        config.executable_path = Some(bin_dir.join("openocd.exe").to_string_lossy().to_string());
+        config.scripts_dir = None;
+        config.cfg_files = Some(vec![cfg.to_string_lossy().to_string()]);
+
+        let identities = resolve_config_file_identities(&config);
+
+        assert_eq!(identities.len(), 2);
+        let included = identities
+            .iter()
+            .find(|identity| identity.argument == "target/device.cfg")
+            .unwrap();
+        assert!(included.exists);
+        assert!(Path::new(&included.resolved_path).ends_with("target/device.cfg"));
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -1287,6 +1605,14 @@ mod tests {
             includes,
             vec!["target/a.cfg", "board/b.cfg", "helper/memory.tcl"]
         );
+    }
+
+    fn temp_test_dir(prefix: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "{prefix}-{}-{}",
+            std::process::id(),
+            timestamp_ms()
+        ))
     }
 
     #[test]

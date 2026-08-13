@@ -81,7 +81,7 @@ See [Debug Session Control](DEBUG_SESSION_CONTROL.md) for response contracts and
 | `get_offline_symbol_status` | Symbol indexer: running, ready, source/variable counts | - |
 | `get_debug_context` | Single snapshot of all debug subsystems (backend, OpenOCD, GDB, serial, offline symbols) with timestamp | - |
 | `gdb_health_check` | Quick GDB/MI responsiveness probe after timeouts | - |
-| `get_mcp_session_health` | Compact Agent readiness summary: GDB/OpenOCD/MCP state, recent timeouts/errors, safe read/write flags, recommended next tool. **Automatically probes target state** when it appears running to catch stale state (see `stateProbe` response field). | - |
+| `get_mcp_session_health` | Compact Agent readiness summary: GDB/OpenOCD/MCP state, recent timeouts/errors, safe read/write flags, recommended next tool. It is strictly observational and never sends a GDB command. | - |
 | `get_mcp_permission_policy` | Permission map for all MCP tools (`readonly`, `may_halt`, `write_variable`, `reset_target`, `lease_control`, `flash`, `serial_tx`) and confirm requirements | - |
 
 ### Debug session control tools
@@ -417,23 +417,10 @@ If a command times out and the state is still not coherent, call `gdb_health_che
 
 Step tools (`target_step`, `target_next`, `target_finish`) return as soon as GDB accepts the motion command. The final source position is updated by the next async `*stopped` record; agents should call `debug_get_session_state` after the stop event.
 
-### Automatic State Probing
+### Observational Target State
 
-Sometimes the target is already halted but OctoLink's `target_state` still reports `"running"` (known OpenOCD/GDB async event desync). To catch this, `get_mcp_session_health`, `debug_get_session_state`, and `debug_diagnose_session` automatically perform a cheap non-blocking probe when `target_state` is `"running"`.
+`get_mcp_session_health`, `debug_get_session_state`, and `debug_diagnose_session` never query GDB. They report the last `*running` or `*stopped` async execution record with `targetStateSource` and `targetStateUpdatedAtMs`. A stopped-only read is safe only when the source is `gdb_async_stopped`. If the state is running or unconfirmed, use telemetry or obtain `allow_halt` authorization and call `target_interrupt`; never use a stack/frame query as a state probe.
 
-The probe sends `-stack-info-frame` to GDB with a short timeout. If GDB responds, the target is confirmed halted and the state is corrected. The response includes a `stateProbe` field:
-
-| Field | Description |
-|-------|-------------|
-| `probed` | Whether the probe was attempted (false if state was not "running" or GDB was busy) |
-| `probeSuccess` | Whether GDB responded to the probe |
-| `stateChanged` | Whether `target_state` was corrected from `"running"` to `"stopped"` |
-| `stateBefore` | Target state before the probe |
-| `stateAfter` | Target state after the probe |
-| `reason` | Why the probe was triggered (e.g. `"health_check"`, `"session_state"`) |
-| `confidence` | `"verified_halted"`, `"verified_running"`, `"unchanged"`, or `"probe_failed"` |
-
-**Agent guidance:** If `stateProbe.stateChanged` is `true`, the target is actually halted and synchronous GDB reads are safe. Do not call `target_interrupt` — proceed directly with variable reads or inspection.
 
 ### Agent-Friendly Variable Reads
 

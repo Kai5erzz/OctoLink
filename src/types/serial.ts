@@ -25,6 +25,54 @@ export interface SerialStatus {
   message: string;
 }
 
+export type SerialExperimentPhase = "idle" | "armed" | "capturing" | "finished" | "aborted" | "failed";
+export type SerialExperimentRole = "identification-training" | "independent-validation";
+export type SerialExperimentListRole = "training" | "validation";
+
+export interface SerialExperimentStatus {
+  phase: SerialExperimentPhase;
+  runId?: string | null;
+  runDir?: string | null;
+  portName?: string | null;
+  experimentName?: string | null;
+  experimentRole?: SerialExperimentRole | null;
+  armedAtMs?: number | null;
+  startedAtMs?: number | null;
+  finishedAtMs?: number | null;
+  abortReason?: string | null;
+  receivedChunks: number;
+  receivedBytes: number;
+  mcuTimestampCount: number;
+  firstMcuTimestampMs?: number | null;
+  lastMcuTimestampMs?: number | null;
+  mcuSequenceCount: number;
+  firstMcuSequence?: number | null;
+  lastMcuSequence?: number | null;
+  droppedSequenceCount: number;
+  outOfOrderSequenceCount: number;
+  hardwareClosedLoopTested: boolean;
+  pcDisconnectIsSafetyControl: boolean;
+  lastError?: string | null;
+  message: string;
+}
+
+export interface SerialExperimentListItem {
+  runId: string;
+  runDir: string;
+  experimentRole: SerialExperimentListRole;
+  experimentName?: string | null;
+  portName: string;
+  status: "finished" | "aborted";
+  receivedBytes: number;
+  receivedChunks: number;
+  mcuTimestampCount: number;
+  mcuSequenceCount: number;
+  droppedSequenceCount: number;
+  outOfOrderSequenceCount: number;
+  finishedAtMs: number;
+  hardwareClosedLoopTested: boolean;
+}
+
 export interface SerialRxEvent {
   portName: string;
   bytes: number[];

@@ -1,0 +1,14 @@
+interface:
+  display_name: "OctoLink MCU Debug"
+  short_description: "Safely automate MCU debugging through OctoLink"
+  default_prompt: "Use $octolink-mcp to inspect my MCU and build a validated Debug Flow when timing matters."
+
+dependencies:
+  tools:
+    - type: "mcp"
+      value: "octolink"
+      description: "Local OctoLink Agent Bridge MCP server"
+      transport: "stdio"
+
+policy:
+  allow_implicit_invocation: true

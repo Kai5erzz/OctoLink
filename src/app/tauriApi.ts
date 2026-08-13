@@ -16,7 +16,12 @@ import type {
   ListElfSymbolsResult, GdbTypeInfo, GdbListVariablesResult,
   GdbExpandExpressionResult,
 } from "../types/symbols";
-import type { SerialPortInfo, SerialStatus } from "../types/serial";
+import type {
+  SerialExperimentListItem,
+  SerialExperimentStatus,
+  SerialPortInfo,
+  SerialStatus,
+} from "../types/serial";
 
 export type TauriUnlistenFn = () => void;
 
@@ -301,8 +306,102 @@ export async function getSerialStatus(): Promise<SerialStatus> {
   return invoke<SerialStatus>("get_serial_status");
 }
 
+export async function getSerialExperimentStatus(): Promise<SerialExperimentStatus> {
+  return invoke<SerialExperimentStatus>("serial_experiment_status");
+}
+
+export async function armSerialExperiment(request: {
+  workspacePath?: string;
+  portName: string;
+  experimentName?: string;
+  experimentRole: "identification-training" | "independent-validation";
+  safetyAcknowledged: boolean;
+  pcDisconnectNotSafetyAcknowledged: boolean;
+}): Promise<SerialExperimentStatus> {
+  return invoke<SerialExperimentStatus>("serial_experiment_arm", { request });
+}
+
+export async function listSerialExperiments(request: {
+  workspacePath?: string;
+} = {}): Promise<SerialExperimentListItem[]> {
+  return invoke<SerialExperimentListItem[]>("serial_experiment_list", { request });
+}
+
+export async function startSerialExperiment(request: {
+  confirmed: boolean;
+  pcDisconnectNotSafetyAcknowledged: boolean;
+}): Promise<SerialExperimentStatus> {
+  return invoke<SerialExperimentStatus>("serial_experiment_start", { request });
+}
+
+export async function finishSerialExperiment(): Promise<SerialExperimentStatus> {
+  return invoke<SerialExperimentStatus>("serial_experiment_finish", { request: { confirmed: true } });
+}
+
+export async function abortSerialExperiment(reason: string): Promise<SerialExperimentStatus> {
+  return invoke<SerialExperimentStatus>("serial_experiment_abort", { request: { confirmed: true, reason } });
+}
+
 export async function writeSerial(request: { data: number[] }): Promise<SerialStatus> {
   return invoke<SerialStatus>("write_serial", { request });
+}
+
+// Virtual MCU / serial fixture. These commands use the same telemetry framing as a
+// target device, so Control Lab can be exercised without physical hardware.
+export interface VirtualMcuStatus {
+  running: boolean;
+  seed?: number | null;
+  samplePeriodMs?: number | null;
+  portName?: string | null;
+  sessionId?: string | null;
+  emittedSamples?: number;
+  lastError?: string | null;
+  message?: string | null;
+  [key: string]: unknown;
+}
+
+export interface VirtualMcuRunBundles {
+  runId: string;
+  runDir: string;
+  trainingSamples: number;
+  validationSamples: number;
+  trainingBundleDir: string;
+  validationBundleDir: string;
+}
+
+export async function virtualMcuStart(options: { seed?: number; samplePeriodMs?: number } = {}): Promise<VirtualMcuStatus> {
+  return invoke<VirtualMcuStatus>("virtual_mcu_start", {
+    request: {
+      seed: options.seed ?? null,
+      samplePeriodMs: options.samplePeriodMs ?? null,
+    },
+  });
+}
+
+export async function virtualMcuStop(): Promise<VirtualMcuStatus> {
+  return invoke<VirtualMcuStatus>("virtual_mcu_stop");
+}
+
+export async function virtualMcuStatus(): Promise<VirtualMcuStatus> {
+  return invoke<VirtualMcuStatus>("virtual_mcu_status");
+}
+
+export async function virtualMcuGenerateRunBundles(options: {
+  workspacePath?: string;
+  seed?: number;
+  trainingDurationMs?: number;
+  validationDurationMs?: number;
+  samplePeriodMs?: number;
+} = {}): Promise<VirtualMcuRunBundles> {
+  return invoke<VirtualMcuRunBundles>("virtual_mcu_generate_run_bundles", {
+    request: {
+      workspacePath: options.workspacePath ?? null,
+      seed: options.seed ?? null,
+      trainingDurationMs: options.trainingDurationMs ?? null,
+      validationDurationMs: options.validationDurationMs ?? null,
+      samplePeriodMs: options.samplePeriodMs ?? null,
+    },
+  });
 }
 
 // ── MCP Server ───────────────────────────────────────────────────────────

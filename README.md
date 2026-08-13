@@ -19,10 +19,13 @@ It combines OpenOCD, GDB, serial communication, variable watching, live plots, d
 - **数据流解析 / Stream parsing**: 支持 `raw`、`line_kv`、`json_lines`、`octolink_binary` 等串口数据格式。
 - **符号浏览 / Symbol browser**: 从 ELF 加载变量和函数符号，按源文件分组浏览。
 - **Agent Bridge / MCP**: 内置 MCP server，让 Claude Code、Claude Desktop 或其他 MCP 客户端调用 OctoLink 调试工具。
+- **Debug Flow / 本地调试流程**: Agent 生成有界声明式流程，由 OctoLink 按本地单调时钟完成定时读取、条件等待与目标停机，不依赖 Agent 后续响应。
 - **PID Agent 调参 / PID Agent tuning**: 独立 IDE 式工作台，可从 ELF/GDB/数据流选择变量，采集基线，分析阶跃与采样质量，事务写入增益并读回，自动观测、比较和回滚。
 - **Claude 项目一键配置 / One-click Claude setup**: 在 GUI 中给任意项目生成 Claude MCP 配置和 OctoLink skill。
 
 ## 快速开始 / Quick Start
+
+中文用户可先阅读[普通用户教程](docs/USER_GUIDE_CN.md)；需要完整工程配置和串口帧时，再查看[中文快速上手](docs/QUICKSTART_CN.md)。需要让 Agent 编排确定性的本地调试自动化时，请阅读 [Debug Flow 指南](docs/DEBUG_FLOW_CN.md)。
 
 ### 1. 准备环境 / Install Requirements
 
@@ -276,10 +279,19 @@ Write motorSpeed = 1500 and verify it by reading the value back.
 | 串口 / Serial | 枚举端口、打开、关闭、写入、清理计数器 |
 | 离线符号 / Offline symbols | 查询离线符号加载状态和符号数据 |
 | Inspector 调试 / Inspector debug | 获取会话状态、读取源码上下文、设置源码位置、清空 timeline |
+| Debug Flow / 调试流程 | 校验并本地执行定时读取、条件等待、暂停、继续、延时与审计日志 |
 
 会改变目标状态的工具通常要求传入 `confirm: true`。这是为了避免 Agent 无意中复位、继续运行或写坏变量。
 
 Tools that change target state usually require `confirm: true`. This prevents an agent from accidentally resetting, continuing, or writing to the target.
+
+### Debug Flow：让 Agent 写流程，让 OctoLink 按时执行
+
+对时间敏感的调试不应依赖 Agent 每一步的响应速度。Agent 可以先生成完整的 `octolink.debug-flow/v1` 文档，OctoLink 会静态校验步骤、总时长、最坏读取次数和权限等级；经一次授权后，本地执行器独立完成定时读取、条件判断和停机，并保留有界审计日志。
+
+MCP 调用顺序为 `debug_flow_validate` → `debug_session_takeover` → `debug_flow_start` → `debug_flow_get`，必要时使用 `debug_flow_cancel`。完整格式、温度越限停机示例和安全边界见 [Debug Flow 中文指南](docs/DEBUG_FLOW_CN.md)。
+
+Debug Flow 面向毫秒至秒级调试自动化，不是硬实时安全联锁。设备限位、急停和失控保护仍必须放在 MCU 固件或独立安全硬件中。
 
 ### Agent Debug Inspector
 
@@ -391,6 +403,10 @@ By default the script builds the NSIS installer only, which avoids the first-run
 ```powershell
 powershell scripts/package-release.ps1 -Version 0.1.0 -Bundles "nsis,msi"
 ```
+
+NSIS 安装向导使用 OctoLink 品牌页面，模板和可维护的源图位于 `src-tauri/windows`。安装、静默更新和卸载行为仍沿用与当前 Tauri CLI 版本匹配的官方模板。
+
+The NSIS wizard uses an OctoLink-branded interface. Its template and maintainable source artwork live in `src-tauri/windows`; install, silent-update and uninstall behavior remains based on the official template matching the current Tauri CLI version.
 
 脚本会完成这些步骤：
 

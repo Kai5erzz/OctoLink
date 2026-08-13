@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
+use crate::process::no_window_command;
 use crate::types::ToolStatus;
 use serde::{Deserialize, Serialize};
 
@@ -9,7 +9,7 @@ fn check_single_tool(name: &str, cmd: &str) -> ToolStatus {
     let program = parts[0];
     let args = &parts[1..];
 
-    match Command::new(program).args(args).output() {
+    match no_window_command(program).args(args).output() {
         Ok(output) => {
             let stdout = String::from_utf8_lossy(&output.stdout);
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -62,7 +62,7 @@ pub fn check_toolchain() -> Vec<ToolStatus> {
 
 #[tauri::command]
 pub fn kill_all_openocd_processes() -> Result<String, String> {
-    let output = Command::new("taskkill")
+    let output = no_window_command("taskkill")
         .args(["/F", "/IM", "openocd.exe"])
         .output()
         .map_err(|e| format!("Failed to run taskkill: {}", e))?;
@@ -88,7 +88,7 @@ pub fn kill_all_openocd_processes() -> Result<String, String> {
 
 #[tauri::command]
 pub fn kill_all_gdb_processes() -> Result<String, String> {
-    let output = Command::new("taskkill")
+    let output = no_window_command("taskkill")
         .args(["/F", "/IM", "arm-none-eabi-gdb.exe"])
         .output()
         .map_err(|e| format!("Failed to run taskkill: {}", e))?;
@@ -229,7 +229,7 @@ fn check_gdb_runnable(path: Option<String>) -> WorkspaceHealthItem {
             "Browse or configure arm-none-eabi-gdb.",
         );
     }
-    match Command::new(&path).arg("--version").output() {
+    match no_window_command(&path).arg("--version").output() {
         Ok(output) => {
             let text = format!(
                 "{}{}",

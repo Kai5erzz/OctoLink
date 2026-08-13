@@ -116,10 +116,13 @@ export function createDefaultWorkspace(): OctoLinkWorkspace {
 
 // ── Tab migration ───────────────────────────────────────────────────────
 
-export type LeftWorkbenchTab = "device" | "agent" | "variables" | "watch" | "widgets" | "stream";
+export type LeftWorkbenchTab = "device" | "agent" | "variables" | "watch" | "widgets" | "stream" | "octolab";
 
 export function coerceLeftTab(tab: unknown): LeftWorkbenchTab {
   if (tab === "device" || tab === "agent" || tab === "variables" || tab === "watch" || tab === "widgets" || tab === "stream") return tab;
+  // OctoLab remains in the source tree and workspace schema, but is temporarily
+  // unavailable while its product workflow is being redesigned.
+  if (tab === "octolab") return "device";
   if (tab === "canvas") return "widgets";
   if (tab === "logs" || tab === "tools" || tab === "settings") return "device";
   return "device";

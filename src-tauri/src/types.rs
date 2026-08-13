@@ -280,60 +280,6 @@ pub struct SetGdbVariableResult {
     pub elapsed_ms: u128,
 }
 
-// State Probe
-/// Returned by health/session tools so agents know whether the reported
-/// target_state was freshly verified or taken from the last async event.
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StateProbeResult {
-    /// Whether the probe was actually attempted (false if skipped, e.g. state
-    /// was not "running" or GDB was not alive).
-    pub probed: bool,
-    /// Whether the GDB probe command succeeded (false = timeout or GDB busy).
-    pub probe_success: bool,
-    /// Whether `target_state` was corrected from "running" to "stopped".
-    pub state_changed: bool,
-    pub state_before: String,
-    pub state_after: String,
-    /// Why the probe was triggered (e.g. "health_check", "session_state").
-    pub reason: String,
-    /// Probe failure detail when available.
-    pub error: Option<String>,
-    /// Confidence level: "verified_halted", "verified_running", "unchanged",
-    /// or "probe_failed".
-    pub confidence: String,
-}
-
-impl StateProbeResult {
-    /// No probe was attempted; state was not "running" or prerequisites failed.
-    pub fn skipped(state: &str, reason: &str) -> Self {
-        StateProbeResult {
-            probed: false,
-            probe_success: false,
-            state_changed: false,
-            state_before: state.to_string(),
-            state_after: state.to_string(),
-            reason: reason.to_string(),
-            error: None,
-            confidence: "unchanged".to_string(),
-        }
-    }
-
-    /// Probe ran but GDB did not respond (timeout or busy).
-    pub fn probe_failed(state: &str, reason: &str, error: impl Into<Option<String>>) -> Self {
-        StateProbeResult {
-            probed: true,
-            probe_success: false,
-            state_changed: false,
-            state_before: state.to_string(),
-            state_after: state.to_string(),
-            reason: reason.to_string(),
-            error: error.into(),
-            confidence: "probe_failed".to_string(),
-        }
-    }
-}
-
 // 鈹€鈹€ Memory 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 
 #[derive(Clone, Serialize)]
@@ -769,4 +715,137 @@ pub struct SerialRxEvent {
     pub bytes: Vec<u8>,
     pub text_lossy: String,
     pub timestamp_ms: u128,
+}
+
+// ── Virtual MCU serial source ────────────────────────────────────────────
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VirtualMcuStartRequest {
+    pub seed: Option<u64>,
+    pub sample_period_ms: Option<u64>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VirtualMcuGenerateRequest {
+    pub workspace_path: Option<String>,
+    pub seed: Option<u64>,
+    pub training_duration_ms: Option<u64>,
+    pub validation_duration_ms: Option<u64>,
+    pub sample_period_ms: Option<u64>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VirtualMcuStatus {
+    pub running: bool,
+    pub port_name: String,
+    pub session_id: Option<String>,
+    pub seed: Option<u64>,
+    pub sample_period_ms: u64,
+    pub emitted_samples: u64,
+    pub last_error: Option<String>,
+    pub message: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VirtualMcuBundleResult {
+    pub run_id: String,
+    pub run_dir: String,
+    pub training_samples: usize,
+    pub validation_samples: usize,
+    pub training_bundle_dir: String,
+    pub validation_bundle_dir: String,
+}
+
+// ── Physical serial experiment capture ───────────────────────────────────
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SerialExperimentArmRequest {
+    pub workspace_path: Option<String>,
+    pub port_name: String,
+    pub experiment_name: Option<String>,
+    /// Omitted by legacy callers only: defaults conservatively to an
+    /// identification-training capture. New callers should always state it.
+    pub experiment_role: Option<String>,
+    pub safety_acknowledged: bool,
+    pub pc_disconnect_not_safety_acknowledged: bool,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SerialExperimentStartRequest {
+    pub confirmed: bool,
+    pub pc_disconnect_not_safety_acknowledged: bool,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SerialExperimentAbortRequest {
+    pub confirmed: bool,
+    pub reason: String,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SerialExperimentFinishRequest {
+    pub confirmed: bool,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SerialExperimentStatus {
+    pub phase: String,
+    pub run_id: Option<String>,
+    pub run_dir: Option<String>,
+    pub port_name: Option<String>,
+    pub experiment_name: Option<String>,
+    pub experiment_role: Option<String>,
+    pub armed_at_ms: Option<u128>,
+    pub started_at_ms: Option<u128>,
+    pub finished_at_ms: Option<u128>,
+    pub abort_reason: Option<String>,
+    pub received_chunks: u64,
+    pub received_bytes: u64,
+    pub mcu_timestamp_count: u64,
+    pub first_mcu_timestamp_ms: Option<u64>,
+    pub last_mcu_timestamp_ms: Option<u64>,
+    pub mcu_sequence_count: u64,
+    pub first_mcu_sequence: Option<u64>,
+    pub last_mcu_sequence: Option<u64>,
+    pub dropped_sequence_count: u64,
+    pub out_of_order_sequence_count: u64,
+    pub hardware_closed_loop_tested: bool,
+    pub pc_disconnect_is_safety_control: bool,
+    pub last_error: Option<String>,
+    pub message: String,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SerialExperimentListRequest {
+    pub workspace_path: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SerialExperimentListItem {
+    pub run_id: String,
+    pub run_dir: String,
+    /// UI-friendly role aliases: `training` or `validation`.
+    pub experiment_role: String,
+    pub experiment_name: Option<String>,
+    pub port_name: String,
+    pub status: String,
+    pub received_bytes: u64,
+    pub received_chunks: u64,
+    pub mcu_timestamp_count: u64,
+    pub mcu_sequence_count: u64,
+    pub dropped_sequence_count: u64,
+    pub out_of_order_sequence_count: u64,
+    pub finished_at_ms: u128,
+    pub hardware_closed_loop_tested: bool,
 }

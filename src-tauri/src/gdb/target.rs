@@ -2,11 +2,9 @@ use std::io::Write;
 use std::time::{Duration, SystemTime};
 use tauri::{AppHandle, Emitter};
 
-use crate::gdb::mi::{
-    send_gdb_mi_command_no_wait, send_gdb_mi_command_wait, send_gdb_mi_probe_command_wait,
-};
+use crate::gdb::mi::{send_gdb_mi_command_no_wait, send_gdb_mi_command_wait};
 use crate::state::GdbProcessState;
-use crate::types::{GdbLogEvent, StateProbeResult};
+use crate::types::GdbLogEvent;
 use crate::utils::mi::escape_mi_string;
 use crate::utils::time::timestamp_ms;
 
@@ -124,6 +122,9 @@ pub fn continue_target_inner(
     state: &GdbProcessState,
     emit_debug_log: bool,
 ) -> Result<(), String> {
+    if target_state_has_async_confirmation(state, "running", "gdb_async_running") {
+        return Ok(());
+    }
     let running_seq_before = *state
         .target_running_seq
         .lock()
@@ -138,64 +139,48 @@ pub fn continue_target_inner(
             }
             Ok(())
         }
-        Err(_e) => {
+        Err(primary_error) => {
             let escaped = escape_mi_string("monitor resume");
             let cmd_body = format!("-interpreter-exec console \"{}\"", escaped);
-            let _ = send_gdb_mi_command_wait(&cmd_body, 1500, state, Some(app), emit_debug_log);
-            if let Ok(mut ts) = state.target_state.lock() {
-                *ts = "running".to_string();
+            let fallback_result =
+                send_gdb_mi_command_wait(&cmd_body, 1500, state, Some(app), emit_debug_log);
+            if fallback_result.is_ok() {
+                if let Ok(seq) = wait_for_new_running(state, running_seq_before, 1500) {
+                    if emit_debug_log {
+                        emit_watch_step(
+                            app,
+                            &format!("running confirmed after monitor resume seq={}", seq),
+                        );
+                    }
+                    return Ok(());
+                }
             }
-            if emit_debug_log {
-                emit_watch_step(app, "continue: fallback monitor resume (no fresh *running)");
-            }
-            Ok(())
+            Err(format!(
+                "Could not confirm target resume: no fresh *running event arrived. Primary result: {primary_error}; monitor resume result: {}",
+                fallback_result
+                    .err()
+                    .unwrap_or_else(|| "accepted without async confirmation".to_string())
+            ))
         }
     }
 }
 
-/// Lightweight probe to check whether the target is actually halted even when
-/// `target_state` says "running". Sends `-stack-info-frame` with a short timeout.
-/// If GDB responds (success OR error), the target is halted — updates state and
-/// returns `Ok(true)`. If GDB does not respond (timeout), returns `Ok(false)`.
-/// Caller must hold `command_lock`.
-pub fn verify_target_halted(
+pub fn target_state_has_async_confirmation(
     state: &GdbProcessState,
-    app: Option<&AppHandle>,
-    emit_debug_log: bool,
-) -> Result<bool, String> {
-    let probe_cmd = "-stack-info-frame";
-    let probe_timeout_ms: u64 = 500;
-
-    match send_gdb_mi_probe_command_wait(probe_cmd, probe_timeout_ms, state, app, emit_debug_log) {
-        Ok((_token, raw)) => {
-            // GDB responded — target is halted, even if the command returned ^error
-            // (e.g. "No frames on the stack" after reset-halt). Update state.
-            if let Ok(mut ts) = state.target_state.lock() {
-                *ts = "stopped".to_string();
-            }
-            if let Ok(mut seq) = state.target_stopped_seq.lock() {
-                *seq += 1;
-            }
-            if let Ok(mut ls) = state.last_stop_reason.lock() {
-                if ls.is_none() {
-                    *ls = Some(format!("[verify_target_halted] {}", raw));
-                }
-            }
-            Ok(true)
-        }
-        Err(e) => {
-            // Timeout or GDB not running — target is likely running or GDB unresponsive
-            if emit_debug_log {
-                if let Some(app_handle) = app {
-                    emit_watch_step(
-                        app_handle,
-                        &format!("verify_target_halted: no response ({})", e),
-                    );
-                }
-            }
-            Ok(false)
-        }
-    }
+    expected_state: &str,
+    expected_source: &str,
+) -> bool {
+    let current = state
+        .target_state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let source = state
+        .target_state_source
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    current == expected_state && source == expected_source
 }
 
 /// Internal interrupt_target — caller must hold command_lock.
@@ -219,12 +204,7 @@ pub fn interrupt_target_inner(
     state: &GdbProcessState,
     emit_debug_log: bool,
 ) -> Result<(), String> {
-    let current = state
-        .target_state
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    if current == "stopped" {
+    if target_state_has_async_confirmation(state, "stopped", "gdb_async_stopped") {
         return Ok(());
     }
 
@@ -247,16 +227,6 @@ pub fn interrupt_target_inner(
         }
         return Ok(());
     }
-    if state
-        .target_state
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_str()
-        == "stopped"
-    {
-        return Ok(());
-    }
-
     // Level 2: Ctrl-C/SIGINT fallback. This mirrors cortex-debug's alternate
     // gdbInterruptMode and is useful when the MI command itself is wedged.
     let stop_seq_before = *state
@@ -274,16 +244,6 @@ pub fn interrupt_target_inner(
         }
         return Ok(());
     }
-    if state
-        .target_state
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_str()
-        == "stopped"
-    {
-        return Ok(());
-    }
-
     let current = state
         .target_state
         .lock()
@@ -301,104 +261,57 @@ pub fn interrupt_target_inner(
     ))
 }
 
-/// Lightweight non-blocking probe to verify target state when it says "running".
-///
-/// This is designed for health/session reporting where blocking on the GDB
-/// command lock would be unacceptable. Uses `try_lock` — if another GDB
-/// command is in progress, the probe is skipped and the caller gets back
-/// `probed: false`.
-///
-/// When the probe succeeds and GDB confirms the target is halted, the
-/// function corrects `target_state` to `"stopped"`, sets `last_stop_reason`
-/// to `"state_probe"`, and bumps `target_stopped_seq`.
-///
-/// Caller should be on a path that has access to the `AppHandle` (e.g. MCP
-/// tool handlers).
-pub fn probe_target_state_if_running(
+pub fn reset_halt_target_inner(
+    app: &AppHandle,
     state: &GdbProcessState,
-    app: Option<&AppHandle>,
-    reason: &str,
-) -> StateProbeResult {
-    // Check if GDB child is alive
-    {
-        let mut guard = match state.child.lock() {
-            Ok(g) => g,
-            Err(_) => return StateProbeResult::skipped("unknown", reason),
-        };
-        if let Some(child) = guard.as_mut() {
-            if !crate::utils::process::check_child_alive(child) {
-                return StateProbeResult::skipped("unknown", reason);
-            }
-        } else {
-            return StateProbeResult::skipped("unknown", reason);
-        }
-    }
-
-    // Only probe when state says "running"
-    let current_state = state
-        .target_state
+    emit_debug_log: bool,
+) -> Result<u64, String> {
+    let stopped_seq_before = *state
+        .target_stopped_seq
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    if current_state != "running" {
-        return StateProbeResult::skipped(&current_state, reason);
-    }
+        .unwrap_or_else(|e| e.into_inner());
+    let escaped = escape_mi_string("monitor reset halt");
+    let command = format!("-interpreter-exec console \"{}\"", escaped);
+    send_gdb_mi_command_no_wait(&command, state, Some(app), emit_debug_log)?;
+    wait_for_new_stopped(state, stopped_seq_before, 4_000)
+}
 
-    // Try to acquire the command lock without blocking
-    let _lock = match state.command_lock.try_lock() {
-        Ok(g) => g,
-        Err(_) => {
-            // GDB is busy — skip probe rather than block
-            return StateProbeResult {
-                probed: true,
-                probe_success: false,
-                state_changed: false,
-                state_before: current_state.clone(),
-                state_after: current_state,
-                reason: reason.to_string(),
-                error: Some("GDB command lock is busy; state probe skipped".to_string()),
-                confidence: "probe_failed".to_string(),
-            };
-        }
-    };
+pub fn reset_run_target_inner(
+    app: &AppHandle,
+    state: &GdbProcessState,
+    emit_debug_log: bool,
+) -> Result<u64, String> {
+    let running_seq_before = *state
+        .target_running_seq
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let escaped = escape_mi_string("monitor reset run");
+    let command = format!("-interpreter-exec console \"{}\"", escaped);
+    send_gdb_mi_command_no_wait(&command, state, Some(app), emit_debug_log)?;
+    wait_for_new_running(state, running_seq_before, 4_000)
+}
 
-    // Run the existing verify_target_halted probe (500ms timeout)
-    match verify_target_halted(state, app, false) {
-        Ok(true) => {
-            // Target is actually halted — state was already updated by verify_target_halted.
-            // Set a clear last_stop_reason for the agent.
-            if let Ok(mut ls) = state.last_stop_reason.lock() {
-                *ls = Some("state_probe".to_string());
-            }
-            let new_state = state
-                .target_state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
-            StateProbeResult {
-                probed: true,
-                probe_success: true,
-                state_changed: true,
-                state_before: current_state,
-                state_after: new_state,
-                reason: reason.to_string(),
-                error: None,
-                confidence: "verified_halted".to_string(),
-            }
-        }
-        Ok(false) => {
-            // GDB did not respond — target is likely running or GDB unresponsive
-            StateProbeResult {
-                probed: true,
-                probe_success: false,
-                state_changed: false,
-                state_before: current_state.clone(),
-                state_after: current_state,
-                reason: reason.to_string(),
-                error: Some("Probe command timed out or GDB did not respond".to_string()),
-                confidence: "probe_failed".to_string(),
-            }
-        }
-        Err(e) => StateProbeResult::probe_failed(&current_state, reason, Some(e)),
+#[cfg(test)]
+mod tests {
+    use super::target_state_has_async_confirmation;
+    use crate::state::init_gdb_state;
+
+    #[test]
+    fn stopped_cache_requires_async_provenance() {
+        let state = init_gdb_state();
+        *state.target_state.lock().unwrap() = "stopped".to_string();
+        *state.target_state_source.lock().unwrap() = "command_pending".to_string();
+        assert!(!target_state_has_async_confirmation(
+            &state,
+            "stopped",
+            "gdb_async_stopped"
+        ));
+
+        *state.target_state_source.lock().unwrap() = "gdb_async_stopped".to_string();
+        assert!(target_state_has_async_confirmation(
+            &state,
+            "stopped",
+            "gdb_async_stopped"
+        ));
     }
 }

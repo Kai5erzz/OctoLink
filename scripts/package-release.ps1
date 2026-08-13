@@ -122,7 +122,7 @@ try {
     }
 
     Invoke-Step "Build Tauri installer" {
-        pnpm tauri build -- --bundles $Bundles
+        pnpm tauri build --bundles $Bundles
     }
 
     Invoke-Step "Release artifacts" {

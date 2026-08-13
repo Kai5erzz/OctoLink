@@ -102,7 +102,7 @@ export function buildCommandActions(
     { id: "start-watch", title: t.startWatch, group: "Watch", keywords: ["watch", "start", "poll"], enabled: watchVars.length > 0 && !watchRunning && gdbConnected, run: actions.startWatchPolling },
     { id: "stop-watch", title: t.stopWatch, group: "Watch", keywords: ["watch", "stop"], enabled: watchRunning, run: actions.stopWatchPolling },
     { id: "clear-history", title: t.clearHistory, group: "Watch", keywords: ["clear", "history"], enabled: true, run: actions.clearChartHistory },
-    { id: "add-watch", title: t.addWatch, group: "Watch", keywords: ["add", "watch", "variable"], enabled: true, run: () => { const el = document.querySelector(".watch-input") as HTMLInputElement | null; if (el) el.focus(); } },
+    { id: "add-watch", title: t.addWatch, group: "Watch", keywords: ["add", "watch", "variable"], enabled: true, run: () => { actions.setActiveLeftTab("watch"); window.requestAnimationFrame(() => { const el = document.querySelector(".watch-quick-add-input") as HTMLInputElement | null; el?.focus(); }); } },
     { id: "show-all", title: t.showAll, group: "Watch", keywords: ["show", "all", "visible"], enabled: true, run: () => actions.setAllVariablesVisible(true) },
     { id: "hide-all", title: t.hideAll, group: "Watch", keywords: ["hide", "all", "visible"], enabled: true, run: () => actions.setAllVariablesVisible(false) },
     // Variables

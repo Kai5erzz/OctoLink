@@ -7,6 +7,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::gdb::mi::{send_gdb_mi_command_no_wait, send_gdb_mi_command_wait};
 use crate::gdb::process::get_gdb_status_from_state;
+use crate::gdb::target::target_state_has_async_confirmation;
 
 use crate::state::{
     DebugInspectorState, GdbProcessState, InspectorBreakpointInfo, InspectorTargetSummary,
@@ -310,7 +311,7 @@ pub fn record_mcp_tool_event(
         "gdb_set_breakpoint" | "gdb_delete_breakpoint" | "gdb_list_breakpoints" => {
             changes.push("breakpoints".to_string());
         }
-        "gdb_evaluate_expression" | "write_gdb_variable" => {
+        "gdb_evaluate_expression" | "write_gdb_variable" | "debug_write_and_verify" => {
             changes.push("variables".to_string());
         }
         "target_step" | "target_next" | "target_interrupt" | "target_continue"
@@ -862,7 +863,7 @@ fn update_side_state(
                 }
             }
         }
-        "write_gdb_variable" => {
+        "write_gdb_variable" | "debug_write_and_verify" => {
             if let Some(expr) = args.get("expression").and_then(|v| v.as_str()) {
                 if success {
                     // Read back value is in the result
@@ -1128,15 +1129,8 @@ pub fn sync_frame_after_control(app: &AppHandle) {
             return;
         }
     }
-    {
-        let ts = gdb_state
-            .target_state
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default();
-        if ts != "stopped" {
-            return;
-        }
+    if !target_state_has_async_confirmation(&gdb_state, "stopped", "gdb_async_stopped") {
+        return;
     }
 
     // Try to get the command lock (non-blocking; skip if busy)
@@ -1338,9 +1332,8 @@ fn start_step_command(
                     message: format!("GDB rejected {}: {}", action_name, truncate(&raw, 120)),
                 };
             }
-            if let Ok(mut ts) = gdb_state.target_state.lock() {
-                *ts = "running".to_string();
-            }
+            // The stdout reader is the sole owner of execution-state updates;
+            // this command response only proves that GDB accepted the step.
         }
         Err(e) => {
             return InspectorStepResult {

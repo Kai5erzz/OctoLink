@@ -1567,6 +1567,93 @@ body.octolink-resizing * {
   font-family: "IBM Plex Mono", "Cascadia Code", monospace;
 }
 
+/* Agent surfaces share one compact type scale. Prose stays sans-serif;
+ * monospace is used only for values, commands and machine identifiers. */
+.agent-compact-panel,
+.agent-bridge-modal,
+.agent-side-panel,
+.pid-agent-panel {
+  --agent-type-title: 16px;
+  --agent-type-body: 12px;
+  --agent-type-copy: 11px;
+  --agent-type-meta: 10px;
+  --agent-type-value: 13px;
+  font-family: "IBM Plex Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: var(--agent-type-body);
+}
+
+.agent-compact-panel :is(span, small, p, label, summary),
+.agent-bridge-modal :is(span, small, p, label, summary),
+.agent-side-panel :is(span, small, p, label, summary),
+.pid-agent-panel :is(span, small, p, label, summary) {
+  font-family: inherit;
+  font-size: var(--agent-type-copy);
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.agent-compact-panel :is(button, input, select, textarea, strong),
+.agent-bridge-modal :is(button, input, select, textarea, strong),
+.agent-side-panel :is(button, input, select, textarea, strong),
+.pid-agent-panel :is(button, input, select, textarea, strong) {
+  font-size: var(--agent-type-body);
+  letter-spacing: 0;
+}
+
+.agent-side-title,
+.pid-agent-title { font-size: var(--agent-type-title); }
+
+.agent-side-section-title,
+.pid-recommendation-head strong,
+.pid-agent-detail > strong { font-size: var(--agent-type-body); }
+
+.agent-side-pill,
+.pid-quality-pill,
+.agent-workspace-health-row strong,
+.pid-binding-pick span,
+.pid-binding-pick em {
+  font-family: inherit;
+  font-size: var(--agent-type-meta);
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.pid-agent-title-row small,
+.pid-muted,
+.pid-recommendation-box small {
+  font-family: inherit;
+  font-size: var(--agent-type-copy);
+}
+
+.pid-agent-metrics span,
+.pid-gain-preview span { font-family: inherit; font-size: var(--agent-type-meta); }
+
+.pid-agent-metrics strong,
+.pid-gain-preview strong,
+.pid-gain-preview em,
+.pid-binding-pick strong,
+.pid-apply-log span,
+.agent-side-command code,
+.agent-side-mcp-status code {
+  font-family: "IBM Plex Mono", "Cascadia Code", Consolas, monospace;
+}
+
+.pid-agent-metrics strong,
+.pid-gain-preview strong { font-size: var(--agent-type-value); }
+
+.agent-compact-panel .agent-health-grid.compact span {
+  font-size: var(--agent-type-meta);
+}
+
+.agent-compact-panel > .side-action-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.agent-compact-panel > .side-action-row > button:last-child {
+  grid-column: 1 / -1;
+}
+
 @media (max-width: 1180px) {
   .pid-agent-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));

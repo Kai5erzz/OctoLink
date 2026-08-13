@@ -155,6 +155,9 @@ export function SidePanelContent({ activeLeftTab, language, t, device, watch, va
       {activeLeftTab === "stream" && (
         <StreamTabPanel language={language} t={t} {...stream} />
       )}
+      {activeLeftTab === "octolab" && (
+        <div id="octolab-control-sidebar-host" className="octolab-control-sidebar-host" />
+      )}
       </div>
     </aside>
   );
